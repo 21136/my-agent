@@ -2045,6 +2045,17 @@ class ChatClient(Protocol):
     ) -> LLMResponse: ...
 
 
+@dataclass(frozen=True)
+class SelfEvolutionChatTurn:
+    """Host-only per-request tools for the dedicated window."""
+
+    model: str
+    guidance: str
+    tools: tuple[dict[str, Any], ...]
+    invoke: Callable[[str, dict[str, Any]], dict[str, Any]]
+    request_id: str | None = None
+
+
 @dataclass
 class TurnResult:
     assistant_text: str
@@ -2108,6 +2119,7 @@ class Agent:
     project_worker_host: Any | None = field(default=None, repr=False)
     self_evolution_chat: Any | None = field(default=None, repr=False)
     _self_evolution_turn_dispatch: Any | None = field(default=None, repr=False)
+    _self_evolution_chat_turn: SelfEvolutionChatTurn | None = field(default=None, repr=False)
     task_authorization_confirm_fn: Callable[[str], str] | None = field(default=None, repr=False)
     _project_worker_live_binding: tuple[str, int, Callable[[Session, str, int], bool]] | None = field(
         default=None, repr=False,
@@ -4379,6 +4391,7 @@ class Agent:
 
         tool_rounds = 0
         cancelled_worker_write_unknown = False
+        evolution_chat = self._self_evolution_chat_turn
         llm_transport_attempts = 0
         transport_fallback_used = False
         empty_reply_attempts = 0
@@ -4713,6 +4726,10 @@ class Agent:
                     else IMAGE_UNSUPPORTED_MODEL_SYSTEM_MESSAGE
                 )
 
+            if evolution_chat is not None:
+                chat_system = f"{chat_system}\n\n{evolution_chat.guidance}"
+                chat_dynamic = f"{chat_dynamic}\n\n{evolution_chat.guidance}"
+
             if recall_soft_reminder and not recall_injected:
                 self.session.append_message(
                     {"role": "user", "content": RECALL_SOFT_REMINDER_MESSAGE}
@@ -4815,7 +4832,8 @@ class Agent:
                     max_transport_retries = llm_transport_max_attempts(exc)
                     llm_transport_attempts += 1
                     if (
-                        not transport_fallback_used
+                        evolution_chat is None
+                        and not transport_fallback_used
                         and failure_kind not in {"auth", "client_error"}
                         and llm_transport_attempts >= max(1, max_transport_retries - 1)
                     ):
@@ -5022,7 +5040,7 @@ class Agent:
                 if (type(call) is dict and type(call.get("function")) is dict
                     and call["function"].get("name") == "recall_current_dialogue")
             ]
-            if len(recall_tool_calls) == 1 and len(response.tool_calls) == 1:
+            if evolution_chat is None and len(recall_tool_calls) == 1 and len(response.tool_calls) == 1:
                 context = self._active_current_dialogue_recall_context
                 captured_session = context[0] if type(context) is tuple and len(context) == 3 else self.session
                 try:
@@ -5073,7 +5091,23 @@ class Agent:
                 except ToolCallArgumentError as exc:
                     result = _tool_result_for_argument_error(exc)
                 else:
-                    if tool_name == "recall_current_dialogue" and len(response.tool_calls) > 1:
+                    if evolution_chat is not None:
+                        if not any(item["function"]["name"] == tool_name for item in tools_payload or ()):
+                            result = tool_fail(tool_name, ToolErrorCode.PERMISSION_DENIED,
+                                               "此工具未在本回合授权；没有执行。")
+                        else:
+                            self._emit_turn_event({"type": "turn.notice", "level": "info",
+                                                   "text": f"正在执行实验区工具：{tool_name}…"})
+                            outcome = evolution_chat.invoke(tool_name, arguments)
+                            if outcome.get("status") in {"rejected", "busy", "blocked", "failed", "cancelled", "unavailable"}:
+                                result = tool_fail(
+                                    tool_name, str(outcome["status"]),
+                                    str(outcome.get("error") or outcome.get("detail") or "实验区操作未完成。"),
+                                    details=outcome,
+                                )
+                            else:
+                                result = tool_ok(tool_name, outcome)
+                    elif tool_name == "recall_current_dialogue" and len(response.tool_calls) > 1:
                         result = tool_fail(
                             tool_name, ToolErrorCode.VALIDATION_ERROR,
                             "current-dialogue recall must be a sole read-only call; history was not read",
@@ -6417,6 +6451,9 @@ class Agent:
         force_skip_plan_spawn: bool = False,
         on_external_user_message_persisted: Callable[[Session], None] | None = None,
     ) -> TurnResult:
+        if self._self_evolution_chat_turn is not None:
+            return self._run_self_evolution_chat_turn(user_text, on_external_user_message_persisted)
+
         from goal_runtime import (
             explicit_new_goal_from_request,
             explicit_wall_budget_extension,
@@ -7536,6 +7573,56 @@ class Agent:
         except Exception:
             # Deliberately omit exception text: it may include user or provider content.
             return "\u5f53\u524d\u4f1a\u8bdd\u5de5\u4f5c\u8bb0\u5f55\u56de\u67e5\u672a\u80fd\u5b8c\u6210\uff1b\u8fd9\u4e0d\u4ee3\u8868\u76f8\u5173\u5de5\u4f5c\u6ca1\u6709\u53d1\u751f\u3002"
+
+    def _run_self_evolution_chat_turn(
+        self, user_text: str, on_external_user_message_persisted: Callable[[Session], None] | None,
+    ) -> TurnResult:
+        from session import HOST_INTERNAL_METADATA_KEY
+
+        turn = self._self_evolution_chat_turn
+        assert turn is not None
+        # Do not intercept prose via ordinary work/Goal/recall routers here. The
+        # ordinary parent loop assembles the actual conversation and the chat LLM
+        # decides whether to reply, clarify, or call a capability in this catalog.
+        self._active_current_dialogue_recall_context = None
+        self._work_instruction_context.clear()
+        self.session.ensure_messages_loaded()
+        self.executor.begin_turn()
+        self.executor.session.git_review_turn = False
+        self.session.git_review_discipline = ""
+        self.session.subagent_overlay = None
+        self.session.turn_intent = None
+        if turn.request_id is not None:
+            repeated = any(
+                row.get("role") == "user"
+                and isinstance(row.get(HOST_INTERNAL_METADATA_KEY), dict)
+                and row[HOST_INTERNAL_METADATA_KEY].get("user_message_request_id") == turn.request_id
+                for row in self.session.messages if isinstance(row, dict)
+            )
+            if not repeated:
+                self.session.append_message_durable({
+                    "role": "user", "content": user_text,
+                    HOST_INTERNAL_METADATA_KEY: {"user_message_request_id": turn.request_id},
+                })
+            if callable(on_external_user_message_persisted):
+                on_external_user_message_persisted(self.session)
+            if repeated:
+                self._emit_turn_event({"type": "turn.notice", "level": "info",
+                                       "text": "该请求已写入本会话；未重新执行，请核对历史。"})
+                return TurnResult(assistant_text="", tool_rounds=0, finish_reason="duplicate_request")
+        else:
+            self._append_user_message_with_result_reply(self.session, user_text, run_reply_hooks=False)
+        max_rounds = self._resolve_parent_loop_max("execute")
+        outcome = self._run_parent_tool_loop(
+            max_rounds=max_rounds,
+            tools=list(turn.tools) if self.session.meta.turn_mode == "agent" else [],
+            model=turn.model,
+            segment_start_index=len(self.session.messages),
+        )
+        return self._finish_short_tool_loop(
+            loop_result=outcome, loop_max=max_rounds, intent="execute",
+            spawn_explore_flag=False, subagent_tool_rounds=0,
+        )
 
     def _run_turn_impl(
         self,

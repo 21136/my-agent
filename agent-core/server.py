@@ -5308,6 +5308,7 @@ async def _run_line(
     external_user_message_attachment_session_id: str | None = None,
     main_request_id: str | None = None,
     self_evolution_dispatch_factory: Any | None = None,
+    self_evolution_chat_factory: Any | None = None,
 ) -> _FrozenPostTurnCandidate | _FrozenExplicitRunExcerpt | None:
     repl.last_turn_finish_reason = None
     turn_started_at = time.perf_counter()
@@ -5405,6 +5406,9 @@ async def _run_line(
     stream_request_index = 0
     stream_request_start_index = 0
     stream_request_persisted = False
+    previous_self_evolution_chat = getattr(bound_agent, "_self_evolution_chat_turn", None)
+    if callable(self_evolution_chat_factory) and run_snapshot is not None and run_snapshot.state == "running":
+        bound_agent._self_evolution_chat_turn = self_evolution_chat_factory(bound_session)
     previous_self_evolution_dispatch = getattr(bound_agent, "_self_evolution_turn_dispatch", None)
     bound_executor = getattr(bound_agent, "executor", None)
     previous_self_evolution_start_dispatch = getattr(bound_executor, "self_evolution_start_dispatch", None)
@@ -6012,6 +6016,8 @@ async def _run_line(
                 bound_agent._append_user_message_with_result_reply = previous_instance_agent_user_append
             else:
                 bound_agent.__dict__.pop("_append_user_message_with_result_reply", None)
+        if hasattr(bound_agent, "_self_evolution_chat_turn"):
+            bound_agent._self_evolution_chat_turn = previous_self_evolution_chat
         if hasattr(bound_agent, "_self_evolution_turn_dispatch"):
             bound_agent._self_evolution_turn_dispatch = previous_self_evolution_dispatch
         if bound_executor is not None and hasattr(bound_executor, "self_evolution_start_dispatch"):
@@ -9069,7 +9075,8 @@ class WsSessionHandler:
             # Natural language must never be consumed as interactive tool input.
             # Tool prompts use the run-bound prompt.response message handled inline.
             text = message.get("text")
-            active_work = self._active_work_run_for_session(bridge, getattr(repl, "session", None))
+            active_work = (None if self._uses_dedicated_evolution_chat()
+                           else self._active_work_run_for_session(bridge, getattr(repl, "session", None)))
             if active_work is not None:
                 if bridge._awaiting_input.is_set():
                     with bridge._input_request_lock:
@@ -11179,6 +11186,11 @@ class WsSessionHandler:
             result = response("session_changed", "Session 已切换；结果未用于新 Session，也未读取其他 Session。")
         _emit_safely(bridge.emit, result, "work-card protocol response delivery failed")
 
+    def _uses_dedicated_evolution_chat(self) -> bool:
+        return self._auto_stable_launcher and (
+            self.self_evolution_auto_policy is not None or self.self_evolution_auto is not None
+        )
+
     @staticmethod
     def _self_evolution_auto_eligible(
         text: str,
@@ -11187,7 +11199,7 @@ class WsSessionHandler:
         repl: ConversationRepl,
         active_doc_selection: str | None = None,
     ) -> bool:
-        """Only classify plain, unattached Agent-mode text outside trusted controls."""
+        """Admit an unattached Agent-mode user message to the mutation catalog."""
         if (not text.strip() or attachments
                 or getattr(getattr(repl, "session", None), "meta", None) is None
                 or getattr(repl.session.meta, "turn_mode", None) != "agent"
@@ -11278,6 +11290,104 @@ class WsSessionHandler:
             policy, complete, selected_sync=selected_sync, complete_tools=native_complete_tools,
             stable_baseline=stable_baseline, stable_promoter=stable_promoter,
             pending=self._auto_pending, session_id=session_id,
+        )
+
+    def _make_self_evolution_chat_turn(
+        self, bridge: WsBridge, session: Session, text: str, *, allow_tools: bool, request_id: str | None,
+    ) -> Any:
+        from subprocess import SubprocessError
+
+        from agent import SelfEvolutionChatTurn
+        from self_evolution_auto import _AUTOMATIC_RUN_LOCK
+        from self_evolution_chat_tools import SelfEvolutionChatTools, TOOL_SYSTEM_INSTRUCTIONS
+        from self_evolution_sandbox_rebuild import inspect_sandbox_lanes, rebuild_sandbox
+        from self_evolution_source_tools import dispatch_source_tool, source_tool_definitions
+
+        model = "0x567-flash"  # dedicated stable launcher uses the pinned adapter, not the UI's ordinary model
+        guidance = TOOL_SYSTEM_INSTRUCTIONS + (
+            "\n你正在专属自动改造实验区。普通讨论直接回答，不要求工具。前文用于解析本轮指代；"
+            "例如前面讨论用稳定版作来源、现在用户说‘直接丢弃实验区差异’，是重建实验区，不是修改稳定区。"
+            "默认稳定区 HEAD；只有用户明确要求稳定区未提交源码也纳入，才用 stable_worktree。"
+            "检查两区差异用 inspect_experiment_lanes，只有只读状态，不修改两区。"
+            "预览实验源码可直接查看、创建、替换或删除；同一个任务可以编辑多个相关文件。"
+            "不要把直接编辑的源码当成 Worker 已验证候选；这些改动不自动提交、验证或合入稳定。"
+            "需可验证、可合入的候选用 evolve；明确要求验证后合入时才用 evolve_and_promote。"
+            "只报告工具返回的可核验证据：保留的差异、恢复快照、未测试、未提交、未合入均如实说明。"
+        )
+        def unavailable(_name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+            return {"status": "rejected", "error": "本回合未开放实验区工具。"}
+
+        if not allow_tools:
+            return SelfEvolutionChatTurn(model, guidance + " 本回合只读，不执行改造或同步。", (), unavailable, request_id)
+        try:
+            auto = self._new_self_evolution_auto(bridge, session_id=session.conversation_id)
+            if auto is None:
+                raise ValueError("automatic evolution is not configured")
+        except Exception:
+            return SelfEvolutionChatTurn(model, guidance + " 实验区工具配置不可用。", (), unavailable, request_id)
+
+        stable_root = _AGENT_CORE.parent
+        inspect_lanes_schema = {
+            "type": "function",
+            "function": {
+                "name": "inspect_experiment_lanes",
+                "description": "只读检查稳定区与注册实验区：HEAD、提交领先数、未提交源码范围；不读取文件内容。",
+                "parameters": {
+                    "type": "object", "additionalProperties": False,
+                    "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50}},
+                },
+            },
+        }
+
+        def cancelled() -> bool:
+            return bridge.cancel_event.is_set() or bridge._connection_closed.is_set()
+
+        def guarded_rebuild(root, *, source, cancelled):
+            if not _AUTOMATIC_RUN_LOCK.acquire(blocking=False):
+                return {"status": "busy", "error": "已有改造或同步在运行；未重建。"}
+            try:
+                return rebuild_sandbox(root, source=source, cancelled=cancelled)
+            finally:
+                _AUTOMATIC_RUN_LOCK.release()
+
+        operations = SelfEvolutionChatTools(auto, stable_root=stable_root,
+                                            rebuild_sandbox=guarded_rebuild, cancelled=cancelled)
+        worktree_changed = False
+        operation_selected = False
+
+        def invoke(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            nonlocal operation_selected, worktree_changed
+            if cancelled():
+                return {"status": "cancelled", "error": "回合已取消；未继续执行。"}
+            if name == "inspect_experiment_lanes":
+                limit = arguments.get("limit", 20)
+                if arguments.keys() - {"limit"} or type(limit) is not int or not 1 <= limit <= 50:
+                    return {"status": "rejected", "error": "limit 必须是 1–50 的整数。"}
+                try:
+                    return inspect_sandbox_lanes(stable_root, limit=limit, cancelled=cancelled)
+                except (OSError, ValueError, RuntimeError, SubprocessError):
+                    return {"status": "rejected", "error": "无法确认两区状态；没有修改文件。"}
+            if name == "inspect_experiment_source":
+                return dispatch_source_tool(stable_root, name, arguments, cancelled=cancelled)
+            if name == "edit_experiment_source":
+                if operation_selected:
+                    return {"status": "rejected", "error": "本轮已选择验证、合入或同步；不能混用直接编辑。"}
+                if not _AUTOMATIC_RUN_LOCK.acquire(blocking=False):
+                    return {"status": "busy", "error": "已有改造或同步在运行；未编辑。"}
+                try:
+                    result = dispatch_source_tool(stable_root, name, arguments, cancelled=cancelled)
+                    if result.get("status") == "ok":
+                        worktree_changed = True
+                    return result
+                finally:
+                    _AUTOMATIC_RUN_LOCK.release()
+            if worktree_changed:
+                return {"status": "rejected", "error": "本轮已直接编辑预览源码；不能混用验证、合入或同步。"}
+            operation_selected = True
+            return operations.invoke(name, arguments, latest_user_message=text)
+
+        return SelfEvolutionChatTurn(
+            model, guidance, (*operations.schemas, *source_tool_definitions(), inspect_lanes_schema), invoke, request_id,
         )
 
     async def _run_self_evolution_auto_chat(
@@ -11497,7 +11607,8 @@ class WsSessionHandler:
             if not text.strip() and not attachment_ids:
                 emit_error(bridge, "user.message requires text or attachments")
                 return
-            if not attachment_ids and _is_day_journal_summary_request(text):
+            dedicated_evolution_chat = self._uses_dedicated_evolution_chat()
+            if not dedicated_evolution_chat and not attachment_ids and _is_day_journal_summary_request(text):
                 await self._handle_day_journal_summary(
                     text, repl, bridge, request_id=message.get("request_id"),
                 )
@@ -11561,7 +11672,7 @@ class WsSessionHandler:
             prestarted_run_id: str | None = None
             work_record_binding: tuple[Any, Any] | None = None
             post_turn_candidate: _FrozenPostTurnCandidate | None = None
-            if not attachments and _looks_like_unsupported_day_journal_query(text):
+            if not dedicated_evolution_chat and not attachments and _looks_like_unsupported_day_journal_query(text):
                 day = _parse_day_journal_request(text)
                 if day is not None:
                     await self._handle_day_journal_recall(
@@ -11584,7 +11695,7 @@ class WsSessionHandler:
                 # A confidently non-journal utterance continues through ordinary chat.
             # Only a clear local one-shot recording phrase starts the separate
             # record-classification consent flow. Normal chat and recall stay quiet.
-            if not attachments:
+            if not dedicated_evolution_chat and not attachments:
                 try:
                     from work_records_service import (
                         is_explicit_record_request,
@@ -11758,7 +11869,7 @@ class WsSessionHandler:
                         message.get("companion_world_context")
                     )
                 repl.session._turn_companion_world_context = world_context
-                if not attachments:
+                if not dedicated_evolution_chat and not attachments:
                     from active_work_multi_project import (
                         is_companion_multi_project_orchestration_request,
                         mark_session_companion_multi_project_orchestration,
@@ -11793,7 +11904,25 @@ class WsSessionHandler:
                         "resolution_failures": image_path_result.image_resolution_failures,
                     }
                 auto_prestarted_run_id = None
-                if (self.self_evolution_auto_policy is not None or self.self_evolution_auto is not None):
+                chat_factory = None
+                if dedicated_evolution_chat:
+                    allow_native_tools = (
+                        _canonical_user_message_request_id(message.get("request_id"))
+                        and message.get("session_id", repl.session.conversation_id) == repl.session.conversation_id
+                        and not attachment_ids and not image_path_result.all_requested
+                        and self._self_evolution_auto_eligible(
+                            text, attachments, repl.session._turn_active_doc,
+                            repl, repl.session._turn_active_doc_selection,
+                        )
+                    )
+                    def chat_factory(session):
+                        return self._make_self_evolution_chat_turn(
+                            bridge, session, text,
+                            allow_tools=bool(allow_native_tools and session is attachment_session),
+                            request_id=(_canonical_user_message_request_id(message.get("request_id"))
+                                        if session is attachment_session else None),
+                        )
+                elif self.self_evolution_auto_policy is not None or self.self_evolution_auto is not None:
                     if self._self_evolution_auto_eligible(
                         text, attachments, repl.session._turn_active_doc,
                         repl, repl.session._turn_active_doc_selection,
@@ -11820,6 +11949,7 @@ class WsSessionHandler:
                         explicit_result_capture=(getattr(self, '_explicit_run_excerpt_ready', False)
                             and work_record_binding is not None),
                         main_request_id=message.get("request_id"),
+                        self_evolution_chat_factory=chat_factory,
                         self_evolution_dispatch_factory=(
                             lambda session, agent, run: (
                                 self._make_self_evolution_start_tool_binding(
@@ -11831,7 +11961,7 @@ class WsSessionHandler:
                                     message.get("session_id"), self_evolution_mode_at_ingress,
                                 )
                             )
-                        ) if not attachments and not attachment_ids else None,
+                        ) if not dedicated_evolution_chat and not attachments and not attachment_ids else None,
                         external_user_message_request_id=_external_user_message_receipt_request_id(
                             message.get("request_id"),
                             prestarted_run_id=prestarted_run_id,
@@ -11842,7 +11972,7 @@ class WsSessionHandler:
                         ),
                         external_user_message_attachment_session_id=(
                             attachment_session.conversation_id
-                            if attachment_ids and len(attachments) == len(attachment_ids)
+                            if not dedicated_evolution_chat and attachment_ids and len(attachments) == len(attachment_ids)
                             else None
                         ),
                     )

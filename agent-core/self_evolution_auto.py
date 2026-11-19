@@ -380,6 +380,25 @@ class AutoEvolution:
         except (_Cancelled, ValueError, TypeError, AttributeError, KeyError) as exc:
             raise AutoEvolutionError("无法判定本条消息的改造意图，未执行写入。") from exc
 
+    def authorize_tool_selection(self, tool_name: str, goal: str | None = None) -> bool:
+        """Bind a trusted main-loop native call to this worker and its current receipt."""
+        self._authorized_candidate = self._authorized_combined = None
+        if tool_name in {"evolve", "sync_selected"}:
+            return type(goal) is str and bool(goal.strip())
+        if tool_name == "rebuild_sandbox":
+            return goal is None
+        if self._stable_promoter is None or self._pending is None or not self._session_id:
+            return False
+        if tool_name == "promote_last_candidate" and goal is None:
+            candidate = self._pending.get(self._session_id)
+            if candidate is not None:
+                self._authorized_candidate = candidate[0]
+                return True
+        elif tool_name == "evolve_and_promote" and type(goal) is str and goal.strip():
+            self._authorized_combined = _brief(goal, _MAX_PROMPT)
+            return True
+        return False
+
     def sync_selected(self, text: str, *, cancelled: Callable[[], bool] = _never) -> AutoResult:
         """Run only the injected, policy-bounded stable-to-sandbox selected sync."""
         if self._selected_sync is None:

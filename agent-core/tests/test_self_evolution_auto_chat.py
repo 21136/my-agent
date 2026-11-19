@@ -617,3 +617,151 @@ def test_selected_sync_shares_auto_run_lock():
         auto._active.release()
     assert result.status == "blocked"
     assert "正在运行" in result.detail
+
+
+def test_dedicated_auto_dispatch_uses_standard_run_and_request_receipt(monkeypatch, tmp_path):
+    auto = _Auto("stable")
+    handler, repl, bridge, _events = _handler_fixture(tmp_path, auto=auto)
+    handler._auto_stable_launcher = True
+    calls = []
+    request_id = str(uuid.uuid4())
+
+    async def run_line(*args, **kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(server, "_run_line", run_line)
+    asyncio.run(handler._dispatch({"type": "user.message", "text": "直接丢弃实验区差异",
+                                   "request_id": request_id}, repl, bridge))
+    assert not auto.seen, "dedicated chat must never ask the standalone classifier"
+    assert len(calls) == 1
+    assert calls[0]["prestarted_run_id"] is None
+    assert calls[0]["external_user_message_request_id"] == request_id
+    assert callable(calls[0]["self_evolution_chat_factory"])
+
+
+@pytest.mark.parametrize("mode, request_tools", [("agent", True), ("ask", True), ("agent", False)])
+def test_dedicated_window_context_native_dispatch_and_durable_receipts(monkeypatch, tmp_path, mode, request_tools):
+    import json
+    from llm_client import LLMResponse
+    from session import Session, SessionMeta
+    import self_evolution_sandbox_rebuild as rebuild_module
+
+    events, model_calls, writes = [], [], []
+    paths = server.AgentPaths(agent_root=tmp_path, workspace=tmp_path / "workspace",
+                              data=tmp_path / "data", evolve=tmp_path / "evolve")
+    paths.workspace.mkdir()
+    session = Session("20261119-c0dec015", paths.data / "sessions" / "20261119-c0dec015",
+                      "", SessionMeta(phase="S4", turn_mode=mode, llm_model="0x567-pro"), [], paths)
+    session.save()
+    first_user = "以现在稳定版为准，只同步到实验区。"
+    previous_reply = "可先保留实验改动，或直接丢弃实验区差异。你选哪个？"
+    latest_user = "直接丢弃实验区差异" if request_tools else "我们只聊聊，先别做。"
+    has_tool_round = mode == "agent" and request_tools
+    session.append_message_durable({"role": "user", "content": first_user})
+    session.append_message_durable({"role": "assistant", "content": previous_reply})
+
+    class Auto:
+        def classify(self, *_args, **_kwargs):
+            pytest.fail("must not classify an isolated last message")
+
+        def authorize_tool_selection(self, name, goal):
+            return name == "rebuild_sandbox" and goal is None
+
+    def rebuild(root, *, source, cancelled):
+        assert root == _AGENT_CORE.parent.resolve()
+        assert not cancelled()
+        assert any(e.get("type") == "user.message.persisted" for e in events)
+        writes.append(source)
+        return {"status": "rebuilt", "source": source}
+
+    monkeypatch.setattr(rebuild_module, "rebuild_sandbox", rebuild)
+    bridge = server.WsBridge(emit=events.append, paths=paths)
+    repl = server._build_repl(session, paths, bridge)
+
+    class NativeLLM:
+        def set_cancel_event(self, _event):
+            pass
+
+        def chat(self, messages, **kwargs):
+            model_calls.append((messages, kwargs))
+            if len(model_calls) == 1 and request_tools:
+                # Attempt to call even in ask mode, or inject an unoffered host tool.
+                calls = [{"id": "call_rebuild", "type": "function", "function": {
+                    "name": "rebuild_sandbox",
+                    "arguments": json.dumps({"source": "stable_commit", "discard": True}),
+                }}, {"id": "call_forged", "type": "function", "function": {
+                    "name": "run_command", "arguments": "{}",
+                }}]
+                return LLMResponse(model="0x567-flash", content=None, tool_calls=calls,
+                                   finish_reason="tool_calls", usage=None, raw={})
+            return LLMResponse(model="0x567-flash", content="实验区已按稳定提交对齐。", tool_calls=[],
+                               finish_reason="stop", usage=None, raw={})
+
+    repl.agent.llm = NativeLLM()
+    handler = server.WsSessionHandler(paths, self_evolution_auto=Auto(), self_evolution_auto_stable_launcher=True)
+    request_id = str(uuid.uuid4())
+    message = {"type": "user.message", "text": latest_user, "request_id": request_id,
+               "session_id": session.conversation_id}
+    asyncio.run(handler._handle_incoming(message, repl, bridge))
+    asyncio.run(handler._handle_incoming(message, repl, bridge))  # same connection replay
+
+    assert len(model_calls) == (2 if has_tool_round else 1)
+    messages, kwargs = model_calls[0]
+    assert kwargs["model"] == "0x567-flash"
+    assert [(row["role"], row["content"]) for row in messages if row["role"] in {"assistant", "user"}] == [
+        ("user", first_user), ("assistant", previous_reply), ("user", latest_user),
+    ]
+    if mode == "agent":
+        assert "rebuild_sandbox" in {item["function"]["name"] for item in kwargs["tools"]}
+    if has_tool_round:
+        assert writes == ["stable_commit"]
+        tool_rows = {row["tool_call_id"]: json.loads(row["content"])
+                     for row in model_calls[1][0] if row["role"] == "tool"}
+        assert tool_rows["call_rebuild"]["data"]["status"] == "rebuilt"
+        assert tool_rows["call_forged"]["error"]["code"] == "permission_denied"
+    else:
+        assert writes == []
+        if mode == "ask":
+            assert kwargs["tools"] is None
+    assert repl.agent._self_evolution_chat_turn is None
+    persisted = [row for row in session.messages if row.get("role") == "user" and row.get("content") == latest_user]
+    assert len(persisted) == 1
+    assert persisted[0]["_host_internal"]["user_message_request_id"] == request_id
+    assert len([e for e in events if e.get("type") == "user.message.persisted" and e.get("request_id") == request_id]) == 1
+    terminal_events = [e for e in events if e.get("type") == "turn.end"]
+    assert len(terminal_events) == 1 and terminal_events[0].get("run_id")
+
+    fresh_bridge = server.WsBridge(emit=lambda _event: None, paths=paths)
+    reopened = Session.load(paths, session.conversation_id)
+    fresh_repl = server._build_repl(reopened, paths, fresh_bridge)
+    fresh_repl.agent.llm = repl.agent.llm
+    asyncio.run(handler._handle_incoming(message, fresh_repl, fresh_bridge))
+    assert len(model_calls) == (2 if has_tool_round else 1), "a persisted request cannot replay after reconnect"
+
+
+def test_dedicated_native_authorization_binds_session_candidate_and_is_single_use():
+    from self_evolution_auto import AutoEvolution, PendingEvolution
+    pending = PendingEvolution()
+    candidate = "a" * 40
+    pending.record("another-session", candidate, "verified")
+    promoter_calls = []
+
+    class Promoter:
+        def promote(self, repo, commit, *, cancelled):
+            assert not cancelled()
+            promoter_calls.append(commit)
+            return SimpleNamespace(status="promoted", detail="verified", commit="b" * 40)
+
+    auto = AutoEvolution(SimpleNamespace(model_id="0x567-flash"), lambda *_args: pytest.fail("classifier used"),
+                         stable_promoter=Promoter(), pending=pending, session_id="current-session",
+                         open_repo=lambda _policy: object())
+    assert not auto.authorize_tool_selection("promote_last_candidate")
+    pending.record("current-session", candidate, "verified")
+    assert auto.authorize_tool_selection("promote_last_candidate")
+    pending.record("current-session", "c" * 40, "supersedes")
+    assert auto.promote_last_candidate().status == "blocked"
+    assert not promoter_calls
+    assert auto.authorize_tool_selection("promote_last_candidate")
+    assert auto.promote_last_candidate().status == "promoted"
+    assert auto.promote_last_candidate().status == "blocked"
+    assert promoter_calls == ["c" * 40]
