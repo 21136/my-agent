@@ -293,3 +293,65 @@ def test_rebuild_caps_returned_path_lists_but_keeps_full_snapshot_audit(repos):
     assert result["paths_truncated"] is True
     assert len(manifest["files"]) == 105
     assert manifest["counts"]["added"] == 105
+
+
+def test_rebuild_git_is_noninteractive_and_passes_only_explicit_input(monkeypatch, tmp_path):
+    import os
+    import self_evolution_sandbox_rebuild as rebuild
+    capture = []
+    git = tmp_path / ("git.exe" if os.name == "nt" else "git")
+    monkeypatch.setattr(rebuild, "_git_executable", lambda: git, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "not-host-git-config")
+    monkeypatch.setenv("GIT_INDEX_FILE", "not-the-experiment-index")
+
+    def run(cmd, **kwargs):
+        capture.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"ok", stderr=b"")
+
+    monkeypatch.setattr(rebuild.subprocess, "run", run)
+    assert rebuild._git(tmp_path, "rev-parse", "--show-toplevel") == b"ok"
+    assert rebuild._git(tmp_path, "cat-file", "--batch", input_bytes=b"HEAD\n") == b"ok"
+    cmd, args = capture[0]
+    assert cmd[0] == str(git) and "--no-pager" in cmd and "core.fsmonitor=false" in cmd
+    assert args["cwd"] == tmp_path and args["stdin"] == subprocess.DEVNULL
+    assert args["env"]["GIT_CONFIG_GLOBAL"] == os.devnull and args["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert "GIT_INDEX_FILE" not in args["env"]
+    assert capture[1][1]["input"] == b"HEAD\n" and "stdin" not in capture[1][1]
+    if os.name == "nt":
+        assert args["creationflags"] & subprocess.CREATE_NO_WINDOW
+
+
+def test_rebuild_git_timeout_reports_known_probe_and_leaves_worktrees_intact(monkeypatch, repos):
+    import self_evolution_sandbox_rebuild as rebuild
+    stable, sandbox = repos
+    watched = (stable / "agent-core/app.py", sandbox / "agent-core/app.py")
+    before = [file.read_bytes() for file in watched]
+
+    def timed_out(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(rebuild.subprocess, "run", timed_out)
+    with pytest.raises(RuntimeError, match="Git") as failure:
+        rebuild.rebuild_sandbox(stable, source="stable_worktree", cancelled=lambda: False)
+    assert type(failure.value).__name__ == "SandboxGitTimeout"
+    assert failure.value.operation == "rev-parse"
+    assert "--show-toplevel" not in str(failure.value)
+    assert before == [file.read_bytes() for file in watched]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows executable selection")
+def test_rebuild_prefers_git_for_windows_over_path_wrapper(monkeypatch, tmp_path):
+    import self_evolution_sandbox_rebuild as rebuild
+    prefix, path_dir = tmp_path / "installed", tmp_path / "path"
+    installed = prefix / "Git" / "cmd" / "git.exe"
+    installed.parent.mkdir(parents=True)
+    installed.touch()
+    path_dir.mkdir()
+    (path_dir / "git.exe").touch()
+    monkeypatch.setenv("ProgramW6432", str(prefix))
+    monkeypatch.setenv("ProgramFiles", str(prefix))
+    monkeypatch.setenv("ProgramFiles(x86)", str(prefix))
+    monkeypatch.setenv("PATH", str(path_dir))
+    assert rebuild._git_executable() == installed.resolve()
+    installed.unlink()
+    assert rebuild._git_executable() == (path_dir / "git.exe").resolve()

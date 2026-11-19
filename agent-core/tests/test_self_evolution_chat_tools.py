@@ -74,6 +74,7 @@ def test_tool_schemas_cover_five_operations_and_are_json_serializable():
     assert "at most one worker lifecycle operation" in guidance
     assert "do not combine such operation with direct source edits" in guidance
     assert "direct source tools may edit multiple in-scope files" in guidance
+    assert "git probe timeouts" in guidance and "not user approval timeouts" in guidance
 
 
 def test_goal_operations_bind_one_time_tool_authorization_and_return_plain_dicts():
@@ -202,4 +203,38 @@ def test_cancelled_after_authorization_does_not_dispatch():
     result = _call(adapter, "evolve", {"goal": "do it"})
     assert result["status"] == "rejected"
     assert auto.authorizations == [("evolve", "do it")]
+    assert not auto.calls
+
+class SandboxGitTimeout(RuntimeError):
+    def __init__(self, operation: str):
+        self.operation = operation
+        super().__init__(f"Git command timed out: git {operation}")
+
+
+def test_rebuild_git_probe_timeout_is_localized_and_not_retried_within_turn(monkeypatch):
+    import self_evolution_sandbox_rebuild
+
+    monkeypatch.setattr(self_evolution_sandbox_rebuild, "SandboxGitTimeout", SandboxGitTimeout, raising=False)
+    auto = FakeAuto()
+    calls = []
+
+    def timed_out_rebuild(*_args, **_kwargs):
+        calls.append("called")
+        raise SandboxGitTimeout("rev-parse --show-toplevel")
+
+    adapter, auto, _ = _adapter(auto=auto, rebuild=timed_out_rebuild)
+    first = _call(adapter, "rebuild_sandbox", {"discard": True})
+    second = _call(adapter, "rebuild_sandbox", {"discard": True})
+
+    assert first == {
+        "status": "rejected",
+        "code": "git_probe_timeout",
+        "detail": "Git 仓库检查超时；没有等待确认弹窗，也没有写入实验区。",
+        "operation": "rev-parse --show-toplevel",
+        "retryable": True,
+    }
+    assert "git rev-parse" not in json.dumps(first, ensure_ascii=False)
+    assert second["status"] == "rejected"
+    assert calls == ["called"]
+    assert auto.authorizations == [("rebuild_sandbox", None)]
     assert not auto.calls

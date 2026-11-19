@@ -30,7 +30,8 @@ TOOL_SYSTEM_INSTRUCTIONS = (
     "After discussion, rebuild is allowed only when the current user message explicitly chooses it "
     "and confirms discard=true. Both stable_commit and stable_worktree rebuild modes require "
     "discard=true; stable_worktree reads current stable worktree content, stable_commit reads a commit. "
-    "No generic shell or arbitrary stable-edit tool is available."
+    "Git probe timeouts during sandbox rebuild are Git subprocess timeouts, not user approval timeouts; "
+    "they do not mean a confirmation dialog is pending. No generic shell or arbitrary stable-edit tool is available."
 )
 
 
@@ -149,5 +150,20 @@ class SelfEvolutionChatTools:
         elif tool_name == "sync_selected":
             result = self._auto.sync_selected(goal, cancelled=self._cancelled)
         else:
-            result = self._rebuild_sandbox(self._stable_root, source=source, cancelled=self._cancelled)
+            try:
+                result = self._rebuild_sandbox(self._stable_root, source=source, cancelled=self._cancelled)
+            except Exception as exc:
+                try:
+                    from self_evolution_sandbox_rebuild import SandboxGitTimeout
+                except (ImportError, AttributeError):
+                    SandboxGitTimeout = ()
+                if isinstance(exc, SandboxGitTimeout):
+                    return {
+                        "status": "rejected",
+                        "code": "git_probe_timeout",
+                        "detail": "Git 仓库检查超时；没有等待确认弹窗，也没有写入实验区。",
+                        "operation": exc.operation,
+                        "retryable": True,
+                    }
+                raise
         return _plain_dict(result)

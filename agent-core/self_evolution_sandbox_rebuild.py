@@ -4,9 +4,11 @@ from __future__ import annotations
 from collections.abc import Callable
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -23,11 +25,52 @@ _PRIVATE_PARTS = frozenset({"data", "workspace", "profile", "private", "secrets"
 _PRIVATE_NAME = re.compile(r"(^|[_.-])(secret|credential|token|password|local|private)([_.-]|$)", re.I)
 
 
+class SandboxGitTimeout(RuntimeError):
+    """A local Git read timed out before sandbox writes were attempted."""
+
+    def __init__(self, operation: str) -> None:
+        self.operation = operation
+        super().__init__("Git 仓库检查超时；未进入实验区写入阶段。")
+
+
+def _git_executable() -> Path:
+    if os.name == "nt":
+        # Use the installed Git for Windows, as the desktop Git broker does.
+        # Otherwise resolve an absolute .exe from PATH (not cmd/bat shims).
+        for name in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+            prefix = Path(os.environ.get(name, ""))
+            candidate = prefix / "Git" / "cmd" / "git.exe"
+            if prefix.is_absolute() and candidate.is_file():
+                return candidate.resolve(strict=True)
+        candidates = (Path(entry.strip('"')) / "git.exe" for entry in os.get_exec_path() if entry)
+        for candidate in candidates:
+            if candidate.is_absolute() and candidate.is_file():
+                return candidate.resolve(strict=True)
+    else:
+        found = shutil.which("git")
+        if found and Path(found).is_absolute():
+            return Path(found).resolve(strict=True)
+    raise RuntimeError("未找到本机 Git 可执行文件；未进入实验区写入阶段。")
+
+
 def _git(root: Path, *args: str, input_bytes: bytes | None = None) -> bytes:
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    env.update({"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "1"})
-    proc = subprocess.run(["git", "--literal-pathspecs", "-c", f"safe.directory={root.as_posix()}", "-C", str(root), *args],
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, input=input_bytes, check=False, env=env, timeout=_TIMEOUT)
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0",
+                "GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "1"})
+    executable = _git_executable()
+    command = [str(executable), "--no-pager", "--literal-pathspecs", "-c", f"safe.directory={root.as_posix()}",
+               "-c", "core.fsmonitor=false", "-C", str(root), *args]
+    stdio = {"stdin": subprocess.DEVNULL} if input_bytes is None else {"input": input_bytes}
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    try:
+        proc = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              check=False, env=env, timeout=_TIMEOUT, creationflags=flags, **stdio)
+    except subprocess.TimeoutExpired:
+        logging.getLogger("my_agent.sidecar").warning(
+            "experiment Git read timed out: operation=%s git=%s timeout_sec=%s", args[0], executable, _TIMEOUT,
+        )
+        raise SandboxGitTimeout(args[0]) from None
     if len(proc.stdout) > _MAX_OUTPUT or len(proc.stderr) > _MAX_OUTPUT:
         raise ValueError("Git metadata exceeded the rebuild limit")
     if proc.returncode:
