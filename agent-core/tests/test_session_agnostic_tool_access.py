@@ -41,7 +41,7 @@ class SessionAgnosticToolAccessTests(unittest.TestCase):
         }
 
     def test_agent_mode_tool_definitions_match_for_ordinary_and_project_sessions(self) -> None:
-        expected = set(BUILTIN_TOOL_NAMES) | set(PROXY_EVOLVED_TOOL_NAMES)
+        expected = (set(BUILTIN_TOOL_NAMES) - {"mcp"}) | set(PROXY_EVOLVED_TOOL_NAMES) | {"start_git_review"}
         self.ordinary.meta.turn_mode = "agent"
         self.project.meta.turn_mode = "agent"
 

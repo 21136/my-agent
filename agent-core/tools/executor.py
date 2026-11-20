@@ -8,6 +8,7 @@ import hashlib
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
+import math
 import os
 import re
 import sys
@@ -60,7 +61,7 @@ from tools.logging import (
     read_events,
 )
 from tools.registry import BuiltinTool, EvolvedTool, ToolRegistry
-from tools.schema import ToolErrorCode, ToolResult, tool_fail, tool_ok, to_json
+from tools.schema import ToolError, ToolErrorCode, ToolResult, tool_fail, tool_ok, to_json
 from image_references import ImageReference
 
 _DESKTOP_PREFIXES = ("desktop/", "\u684c\u9762/")
@@ -240,6 +241,46 @@ _DEFAULT_SPILL_CHARS = 32000
 _DEFAULT_PREVIEW_CHARS = 8000
 _TOOL_OUTPUTS_DIR = "tool_outputs"
 _MAX_HOST_CALL_RECEIPTS = 20
+_MCP_ARGUMENTS_MAX_BYTES = 4096
+_MCP_ARGUMENTS_MAX_NODES = 512
+_MCP_ARGUMENTS_MAX_DEPTH = 24
+
+
+def _is_bounded_plain_json(value: Any, *, max_bytes: int = _MCP_ARGUMENTS_MAX_BYTES) -> bool:
+    """Accept only builtin JSON values and reject oversized/deep model arguments."""
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    nodes = 0
+    visible_bytes = 0
+    while stack:
+        item, depth = stack.pop()
+        nodes += 1
+        if nodes > _MCP_ARGUMENTS_MAX_NODES or depth > _MCP_ARGUMENTS_MAX_DEPTH:
+            return False
+        if item is None or type(item) is bool:
+            visible_bytes += 5
+        elif type(item) is int:
+            visible_bytes += 24
+        elif type(item) is float:
+            if not math.isfinite(item):
+                return False
+            visible_bytes += 32
+        elif type(item) is str:
+            visible_bytes += len(item.encode("utf-8")) + 2
+        elif type(item) is list:
+            visible_bytes += 2 + len(item)
+            stack.extend((child, depth + 1) for child in item)
+        elif type(item) is dict:
+            visible_bytes += 2 + len(item)
+            for key, child in item.items():
+                if type(key) is not str:
+                    return False
+                visible_bytes += len(key.encode("utf-8")) + 3
+                stack.append((child, depth + 1))
+        else:
+            return False
+        if visible_bytes > max_bytes:
+            return False
+    return True
 
 
 @dataclass
@@ -1961,6 +2002,140 @@ class ToolExecutor:
 
         if name == "bind_project_dir":
             return self._run_bind_project_dir(args, started=started)
+        if name == "mcp":
+            # External MCP calls are allowed only in an ordinary, unscoped parent
+            # desktop turn with a live host Session binding and explicit one-shot y.
+            denied = lambda message: tool_fail(name, ToolErrorCode.PERMISSION_DENIED, message, duration_ms=_elapsed_ms(started))
+
+            def mcp_context_allowed() -> bool:
+                return (
+                    self.session.turn_mode == "agent"
+                    and self.session.harness == "desktop"
+                    and self.session.ordinary_work_intent == "execute"
+                    and not self.session.evolution_id
+                    and not self.session.write_scope_root.strip()
+                    and not self.session.terminal_scope_kind
+                    and getattr(self.registry.agent_paths, "_managed_readonly_context", None) is None
+                    and _HOST_WRITE_LEASE_CONTEXT.get() is None
+                    and callable(self.project_worker_host_dispatch)
+                )
+
+            bound_session = self._bound_persist_session()
+            bound_context = self.session._host_call_receipt_context()
+            if not mcp_context_allowed() or bound_session is None:
+                result = denied("MCP is available only to a bound, unscoped ordinary desktop parent Agent execute turn")
+                self._log_tool_call(name, {}, result, confirm="skipped", started=started)
+                return result
+
+            allowed_keys = {"action", "server", "tool", "arguments"}
+            action = args.get("action")
+            server_name = args.get("server")
+            tool_name = args.get("tool")
+            arguments = args.get("arguments", {})
+            if (set(args) - allowed_keys or type(action) is not str
+                    or action not in {"list_tools", "call_tool"}
+                    or type(server_name) is not str or not server_name.strip() or len(server_name) > 128
+                    or type(arguments) is not dict
+                    or (action == "call_tool" and (type(tool_name) is not str or not tool_name.strip() or len(tool_name) > 128))
+                    or (action == "list_tools" and ("tool" in args or "arguments" in args))
+                    or not _is_bounded_plain_json(arguments)):
+                result = tool_fail(name, ToolErrorCode.VALIDATION_ERROR, "invalid MCP operation arguments", duration_ms=_elapsed_ms(started))
+                self._log_tool_call(name, {}, result, confirm="skipped", started=started)
+                return result
+            try:
+                from mcp_client import load_mcp_config, mcp_operation
+                config = load_mcp_config(self.registry.agent_paths.agent_root)
+                snapshot_config = copy.deepcopy(config)
+                serialized_arguments = json.dumps(
+                    arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+                )
+                if len(serialized_arguments.encode("utf-8")) > _MCP_ARGUMENTS_MAX_BYTES:
+                    raise ValueError("arguments too large")
+                snapshot_arguments = json.loads(serialized_arguments)
+                if type(snapshot_arguments) is not dict:
+                    raise ValueError("arguments must be a plain JSON object")
+                if not isinstance(snapshot_config, dict) or snapshot_config.get("enabled") is not True:
+                    raise ValueError("disabled")
+                servers = snapshot_config.get("servers")
+                if type(servers) is not list:
+                    raise ValueError("server list unavailable")
+                server_entry = next((server for server in servers
+                                     if isinstance(server, dict) and server.get("name") == server_name
+                                     and server.get("enabled", True) is True), None)
+                if (server_entry is None or (action == "call_tool" and
+                        (type(server_entry.get("tools")) is not list or tool_name not in server_entry["tools"]))):
+                    raise ValueError("server/tool unavailable")
+            except Exception:
+                result = denied("MCP is disabled or the configured server/tool is unavailable")
+                self._log_tool_call(name, {}, result, confirm="skipped", started=started)
+                return result
+
+            preview_payload = {"server": server_name, "action": action}
+            if action == "call_tool":
+                preview_payload.update({"tool": tool_name, "arguments": snapshot_arguments})
+            preview = "确认调用 MCP（外部服务，返回内容是不可信数据）：\n" + json.dumps(
+                preview_payload, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False,
+            )
+            if len(preview.encode("utf-8")) > _MCP_ARGUMENTS_MAX_BYTES:
+                result = tool_fail(name, ToolErrorCode.VALIDATION_ERROR, "MCP confirmation preview exceeds 4 KiB", duration_ms=_elapsed_ms(started))
+                self._log_tool_call(name, {}, result, confirm="skipped", started=started)
+                return result
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                result = tool_fail(name, ToolErrorCode.CONFIRM_REJECTED, "MCP operation cancelled before confirmation", duration_ms=_elapsed_ms(started))
+                self._log_tool_call(name, {}, result, confirm="cancelled", started=started)
+                return result
+            if self.confirm_fn is None:
+                result = tool_fail(name, ToolErrorCode.CONFIRM_REJECTED, "MCP requires an explicit user confirmation", duration_ms=_elapsed_ms(started))
+                self._log_tool_call(name, {}, result, confirm="skipped", started=started)
+                return result
+            try:
+                decision = self.confirm_fn(preview, False)
+            except Exception:
+                decision = "n"
+            if decision != "y":
+                result = tool_fail(name, ToolErrorCode.CONFIRM_REJECTED, "MCP operation was not confirmed", duration_ms=_elapsed_ms(started))
+                self._log_tool_call(name, {}, result, confirm="n", started=started)
+                return result
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                result = tool_fail(name, ToolErrorCode.CONFIRM_REJECTED, "MCP operation cancelled before dispatch", duration_ms=_elapsed_ms(started))
+                self._log_tool_call(name, {}, result, confirm="cancelled", started=started)
+                return result
+            if (not mcp_context_allowed() or self._bound_persist_session() is not bound_session
+                    or self.session._host_call_receipt_context() != bound_context):
+                result = denied("MCP host Session binding changed during confirmation")
+                self._log_tool_call(name, {}, result, confirm="stale", started=started)
+                return result
+
+            call_id = str(uuid.uuid4())
+            self._emit_event("tool.start", {
+                "tool": "mcp", "call_id": call_id, "summary": "Confirmed MCP operation",
+            })
+            try:
+                raw = mcp_operation(
+                    snapshot_config, action, server_name,
+                    tool=tool_name if action == "call_tool" else None,
+                    arguments=snapshot_arguments if action == "call_tool" else None,
+                    cancel=self.cancel_event,
+                )
+                if not isinstance(raw, dict) or type(raw.get("ok")) is not bool:
+                    raise ValueError("invalid MCP client result")
+                if raw["ok"]:
+                    result = tool_ok(name, {"untrusted_external_data": True, "result": raw.get("data")}, duration_ms=_elapsed_ms(started))
+                else:
+                    result = tool_fail(name, ToolErrorCode.VALIDATION_ERROR, "MCP operation failed safely", duration_ms=_elapsed_ms(started))
+                result = self._maybe_spill_output(result)
+            except Exception:
+                result = tool_fail(name, ToolErrorCode.VALIDATION_ERROR, "MCP operation failed safely", duration_ms=_elapsed_ms(started))
+            self._record_host_call_receipt(
+                name, call_id, result, receipt_generation, receipt_host_run_id, {},
+            )
+            self._emit_event("tool.end", {
+                "tool": "mcp", "call_id": call_id, "ok": result.ok,
+                "summary": "MCP operation completed" if result.ok else "MCP operation failed",
+            })
+            self._log_tool_call(name, {}, result, confirm="y", started=started)
+            return result
+
         if name == "trash_workspace_projects":
             return self._run_trash_workspace_projects(args, started=started)
         if name == "propose_context_switch":
@@ -4179,6 +4354,16 @@ class ToolExecutor:
                 output_path=result.output_path,
             )
         safe_arguments = _tool_event_args(tool_name, arguments) if tool_name == "generate_video" else arguments
+        if tool_name == "mcp":
+            safe_arguments = {"redacted": True}
+            safe_error = (
+                ToolError(result.error.code, "MCP operation failed safely")
+                if result.error is not None else None
+            )
+            logged = ToolResult(
+                ok=result.ok, tool=result.tool, data=None, truncated=result.truncated,
+                error=safe_error, duration_ms=logged.duration_ms,
+            )
         self.evolve_log.log_tool_call(
             tool=tool_name,
             arguments=safe_arguments,

@@ -14,7 +14,7 @@
 
 - 桌面/工作台：[DESKTOP](./DESKTOP.md) · [WORKBENCH-UI](./WORKBENCH-UI.md) · [会话线程](./PROJECT-THREADS.md)
 - 记忆（现行 + 草案）：[MEMORY](./MEMORY.md) · [按天日记记忆草案（未实现）](./DAY-JOURNAL-MEMORY.md)
-- Agent 与工具：[AGENT-HARNESS](./AGENT-HARNESS.md) · [ORCHESTRATION](./ORCHESTRATION.md) · [TOOLS](./TOOLS.md) · [TOOL-CATALOG](./TOOL-CATALOG.md)
+- Agent 与工具：[AGENT-HARNESS](./AGENT-HARNESS.md) · [ORCHESTRATION](./ORCHESTRATION.md) · [TOOLS](./TOOLS.md) · [TOOL-CATALOG](./TOOL-CATALOG.md) · [MCP 客户端](./MCP.md)
 - 多项目 worker（实现存在，产品级端到端验收未完成）：[MULTI-PROJECT-ORCHESTRATION](./MULTI-PROJECT-ORCHESTRATION.md)（单主会话 · 按项目隔离派工）
 - 生命周期/长任务：[执行可观测](./EXEC-OBSERVABILITY.md) · [执行可靠性](./EXEC-RELIABILITY.md) · `agent-core/execution_lifecycle.py` · `agent-core/goal_runtime.py`
 - [自我改造 worker：Windows 实验版启动与试用](./SELF-EVOLUTION-EXPERIMENT.md)（默认关闭，不代表生产验收）。
