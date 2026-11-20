@@ -155,18 +155,28 @@ def _run_windows_bounded(command: list[str], *, input_bytes: bytes | None,
         return subprocess.CompletedProcess(command, result.returncode, stdout, stderr)
 
 
+def _git_command(root: Path, *args: str, hooks: Path | None = None,
+                 literal_pathspecs: bool = True) -> list[str]:
+    """Build a scoped Git command with only this host-validated repo marked safe."""
+    command = [str(_git_executable()), "--no-pager"]
+    if literal_pathspecs:
+        command.append("--literal-pathspecs")
+    command.extend(["-c", f"safe.directory={root.as_posix()}", "-C", str(root),
+                    "-c", "core.fsmonitor=false"])
+    if hooks is not None:
+        command.extend(["-c", f"core.hooksPath={hooks}"])
+    command.extend(args)
+    return command
+
+
 def _run(root: Path, args: tuple[str, ...], *, input_bytes: bytes | None = None,
          index: Path | None = None, hooks: Path | None = None, timeout: float = 12.0,
          allowed: tuple[int, ...] = (0,)) -> bytes:
     env = _env()
     if index is not None:
         env["GIT_INDEX_FILE"] = str(index)
-    command = [str(_git_executable()), "--no-pager", "--literal-pathspecs", "-C", str(root),
-               "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null",
-               "-c", "commit.gpgSign=false"]
-    if hooks is not None:
-        command.extend(["-c", f"core.hooksPath={hooks}"])
-    command.extend(args)
+    command = _git_command(root, "-c", "core.attributesFile=/dev/null",
+                           "-c", "commit.gpgSign=false", *args, hooks=hooks)
     try:
         if os.name == "nt":
             result = _run_windows_bounded(command, input_bytes=input_bytes, env=env, timeout=timeout)
@@ -402,9 +412,8 @@ class _PreparedRefUpdate:
         self._hook_temp = Path(tempfile.mkdtemp(prefix=self._hook_temp_prefix, dir=self._hook_temp_parent))
         self._empty_hooks = self._hook_temp / "empty"
         self._empty_hooks.mkdir()
-        command = [str(_git_executable()), "--no-pager", "-C", str(root),
-                   "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={self._empty_hooks}",
-                   "update-ref", "--stdin"]
+        command = _git_command(root, "update-ref", "--stdin", hooks=self._empty_hooks,
+                               literal_pathspecs=False)
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, env=env,
                                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
@@ -735,9 +744,8 @@ class ScopedSandboxCommit:
                             raise ValueError("path is neither tracked nor an explicit untracked file")
                         ignore_env = _check_ignore_env()
                         isolated_hooks = Path(tempfile.gettempdir()) / ("scoped-check-ignore-no-hooks-" + uuid.uuid4().hex)
-                        ignore_command = [str(_git_executable()), "-C", str(self.sandbox),
-                                          "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={isolated_hooks}",
-                                          "check-ignore", "-q", "--", path]
+                        ignore_command = _git_command(self.sandbox, "check-ignore", "-q", "--", path,
+                                                      hooks=isolated_hooks, literal_pathspecs=False)
                         if os.name == "nt":
                             ignored = _run_windows_bounded(ignore_command, input_bytes=None,
                                                            env=ignore_env, timeout=8)

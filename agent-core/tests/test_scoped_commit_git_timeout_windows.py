@@ -102,3 +102,30 @@ def test_windows_runner_fails_closed_when_output_exceeds_capture_bound(monkeypat
     with pytest.raises(ValueError, match="128 MiB scoped-command bound"):
         scoped._run_windows_bounded(["git.exe", "status"], input_bytes=None,
                                     env={}, timeout=1.0)
+
+
+def test_scoped_git_command_uses_only_exact_root_safe_directory(monkeypatch, tmp_path):
+    monkeypatch.setattr(scoped, "_git_executable", lambda: Path("git.exe"))
+    observed = {}
+
+    def fake_run(command, **kwargs):
+        observed["command"] = command
+        return subprocess.CompletedProcess(command, 0, stdout=b"ok", stderr=b"")
+
+    monkeypatch.setattr(scoped, "_run_windows_bounded", fake_run)
+    assert scoped._run(tmp_path, ("status",)) == b"ok"
+    command = observed["command"]
+    safe = f"safe.directory={tmp_path.as_posix()}"
+    assert command.count(safe) == 1
+    assert "safe.directory=*" not in command
+    assert command.index("-c") < command.index(safe) < command.index("-C")
+
+
+def test_check_ignore_git_command_uses_exact_registered_root(monkeypatch, tmp_path):
+    command = scoped._git_command(tmp_path, "check-ignore", "-q", "--", "new.txt",
+                                  hooks=tmp_path / "empty-hooks", literal_pathspecs=False)
+    safe = f"safe.directory={tmp_path.as_posix()}"
+    assert command.count(safe) == 1
+    assert "safe.directory=*" not in command
+    assert "--literal-pathspecs" not in command
+    assert command[-4:] == ["check-ignore", "-q", "--", "new.txt"]
