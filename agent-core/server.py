@@ -4749,7 +4749,7 @@ def _emit_auto_recognition_result(bridge: WsBridge, candidate: Any, status: str)
                 'append_not_allowed': '候选需要追加已有事项；当前仅允许新建，未写入。',
                 'queue_full': '识别队列已满，本条消息未识别；普通工作不会重做。',
                 'capacity_exhausted': '本连接的识别请求保护已达上限，本条消息未识别；普通对话仍会继续。',
-                'no_terminal': '本条消息缺少可核验的回合终态或请求编号，未识别、未写入。',
+                'no_terminal': '缺少可核验的回合终态或请求编号；仅工作记录未识别、未写入，不代表聊天消息没有保存；聊天消息是否保存请以消息保存回执为准。',
                 'cancelled': '本条识别已取消或会话已变；已启动的外发无法撤回，不会重做原工作。',
                 'storage_not_authorized': '本条候选未获保存授权，未写入。',
                 'stale_context': '本条候选的会话或记录快照已变化，未写入。',

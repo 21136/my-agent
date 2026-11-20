@@ -661,6 +661,7 @@ export function createChatSession(
   hooks: ChatSessionHooks = {},
 ): ChatSession {
   const ordinaryConfirmSettled = new Set<string>();
+  let currentTurnHadLlmTimeoutNotice = false;
   const model: ChatSessionModel = {
     sessionId: "",
     confirmPending: false,
@@ -1003,14 +1004,15 @@ export function createChatSession(
   function finalizeInProgressConfirms(terminalLabel: string): void {
     if (options.confirmInBlocks) {
       for (const block of model.blocks) {
-        if (block.kind === "confirm" && !postTurnConfirmations.has(block.requestId) && !requirementVerificationConfirmations.has(block.requestId) && isConfirmInProgressLabel(block.resolved)) {
+        if (block.kind === "confirm" && !postTurnConfirmations.has(block.requestId) && !requirementVerificationConfirmations.has(block.requestId)
+            && (!block.resolved || isConfirmInProgressLabel(block.resolved))) {
           block.resolved = terminalLabel;
         }
       }
     }
-    if (isConfirmInProgressLabel(model.confirmOverlay?.resolved)) {
+    if (model.confirmOverlay && (!model.confirmOverlay.resolved || isConfirmInProgressLabel(model.confirmOverlay.resolved))) {
       model.confirmOverlay = {
-        ...model.confirmOverlay!,
+        ...model.confirmOverlay,
         resolved: terminalLabel,
       };
     }
@@ -1675,6 +1677,7 @@ export function createChatSession(
       case "execution.state": {
         if (event.sequence < model.executionSequence) return false;
         const runId = normalizedRunId(event.run_id);
+        if (runId && runId !== model.executionRunId) currentTurnHadLlmTimeoutNotice = false;
         for (const [requestId, verification] of requirementVerificationConfirmations) {
           if (!verification.done && (verification.runId !== runId || !["queued", "running"].includes(event.state))) {
             verification.done = true;
@@ -1712,6 +1715,7 @@ export function createChatSession(
           existing.collapsed = false;
           beginTurnActivity();
         } else {
+          currentTurnHadLlmTimeoutNotice = false;
           if (runId) model.executionRunId = runId;
           beginServerProcessTurn();
         }
@@ -1736,6 +1740,7 @@ export function createChatSession(
           if (runId) model.executionRunId = runId;
         }
         model.executionFinishReason = event.finish_reason;
+        const hadLlmTimeoutNotice = currentTurnHadLlmTimeoutNotice;
         if (event.finish_reason === "cancelled" || event.finish_reason === "timeout") {
           model.blocks = model.blocks.filter(
             (block) =>
@@ -1745,12 +1750,6 @@ export function createChatSession(
               ),
           );
           model.assistantBuffer = "";
-          const hadLlmTimeoutNotice = model.blocks.some(
-            (block) =>
-              block.kind === "notice" &&
-              typeof block.text === "string" &&
-              block.text.includes("LLM 请求超时"),
-          );
           const label =
             event.finish_reason === "timeout"
               ? hadLlmTimeoutNotice
@@ -1762,7 +1761,12 @@ export function createChatSession(
         if (options.showProcess) {
           settleCurrentTurnProcesses();
         }
-        finalizeInProgressConfirms(event.finish_reason === "cancelled" ? "已取消" : "已完成执行");
+        const confirmTerminalLabel = event.finish_reason === "cancelled"
+          ? "已取消"
+          : event.finish_reason === "timeout"
+            ? hadLlmTimeoutNotice ? "审批未完成（LLM 请求超时）" : "审批未完成（回合超时）"
+            : "回合已结束，审批未完成";
+        finalizeInProgressConfirms(confirmTerminalLabel);
         resetTurnActivity();
         model._toolTimers.clear();
         model.confirmSubmitting = false;
@@ -1776,6 +1780,10 @@ export function createChatSession(
         notify();
         break;
       case "turn.notice": {
+        if (model.turnActive && typeof event.text === "string" && event.text.includes("LLM 请求超时")
+            && (!event.run_id || !model.executionRunId || event.run_id === model.executionRunId)) {
+          currentTurnHadLlmTimeoutNotice = true;
+        }
         const noticeText = polishSystemNoticeText(event.text);
         if (noticeText) {
           model.blocks.push({ kind: "notice", text: noticeText });
@@ -2001,7 +2009,8 @@ export function createChatSession(
             typeof event.request_id !== "string" || !event.request_id.trim() ||
             !Object.hasOwn(messages, event.outcome) || postTurnResults.has(event.request_id)) return false;
         postTurnResults.add(event.request_id);
-        const message = typeof event.message === "string" && event.message.trim() ? event.message : messages[event.outcome];
+        const resultMessage = typeof event.message === "string" && event.message.trim() ? event.message : messages[event.outcome];
+        const message = `${resultMessage}（这是工作记录状态；聊天保存状态另行确认，以用户消息保存回执为准。）`;
         model.blocks.push({ kind: "notice", text: message, plainText: true });
         notify();
         break;

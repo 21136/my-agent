@@ -480,3 +480,13 @@ test("userMessagePersistenceLabel keeps successful saves silent", () => {
   assert.match(userMessagePersistenceLabel("unknown"), /核对历史/);
 });
 
+
+test("an exact chat persistence receipt remains saved across a model timeout", () => {
+  const chat = chatHarness();
+  tracked(chat);
+  const block = userBlocks(chat)[0];
+  chat.handleEvent(persisted());
+  chat.handleEvent({ type: "turn.notice", text: "LLM 请求超时（60s），本回合已停止。" });
+  chat.handleEvent({ type: "turn.end", ok: false, finish_reason: "timeout", run_id: "run-a" });
+  assert.equal(block.persistence?.state, "saved");
+});

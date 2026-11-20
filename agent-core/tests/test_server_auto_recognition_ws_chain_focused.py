@@ -413,7 +413,12 @@ def test_missing_host_terminal_is_reported_without_provider_call(tmp_path,monkey
         result=await wait(ws,lambda e:e.get('type')=='work-record.auto-recognition.result' and e.get('request_id')==rid)
         assert result['status']=='no_terminal' and provider.calls==0
         notice=await wait(ws,lambda e:e.get('type')=='work-record.post-turn.result' and e.get('request_id')==rid)
-        assert notice['outcome']=='not_recorded' and '终态' in notice['message']
+        assert notice['outcome']=='not_recorded'
+        assert '\u7f3a\u5c11\u53ef\u6838\u9a8c\u7684\u56de\u5408\u7ec8\u6001\u6216\u8bf7\u6c42\u7f16\u53f7' in notice['message']
+        assert '\u5de5\u4f5c\u8bb0\u5f55' in notice['message']
+        assert '\u4e0d\u4ee3\u8868\u804a\u5929\u6d88\u606f\u6ca1\u6709\u4fdd\u5b58' in notice['message']
+        assert '\u4ee5\u6d88\u606f\u4fdd\u5b58\u56de\u6267\u4e3a\u51c6' in notice['message']
+        assert '\u804a\u5929\u6d88\u606f\u5df2\u4fdd\u5b58' not in notice['message']
         assert WorkRecordStore(session).list_items()==[]
         await finish(ws,task)
     asyncio.run(run())
