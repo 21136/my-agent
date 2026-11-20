@@ -72,6 +72,7 @@ _UNCONFIRMED_CAPTURE_RUN = object()
 _WORK_RECORDS_OVERVIEW_QUERY = "work-records.overview.query"
 _WORK_RECORD_RECOVERY_PROCESS_ID = str(uuid.uuid4())
 _WORK_RECORDS_OVERVIEW_RESPONSE = "work-records.overview.result"
+_SCOPED_COMMIT_CACHE_INIT_LOCK = threading.Lock()
 _WORK_CARD_MESSAGE_TYPES = frozenset({
     "work-card.create", "work-card.get", "work-card.seen", "work-card.list",
     "work-card.trash", "work-card.restore", "work-card.purge",
@@ -11303,7 +11304,6 @@ class WsSessionHandler:
         from self_evolution_auto import _AUTOMATIC_RUN_LOCK
         from self_evolution_chat_tools import SelfEvolutionChatTools, TOOL_SYSTEM_INSTRUCTIONS
         from self_evolution_sandbox_rebuild import inspect_sandbox_lanes, rebuild_sandbox
-        from self_evolution_scoped_commit import ScopedSandboxCommit
         from self_evolution_source_tools import dispatch_source_tool, source_tool_definitions
 
         model = "0x567-flash"  # dedicated stable launcher uses the pinned adapter, not the UI's ordinary model
@@ -11354,21 +11354,36 @@ class WsSessionHandler:
             finally:
                 _AUTOMATIC_RUN_LOCK.release()
 
-        # Keep preview plans bound to the same conversation across user turns. The
-        # service revalidates the registered worktree, HEAD, index, and selected
-        # file content at commit time, so this cache is not itself authorization.
-        cache = getattr(self, "_scoped_sandbox_commit_cache", None)
-        cache_lock = getattr(self, "_scoped_sandbox_commit_cache_lock", None)
-        if not isinstance(cache, dict) or cache_lock is None:
-            cache = {}
-            cache_lock = threading.Lock()
-            self._scoped_sandbox_commit_cache = cache
-            self._scoped_sandbox_commit_cache_lock = cache_lock
-        try:
+        # Resolve scoped Git service only when a scoped preview/commit/recovery
+        # operation is actually invoked. Ordinary chat and source tools must not
+        # run Git binding probes before the user's message reaches persistence.
+        def get_scoped_commit():
+            cache = getattr(self, "_scoped_sandbox_commit_cache", None)
+            cache_lock = getattr(self, "_scoped_sandbox_commit_cache_lock", None)
+            if not isinstance(cache, dict) or cache_lock is None:
+                # __new__-constructed test/service instances have no constructor
+                # state; serialize one-time initialization without changing the
+                # per-instance cache lock used for subsequent lookups.
+                with _SCOPED_COMMIT_CACHE_INIT_LOCK:
+                    cache = getattr(self, "_scoped_sandbox_commit_cache", None)
+                    cache_lock = getattr(self, "_scoped_sandbox_commit_cache_lock", None)
+                    if not isinstance(cache, dict):
+                        cache = {}
+                        self._scoped_sandbox_commit_cache = cache
+                    if cache_lock is None:
+                        cache_lock = threading.Lock()
+                        self._scoped_sandbox_commit_cache_lock = cache_lock
+            from self_evolution_scoped_commit import ScopedSandboxCommit
+
             with cache_lock:
                 scoped_commit = cache.get(session.conversation_id)
                 if scoped_commit is None or getattr(scoped_commit, "stable", None) != stable_root.resolve():
-                    scoped_commit = ScopedSandboxCommit(stable_root)
+                    try:
+                        scoped_commit = ScopedSandboxCommit(stable_root)
+                    except Exception:
+                        # Git/config/binding failures are deliberately not exposed
+                        # through the model tool result or confirmation UI.
+                        raise RuntimeError("scoped sandbox commit service unavailable") from None
                     cache[session.conversation_id] = scoped_commit
                 # Bound retained conversation services; evicted preview plans fail closed.
                 while len(cache) > 64:
@@ -11376,10 +11391,38 @@ class WsSessionHandler:
                     if oldest == session.conversation_id and len(cache) > 1:
                         oldest = next(key for key in cache if key != session.conversation_id)
                     cache.pop(oldest, None)
-        except Exception:
-            # Existing worker tools remain available, but scoped commit fails closed
-            # when the registered .worktrees/sandbox cannot be verified.
-            scoped_commit = None
+                return scoped_commit
+
+        unavailable_result = {
+            "status": "rejected",
+            "code": "scoped_commit_unavailable",
+            "detail": "无法确认注册实验区 Git 绑定；未执行 scoped commit 操作。",
+        }
+
+        class LazyScopedCommit:
+            def preview(self, paths):
+                try:
+                    service = get_scoped_commit()
+                except Exception:
+                    return unavailable_result.copy()
+                return service.preview(paths)
+
+            def commit(self, *args, **kwargs):
+                try:
+                    service = get_scoped_commit()
+                except Exception:
+                    commit_confirmation["outcome"] = "unavailable"
+                    return unavailable_result.copy()
+                return service.commit(*args, **kwargs)
+
+            def recover_pending(self):
+                try:
+                    service = get_scoped_commit()
+                except Exception:
+                    return unavailable_result.copy()
+                return service.recover_pending()
+
+        scoped_commit = LazyScopedCommit()
 
         commit_confirmation = {"outcome": None}
 
@@ -11408,6 +11451,13 @@ class WsSessionHandler:
             commit_confirmation["outcome"] = None
             if cancelled():
                 commit_confirmation["outcome"] = "cancelled"
+                return False
+            try:
+                # The adapter calls this only after trusted authorization. Resolve
+                # configuration/binding before showing any recovery confirmation.
+                get_scoped_commit()
+            except Exception:
+                commit_confirmation["outcome"] = "unavailable"
                 return False
             try:
                 choice = bridge.confirm_fn(preview, False)
@@ -11466,7 +11516,10 @@ class WsSessionHandler:
                 if not _AUTOMATIC_RUN_LOCK.acquire(blocking=False):
                     return {"status": "busy", "error": "已有改造或同步在运行；未执行 scoped commit 操作。"}
                 try:
-                    return operations.invoke(name, arguments, latest_user_message=text)
+                    result = operations.invoke(name, arguments, latest_user_message=text)
+                    if name == "recover_sandbox_commit" and commit_confirmation["outcome"] == "unavailable":
+                        return unavailable_result.copy()
+                    return result
                 finally:
                     _AUTOMATIC_RUN_LOCK.release()
             return operations.invoke(name, arguments, latest_user_message=text)

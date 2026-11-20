@@ -322,3 +322,87 @@ def test_recovery_busy_lock_and_confirmation_outcomes_never_call_service(registe
         _AUTOMATIC_RUN_LOCK.release()
     assert busy["status"] == "busy"
     assert not confirmations and not recoveries
+
+
+def test_ordinary_chat_and_readonly_source_tools_do_not_construct_scoped_commit(registered_repo, monkeypatch):
+    stable, sandbox = registered_repo
+    (sandbox / "agent-core" / "demo.py").write_bytes(b"after = 2\n")
+    monkeypatch.setattr(server, "_AGENT_CORE", stable / "agent-core")
+    from self_evolution_scoped_commit import ScopedSandboxCommit
+
+    constructions = []
+    real_init = ScopedSandboxCommit.__init__
+    lifecycle = server.ExecutionLifecycle()
+    def observe_construction(self, stable_root):
+        snapshot = lifecycle.snapshot()
+        assert snapshot is not None and snapshot.state == "running", "scoped Git service must not initialize before run_id"
+        constructions.append(stable_root)
+        real_init(self, stable_root)
+    monkeypatch.setattr(ScopedSandboxCommit, "__init__", observe_construction)
+
+    class Auto:
+        def authorize_tool_selection(self, _name, _goal=None):
+            return False
+
+    handler = server.WsSessionHandler.__new__(server.WsSessionHandler)
+    handler._new_self_evolution_auto = lambda *_args, **_kwargs: Auto()
+    bridge = SimpleNamespace(
+        cancel_event=threading.Event(), _connection_closed=threading.Event(),
+        confirm_fn=lambda *_args: "n", lifecycle=lifecycle,
+    )
+    session = SimpleNamespace(conversation_id="ordinary-no-git-probe")
+    turn = handler._make_self_evolution_chat_turn(
+        bridge, session, "普通聊天，不需要工具", allow_tools=True, request_id="ordinary-request",
+    )
+    assert constructions == []
+
+    source = turn.invoke("inspect_experiment_source", {"action": "list", "limit": 5})
+    assert source["status"] == "ok"
+    assert constructions == []
+
+    lifecycle.start_or_activate("ordinary")
+    preview = turn.invoke("preview_sandbox_commit", {"paths": ["agent-core/demo.py"]})
+    assert preview["status"] == "previewed"
+    assert constructions == [stable]
+
+
+def test_scoped_commit_factory_failure_is_sanitized_and_does_not_block_source_read(registered_repo, monkeypatch):
+    stable, _sandbox = registered_repo
+    monkeypatch.setattr(server, "_AGENT_CORE", stable / "agent-core")
+    from self_evolution_scoped_commit import ScopedSandboxCommit
+
+    def broken_init(_self, _stable_root):
+        raise RuntimeError("raw git/config secret diagnostic")
+    monkeypatch.setattr(ScopedSandboxCommit, "__init__", broken_init)
+
+    class Auto:
+        def __init__(self):
+            self.authorized = []
+        def authorize_tool_selection(self, name, goal=None):
+            self.authorized.append(name)
+            return name == "recover_sandbox_commit" and goal == "scoped-commit-recovery:v1"
+
+    auto = Auto()
+    handler = server.WsSessionHandler.__new__(server.WsSessionHandler)
+    handler._new_self_evolution_auto = lambda *_args, **_kwargs: auto
+    confirmations = []
+    bridge = SimpleNamespace(
+        cancel_event=threading.Event(), _connection_closed=threading.Event(),
+        confirm_fn=lambda *args: confirmations.append(args) or "y",
+    )
+    turn = handler._make_self_evolution_chat_turn(
+        bridge, SimpleNamespace(conversation_id="factory-failure"),
+        "Recover the interrupted scoped commit transaction now", allow_tools=True, request_id="failure-request",
+    )
+
+    recovery = turn.invoke("recover_sandbox_commit", {})
+    assert recovery == {
+        "status": "rejected", "code": "scoped_commit_unavailable",
+        "detail": "无法确认注册实验区 Git 绑定；未执行 scoped commit 操作。",
+    }
+    assert confirmations == [], "missing config/binding must not prompt for recovery"
+
+    source = turn.invoke("inspect_experiment_source", {"action": "list", "limit": 5})
+    assert source["status"] == "ok"
+    assert "raw git/config secret diagnostic" not in repr(recovery)
+    assert auto.authorized == ["recover_sandbox_commit"]

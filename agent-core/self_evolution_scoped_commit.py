@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 from queue import Empty, Queue
 import os
@@ -23,6 +23,7 @@ from self_evolution_sandbox_rebuild import _canonical_no_links, _git_executable,
 _MAX_PATHS = 50
 _MAX_PATCH_BYTES = 1_000_000
 _MAX_FILE_BYTES = 2 * 1024 * 1024
+_MAX_GIT_OUTPUT_BYTES = 128 * 1024 * 1024
 _HUNK_RE = re.compile(rb"(?m)^@@ .*? @@[^\n]*\n")
 _LOCK = threading.Lock()
 
@@ -123,6 +124,37 @@ def _check_ignore_env() -> dict[str, str]:
                 "GIT_NO_REPLACE_OBJECTS": "1"})
     return env
 
+def _run_windows_bounded(command: list[str], *, input_bytes: bytes | None,
+                         env: dict[str, str], timeout: float) -> subprocess.CompletedProcess[bytes]:
+    """Run Windows Git without pipes that descendants can keep open.
+
+    subprocess.run's timeout cleanup may call communicate() again after killing
+    the immediate process. With file-backed stdio there are no pipe-reader
+    threads to join, so inherited handles cannot make that cleanup unbounded.
+    """
+    with ExitStack() as stack:
+        stdout_file = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+        stderr_file = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+        stdin = subprocess.DEVNULL
+        if input_bytes is not None:
+            stdin_file = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+            stdin_file.write(input_bytes)
+            stdin_file.seek(0)
+            stdin = stdin_file
+        result = subprocess.run(
+            command, stdin=stdin, stdout=stdout_file, stderr=stderr_file,
+            check=False, env=env, timeout=timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        stdout_file.seek(0)
+        stderr_file.seek(0)
+        stdout = stdout_file.read(_MAX_GIT_OUTPUT_BYTES + 1)
+        stderr = stderr_file.read(_MAX_GIT_OUTPUT_BYTES + 1)
+        if len(stdout) > _MAX_GIT_OUTPUT_BYTES or len(stderr) > _MAX_GIT_OUTPUT_BYTES:
+            raise ValueError("Git output exceeded the 128 MiB scoped-command bound")
+        return subprocess.CompletedProcess(command, result.returncode, stdout, stderr)
+
+
 def _run(root: Path, args: tuple[str, ...], *, input_bytes: bytes | None = None,
          index: Path | None = None, hooks: Path | None = None, timeout: float = 12.0,
          allowed: tuple[int, ...] = (0,)) -> bytes:
@@ -136,9 +168,11 @@ def _run(root: Path, args: tuple[str, ...], *, input_bytes: bytes | None = None,
         command.extend(["-c", f"core.hooksPath={hooks}"])
     command.extend(args)
     try:
-        result = subprocess.run(command, input=input_bytes, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, check=False, env=env, timeout=timeout,
-                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        if os.name == "nt":
+            result = _run_windows_bounded(command, input_bytes=input_bytes, env=env, timeout=timeout)
+        else:
+            result = subprocess.run(command, input=input_bytes, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, check=False, env=env, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError(f"git outcome unknown: {args[0]}") from exc
     if result.returncode not in allowed:
@@ -704,8 +738,12 @@ class ScopedSandboxCommit:
                         ignore_command = [str(_git_executable()), "-C", str(self.sandbox),
                                           "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={isolated_hooks}",
                                           "check-ignore", "-q", "--", path]
-                        ignored = subprocess.run(ignore_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                                 check=False, env=ignore_env, timeout=8)
+                        if os.name == "nt":
+                            ignored = _run_windows_bounded(ignore_command, input_bytes=None,
+                                                           env=ignore_env, timeout=8)
+                        else:
+                            ignored = subprocess.run(ignore_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                                     stdin=subprocess.DEVNULL, check=False, env=ignore_env, timeout=8)
                         if ignored.returncode == 0:
                             raise ValueError("ignored untracked files cannot be committed")
                         if ignored.returncode != 1:
