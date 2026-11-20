@@ -382,9 +382,17 @@ class AutoEvolution:
 
     def authorize_tool_selection(self, tool_name: str, goal: str | None = None) -> bool:
         """Bind a trusted main-loop native call to this worker and its current receipt."""
+        if tool_name not in {"evolve", "sync_selected", "commit_sandbox_changes", "recover_sandbox_commit", "rebuild_sandbox",
+                             "promote_last_candidate", "evolve_and_promote"}:
+            return False
         self._authorized_candidate = self._authorized_combined = None
         if tool_name in {"evolve", "sync_selected"}:
             return type(goal) is str and bool(goal.strip())
+        if tool_name == "recover_sandbox_commit":
+            return goal == "scoped-commit-recovery:v1"
+        if tool_name == "commit_sandbox_changes":
+            # The exact structured selection is supplied as the binding; no keyword intent classifier.
+            return type(goal) is str and bool(goal.strip()) and len(goal) <= 128
         if tool_name == "rebuild_sandbox":
             return goal is None
         if self._stable_promoter is None or self._pending is None or not self._session_id:

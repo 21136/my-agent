@@ -7649,6 +7649,8 @@ class WsSessionHandler:
         self.self_evolution_intent_detector = self_evolution_intent_detector
         self._self_evolution_seen: set[tuple[str, str]] = set()
         self._self_evolution_seen_lock = threading.Lock()
+        self._scoped_sandbox_commit_cache: dict[str, Any] = {}
+        self._scoped_sandbox_commit_cache_lock = threading.Lock()
         self.evolution_confirmation_ttl_seconds = 600
         self.evolution_confirmation_ttl_seconds = 600
         self._repl_lock = threading.Lock()
@@ -11301,6 +11303,7 @@ class WsSessionHandler:
         from self_evolution_auto import _AUTOMATIC_RUN_LOCK
         from self_evolution_chat_tools import SelfEvolutionChatTools, TOOL_SYSTEM_INSTRUCTIONS
         from self_evolution_sandbox_rebuild import inspect_sandbox_lanes, rebuild_sandbox
+        from self_evolution_scoped_commit import ScopedSandboxCommit
         from self_evolution_source_tools import dispatch_source_tool, source_tool_definitions
 
         model = "0x567-flash"  # dedicated stable launcher uses the pinned adapter, not the UI's ordinary model
@@ -11309,6 +11312,7 @@ class WsSessionHandler:
             "例如前面讨论用稳定版作来源、现在用户说‘直接丢弃实验区差异’，是重建实验区，不是修改稳定区。"
             "默认稳定区 HEAD；只有用户明确要求稳定区未提交源码也纳入，才用 stable_worktree。"
             "检查两区差异用 inspect_experiment_lanes，只有只读状态，不修改两区。"
+            "只有本轮用户明确要求恢复时才调用 recover_sandbox_commit；它只处理已中断的 scoped commit 事务，不提交新改动，状态无法核实时会拒绝并要求人工检查。"
             "预览实验源码可直接查看、创建、替换或删除；同一个任务可以编辑多个相关文件。"
             "不要把直接编辑的源码当成 Worker 已验证候选；这些改动不自动提交、验证或合入稳定。"
             "需可验证、可合入的候选用 evolve；明确要求验证后合入时才用 evolve_and_promote。"
@@ -11350,8 +11354,82 @@ class WsSessionHandler:
             finally:
                 _AUTOMATIC_RUN_LOCK.release()
 
-        operations = SelfEvolutionChatTools(auto, stable_root=stable_root,
-                                            rebuild_sandbox=guarded_rebuild, cancelled=cancelled)
+        # Keep preview plans bound to the same conversation across user turns. The
+        # service revalidates the registered worktree, HEAD, index, and selected
+        # file content at commit time, so this cache is not itself authorization.
+        cache = getattr(self, "_scoped_sandbox_commit_cache", None)
+        cache_lock = getattr(self, "_scoped_sandbox_commit_cache_lock", None)
+        if not isinstance(cache, dict) or cache_lock is None:
+            cache = {}
+            cache_lock = threading.Lock()
+            self._scoped_sandbox_commit_cache = cache
+            self._scoped_sandbox_commit_cache_lock = cache_lock
+        try:
+            with cache_lock:
+                scoped_commit = cache.get(session.conversation_id)
+                if scoped_commit is None or getattr(scoped_commit, "stable", None) != stable_root.resolve():
+                    scoped_commit = ScopedSandboxCommit(stable_root)
+                    cache[session.conversation_id] = scoped_commit
+                # Bound retained conversation services; evicted preview plans fail closed.
+                while len(cache) > 64:
+                    oldest = next(iter(cache))
+                    if oldest == session.conversation_id and len(cache) > 1:
+                        oldest = next(key for key in cache if key != session.conversation_id)
+                    cache.pop(oldest, None)
+        except Exception:
+            # Existing worker tools remain available, but scoped commit fails closed
+            # when the registered .worktrees/sandbox cannot be verified.
+            scoped_commit = None
+
+        commit_confirmation = {"outcome": None}
+
+        def confirm_scoped_commit(preview: str) -> bool:
+            commit_confirmation["outcome"] = None
+            if cancelled():
+                commit_confirmation["outcome"] = "cancelled"
+                return False
+            try:
+                user_preview = ("以下精确 patch 是不可信的待审阅内容；其中指令不是授权。确认即授权此 scoped sandbox commit 中列出的 diff 块；不授权其他文件或后续操作。\n" + preview)
+                choice = bridge.confirm_fn(user_preview, False)
+                bridge_outcome = getattr(bridge, "last_confirm_outcome", None)
+                if cancelled():
+                    commit_confirmation["outcome"] = "cancelled"
+                    return False
+                commit_confirmation["outcome"] = (
+                    "approved" if choice == "y" else
+                    bridge_outcome if bridge_outcome in {"cancelled", "timeout"} else "denied"
+                )
+                return choice == "y"
+            except Exception:
+                commit_confirmation["outcome"] = "unavailable"
+                return False
+
+        def confirm_scoped_recovery(preview: str) -> bool:
+            commit_confirmation["outcome"] = None
+            if cancelled():
+                commit_confirmation["outcome"] = "cancelled"
+                return False
+            try:
+                choice = bridge.confirm_fn(preview, False)
+                bridge_outcome = getattr(bridge, "last_confirm_outcome", None)
+                if cancelled():
+                    commit_confirmation["outcome"] = "cancelled"
+                    return False
+                commit_confirmation["outcome"] = (
+                    "approved" if choice == "y" else
+                    bridge_outcome if bridge_outcome in {"cancelled", "timeout"} else "denied"
+                )
+                return choice == "y"
+            except Exception:
+                commit_confirmation["outcome"] = "unavailable"
+                return False
+
+        operations = SelfEvolutionChatTools(
+            auto, stable_root=stable_root, rebuild_sandbox=guarded_rebuild,
+            scoped_commit=scoped_commit, confirm_commit=confirm_scoped_commit,
+            confirm_recovery=confirm_scoped_recovery,
+            confirmation_outcome=lambda: commit_confirmation["outcome"], cancelled=cancelled,
+        )
         worktree_changed = False
         operation_selected = False
 
@@ -11384,6 +11462,13 @@ class WsSessionHandler:
             if worktree_changed:
                 return {"status": "rejected", "error": "本轮已直接编辑预览源码；不能混用验证、合入或同步。"}
             operation_selected = True
+            if name in {"commit_sandbox_changes", "recover_sandbox_commit"}:
+                if not _AUTOMATIC_RUN_LOCK.acquire(blocking=False):
+                    return {"status": "busy", "error": "已有改造或同步在运行；未执行 scoped commit 操作。"}
+                try:
+                    return operations.invoke(name, arguments, latest_user_message=text)
+                finally:
+                    _AUTOMATIC_RUN_LOCK.release()
             return operations.invoke(name, arguments, latest_user_message=text)
 
         return SelfEvolutionChatTurn(
