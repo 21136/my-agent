@@ -265,7 +265,10 @@ def _is_bounded_plain_json(value: Any, *, max_bytes: int = _MCP_ARGUMENTS_MAX_BY
                 return False
             visible_bytes += 32
         elif type(item) is str:
-            visible_bytes += len(item.encode("utf-8")) + 2
+            try:
+                visible_bytes += len(item.encode("utf-8")) + 2
+            except UnicodeEncodeError:
+                return False
         elif type(item) is list:
             visible_bytes += 2 + len(item)
             stack.extend((child, depth + 1) for child in item)
@@ -274,7 +277,10 @@ def _is_bounded_plain_json(value: Any, *, max_bytes: int = _MCP_ARGUMENTS_MAX_BY
             for key, child in item.items():
                 if type(key) is not str:
                     return False
-                visible_bytes += len(key.encode("utf-8")) + 3
+                try:
+                    visible_bytes += len(key.encode("utf-8")) + 3
+                except UnicodeEncodeError:
+                    return False
                 stack.append((child, depth + 1))
         else:
             return False
@@ -2015,6 +2021,8 @@ class ToolExecutor:
                     and not self.session.evolution_id
                     and not self.session.write_scope_root.strip()
                     and not self.session.terminal_scope_kind
+                    and not self.session.companion_multi_project_orchestration_active
+                    and not self.session.project_active_task_id
                     and getattr(self.registry.agent_paths, "_managed_readonly_context", None) is None
                     and _HOST_WRITE_LEASE_CONTEXT.get() is None
                     and callable(self.project_worker_host_dispatch)
@@ -2022,7 +2030,7 @@ class ToolExecutor:
 
             bound_session = self._bound_persist_session()
             bound_context = self.session._host_call_receipt_context()
-            if not mcp_context_allowed() or bound_session is None:
+            if not mcp_context_allowed() or bound_session is None or not bound_context[1]:
                 result = denied("MCP is available only to a bound, unscoped ordinary desktop parent Agent execute turn")
                 self._log_tool_call(name, {}, result, confirm="skipped", started=started)
                 return result
@@ -2035,8 +2043,10 @@ class ToolExecutor:
             if (set(args) - allowed_keys or type(action) is not str
                     or action not in {"list_tools", "call_tool"}
                     or type(server_name) is not str or not server_name.strip() or len(server_name) > 128
+                    or not _is_bounded_plain_json(server_name)
                     or type(arguments) is not dict
-                    or (action == "call_tool" and (type(tool_name) is not str or not tool_name.strip() or len(tool_name) > 128))
+                    or (action == "call_tool" and (type(tool_name) is not str or not tool_name.strip() or len(tool_name) > 128
+                                                     or not _is_bounded_plain_json(tool_name)))
                     or (action == "list_tools" and ("tool" in args or "arguments" in args))
                     or not _is_bounded_plain_json(arguments)):
                 result = tool_fail(name, ToolErrorCode.VALIDATION_ERROR, "invalid MCP operation arguments", duration_ms=_elapsed_ms(started))
@@ -2092,7 +2102,7 @@ class ToolExecutor:
                 decision = self.confirm_fn(preview, False)
             except Exception:
                 decision = "n"
-            if decision != "y":
+            if type(decision) is not str or decision != "y":
                 result = tool_fail(name, ToolErrorCode.CONFIRM_REJECTED, "MCP operation was not confirmed", duration_ms=_elapsed_ms(started))
                 self._log_tool_call(name, {}, result, confirm="n", started=started)
                 return result
@@ -2109,6 +2119,7 @@ class ToolExecutor:
             call_id = str(uuid.uuid4())
             self._emit_event("tool.start", {
                 "tool": "mcp", "call_id": call_id, "summary": "Confirmed MCP operation",
+                "arguments": {},
             })
             try:
                 raw = mcp_operation(
@@ -2132,6 +2143,7 @@ class ToolExecutor:
             self._emit_event("tool.end", {
                 "tool": "mcp", "call_id": call_id, "ok": result.ok,
                 "summary": "MCP operation completed" if result.ok else "MCP operation failed",
+                "output_path": None,
             })
             self._log_tool_call(name, {}, result, confirm="y", started=started)
             return result
@@ -4357,7 +4369,7 @@ class ToolExecutor:
         if tool_name == "mcp":
             safe_arguments = {"redacted": True}
             safe_error = (
-                ToolError(result.error.code, "MCP operation failed safely")
+                ToolError("mcp_operation_failed", "MCP operation failed safely")
                 if result.error is not None else None
             )
             logged = ToolResult(

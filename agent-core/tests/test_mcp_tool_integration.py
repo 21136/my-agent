@@ -89,6 +89,9 @@ def test_forged_action_and_non_json_arguments_fail_closed(setup_executor, mcp_op
     assert ctx.prompts == []
     assert ctx.launches == []
     assert ctx.events == []
+    log_text = ctx.log.path.read_text(encoding="utf-8")
+    assert "ARGUMENT_SECRET" not in log_text
+    assert "non-string-key" not in log_text
 
 
 def test_mcp_is_denied_without_explicit_confirm_or_when_declined(setup_executor, mcp_operation):
@@ -98,10 +101,11 @@ def test_mcp_is_denied_without_explicit_confirm_or_when_declined(setup_executor,
     assert not result.ok
     assert ctx.launches == [] and ctx.events == []
 
-    ctx.executor.confirm_fn = lambda *_: "n"
-    result = ctx.executor.run("mcp", CALL)
-    assert not result.ok
-    assert ctx.launches == [] and ctx.events == []
+    for declined in ("n", "yes", "a", True):
+        ctx.executor.confirm_fn = lambda *_args, choice=declined: choice
+        result = ctx.executor.run("mcp", CALL)
+        assert not result.ok
+        assert ctx.launches == [] and ctx.events == []
 
 
 def test_mcp_cancel_and_stale_host_context_never_dispatch(setup_executor, mcp_operation):
@@ -143,6 +147,8 @@ def test_mcp_scope_modes_and_configuration_disable_before_confirmation(setup_exe
         {"evolution_id": "evolution-1"},
         {"write_scope_root": str(ctx.paths.agent_root)},
         {"terminal_scope_kind": "project"},
+        {"companion_multi_project_orchestration_active": True},
+        {"project_active_task_id": "task-1"},
         {"project_worker_host_dispatch": None},
     ]
     for attrs in blocked_contexts:
@@ -158,6 +164,8 @@ def test_mcp_scope_modes_and_configuration_disable_before_confirmation(setup_exe
             elif key == "evolution_id": setattr(ctx.executor.session, key, "")
             elif key == "write_scope_root": setattr(ctx.executor.session, key, "")
             elif key == "terminal_scope_kind": setattr(ctx.executor.session, key, "")
+            elif key == "companion_multi_project_orchestration_active": setattr(ctx.executor.session, key, False)
+            elif key == "project_active_task_id": setattr(ctx.executor.session, key, "")
             elif key == "project_worker_host_dispatch": setattr(ctx.executor, key, lambda _args: None)
 
     object.__setattr__(ctx.paths, "_managed_readonly_context", object())
@@ -193,8 +201,10 @@ def test_confirmed_mcp_emits_sanitized_events_receipt_and_spills_large_result(
     assert start["tool"] == end["tool"] == "mcp"
     assert start["call_id"] == end["call_id"]
     assert start["summary"] and end["summary"]
-    assert "arguments" not in start and "endpoint" not in start
-    assert set(end) <= {"tool", "call_id", "ok", "summary"}
+    assert start["arguments"] == {}
+    assert "endpoint" not in start
+    assert set(end) == {"tool", "call_id", "ok", "summary", "output_path"}
+    assert end["output_path"] is None
     assert ctx.session.host_tool_receipts[-1] == {
         "host_run_id": "123e4567-e89b-42d3-a456-426614174000", "call_id": start["call_id"], "tool": "mcp", "ok": True,
     }
