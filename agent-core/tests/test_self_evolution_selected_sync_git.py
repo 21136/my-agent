@@ -4,11 +4,63 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import self_evolution_selected_sync_git as selected_git
 from self_evolution_selected_sync_git import capture, publish, SyncError
 
 
 class SelectedSyncGitTests(unittest.TestCase):
+    def test_windows_bounded_git_uses_file_backed_io_and_exact_timeout(self) -> None:
+        observed = {}
+
+        def fake_run(command, **kwargs):
+            observed.update(kwargs)
+            self.assertIsNot(kwargs["stdin"], subprocess.PIPE)
+            self.assertIsNot(kwargs["stdout"], subprocess.PIPE)
+            self.assertIsNot(kwargs["stderr"], subprocess.PIPE)
+            self.assertEqual(kwargs["stdin"].read(), b"input\x00bytes")
+            kwargs["stdout"].write(b"out\x00\xff")
+            kwargs["stderr"].write(b"diagnostic\xff")
+            return subprocess.CompletedProcess(command, 3)
+
+        with patch.object(selected_git.subprocess, "run", fake_run):
+            result = selected_git._run_windows_bounded(
+                ["git.exe", "status"], input_bytes=b"input\x00bytes", env={"K": "V"}, timeout=2.5)
+
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (3, b"out\x00\xff", b"diagnostic\xff"))
+        self.assertTrue(observed["stdin"].closed)
+        self.assertTrue(observed["stdout"].closed)
+        self.assertTrue(observed["stderr"].closed)
+        self.assertEqual(observed["timeout"], 2.5)
+        self.assertEqual(observed["creationflags"], getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def test_run_threads_cwd_and_input_without_rewriting_or_reexecuting(self) -> None:
+        cwd = Path("F:/isolated/repository")
+        observed = {}
+
+        def fake_windows_run(command, **kwargs):
+            observed["command"] = command
+            observed.update(kwargs)
+            return subprocess.CompletedProcess(command, 0, b"ok", b"")
+
+        with patch.object(selected_git.os, "name", "nt"), \
+             patch.object(selected_git, "_run_windows_bounded", fake_windows_run):
+            result = selected_git._run(["git", "status", "--porcelain"], cwd=cwd, input=b"stdin-data")
+
+        self.assertEqual(result.stdout, b"ok")
+        self.assertEqual(observed["cwd"], cwd)
+        self.assertEqual(observed["input_bytes"], b"stdin-data")
+        self.assertEqual(observed["command"], ["git", "status", "--porcelain"])
+
+    def test_git_command_marks_only_exact_repository_safe(self) -> None:
+        root = Path("F:/isolated/repository")
+        command = selected_git._git_command(root, "status")
+        safe = f"safe.directory={root.as_posix()}"
+        self.assertEqual(command.count(safe), 1)
+        self.assertNotIn("safe.directory=*", command)
+        self.assertLess(command.index(safe), command.index("-C"))
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.stable = Path(self.tmp.name) / "repo"

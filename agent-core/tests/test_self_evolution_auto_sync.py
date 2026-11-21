@@ -18,6 +18,37 @@ from self_evolution_auto_sync import (
 
 
 class AutoSelectedSyncTests(unittest.TestCase):
+    def test_git_metadata_command_uses_only_exact_root_safe_directory(self):
+        root = Path("F:/isolated/stable")
+        command = auto_sync._git_command(root, "rev-parse", "HEAD")
+        safe = f"safe.directory={root.as_posix()}"
+        self.assertEqual(command.count(safe), 1)
+        self.assertNotIn("safe.directory=*", command)
+        self.assertLess(command.index(safe), command.index("-C"))
+
+    def test_windows_git_runner_uses_file_backed_capture_and_timeout(self):
+        observed = {}
+
+        def fake_run(command, **kwargs):
+            observed.update(kwargs)
+            self.assertIsNot(kwargs["stdin"], subprocess.PIPE)
+            self.assertIsNot(kwargs["stdout"], subprocess.PIPE)
+            self.assertIsNot(kwargs["stderr"], subprocess.PIPE)
+            kwargs["stdout"].write(b"metadata")
+            kwargs["stderr"].write(b"diagnostic")
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(auto_sync.subprocess, "run", fake_run):
+            result = auto_sync._run_windows_bounded(
+                ["git.exe", "status"], env={"K": "V"}, timeout=3)
+
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"metadata", b"diagnostic"))
+        self.assertTrue(observed["stdin"] is subprocess.DEVNULL or observed["stdin"].closed)
+        self.assertTrue(observed["stdout"].closed)
+        self.assertTrue(observed["stderr"].closed)
+        self.assertEqual(observed["timeout"], 3)
+        self.assertEqual(observed["creationflags"], getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.parent = Path(self.tmp.name).resolve()

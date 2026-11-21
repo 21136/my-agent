@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from contextlib import ExitStack
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,10 +85,41 @@ def _env() -> dict[str, str]:
     return env
 
 
+def _run_windows_bounded(args: list[str], *, cwd: Path | None = None, input_bytes: bytes | None = None,
+                         env: dict[str, str], timeout: float,
+                         max_output_bytes: int = MAX_PROCESS_OUTPUT) -> subprocess.CompletedProcess[bytes]:
+    """Use file-backed stdio so Windows timeout cleanup cannot wait on inherited pipes."""
+    with ExitStack() as stack:
+        stdout_file = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+        stderr_file = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+        stdin = subprocess.DEVNULL
+        if input_bytes is not None:
+            stdin_file = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+            stdin_file.write(input_bytes)
+            stdin_file.seek(0)
+            stdin = stdin_file
+        result = subprocess.run(
+            args, cwd=cwd, stdin=stdin, stdout=stdout_file, stderr=stderr_file,
+            check=False, env=env, timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        stdout_file.seek(0)
+        stderr_file.seek(0)
+        stdout = stdout_file.read(max_output_bytes + 1)
+        stderr = stderr_file.read(max_output_bytes + 1)
+        if len(stdout) > max_output_bytes or len(stderr) > max_output_bytes:
+            raise SyncError(f"process output exceeded limit: {args[0]}")
+        return subprocess.CompletedProcess(args, result.returncode, stdout, stderr)
+
+
 def _run(args: list[str], *, cwd: Path | None = None, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
     try:
-        proc = subprocess.run(args, cwd=cwd, input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              check=False, env=_env(), timeout=PROCESS_TIMEOUT_SECONDS)
+        if os.name == "nt":
+            proc = _run_windows_bounded(args, cwd=cwd, input_bytes=input,
+                                        env=_env(), timeout=PROCESS_TIMEOUT_SECONDS)
+        else:
+            proc = subprocess.run(args, cwd=cwd, input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  check=False, env=_env(), timeout=PROCESS_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as exc:
         raise SyncError(f"process timed out: {args[0]}") from exc
     if len(proc.stdout) > MAX_PROCESS_OUTPUT or len(proc.stderr) > MAX_PROCESS_OUTPUT:
@@ -95,8 +127,12 @@ def _run(args: list[str], *, cwd: Path | None = None, input: bytes | None = None
     return proc
 
 
+def _git_command(root: Path, *args: str) -> list[str]:
+    return ["git", "-c", f"safe.directory={root.as_posix()}", "-C", str(root), *args]
+
+
 def _git(cwd: Path, *args: str, check: bool = True) -> bytes:
-    proc = _run(["git", "-C", str(cwd), *args])
+    proc = _run(_git_command(cwd, *args))
     if check and proc.returncode:
         raise SyncError(proc.stderr.decode("utf-8", "replace").strip() or "git command failed")
     return proc.stdout

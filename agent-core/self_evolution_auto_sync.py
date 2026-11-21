@@ -16,6 +16,7 @@ import unicodedata
 
 from self_evolution_auto import AutoPolicy
 from self_evolution_selected_sync import SyncPolicy, SyncProfile, SyncResult
+from self_evolution_selected_sync_git import SyncError, _run_windows_bounded as _run_sync_windows_bounded
 
 _IMAGE = re.compile(r"sha256:[a-f0-9]{64}\Z")
 _PRIVATE_NAME = re.compile(r"secret|credential|(?:^|[_.-])tokens?(?:[_.-]|$)", re.I)
@@ -93,12 +94,30 @@ _INCIDENT_RUNTIME = (
 )
 
 
+def _run_windows_bounded(command: list[str], *, env: dict[str, str], timeout: float) -> subprocess.CompletedProcess[bytes]:
+    """Reuse selected-sync's file-backed runner with discovery's tighter output cap."""
+    try:
+        return _run_sync_windows_bounded(command, env=env, timeout=timeout,
+                                         max_output_bytes=_MAX_OUTPUT)
+    except SyncError as exc:
+        if "process output exceeded limit" in str(exc):
+            raise ValueError("Git metadata exceeded the sync discovery limit") from exc
+        raise
+
+
+def _git_command(root: Path, *args: str) -> list[str]:
+    return ["git", "--literal-pathspecs", "-c", f"safe.directory={root.as_posix()}", "-C", str(root), *args]
+
+
 def _git(root: Path, *args: str) -> str:
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     env.update({"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"})
-    proc = subprocess.run(["git", "--literal-pathspecs", "-c", f"safe.directory={root.as_posix()}", "-C", str(root), *args],
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-                          env=env, timeout=_TIMEOUT)
+    command = _git_command(root, *args)
+    if os.name == "nt":
+        proc = _run_windows_bounded(command, env=env, timeout=_TIMEOUT)
+    else:
+        proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                              env=env, timeout=_TIMEOUT)
     if len(proc.stdout) > _MAX_OUTPUT or len(proc.stderr) > _MAX_OUTPUT:
         raise ValueError("Git metadata exceeded the sync discovery limit")
     if proc.returncode:
@@ -141,9 +160,12 @@ def _commit_paths(root: Path, commit: str) -> tuple[str, ...]:
 def _blob(root: Path, revision: str, path: str) -> str | None:
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     env.update({"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"})
-    proc = subprocess.run(["git", "--literal-pathspecs", "-c", f"safe.directory={root.as_posix()}", "-C", str(root), "rev-parse", "--verify",
-                          f"{revision}:{path}"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         check=False, env=env, timeout=_TIMEOUT)
+    command = _git_command(root, "rev-parse", "--verify", f"{revision}:{path}")
+    if os.name == "nt":
+        proc = _run_windows_bounded(command, env=env, timeout=_TIMEOUT)
+    else:
+        proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              check=False, env=env, timeout=_TIMEOUT)
     if proc.returncode:
         return None
     value = proc.stdout.decode("ascii", "strict").strip()
