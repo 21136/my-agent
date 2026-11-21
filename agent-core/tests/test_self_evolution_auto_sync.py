@@ -25,6 +25,23 @@ class AutoSelectedSyncTests(unittest.TestCase):
         self.assertEqual(command.count(safe), 1)
         self.assertNotIn("safe.directory=*", command)
         self.assertLess(command.index(safe), command.index("-C"))
+        self.assertTrue(Path(command[0]).is_absolute())
+        self.assertIn("--no-pager", command[:-2])
+        self.assertIn("core.fsmonitor=false", command[:-2])
+
+    def test_discovery_git_timeouts_log_operation_only(self):
+        def timed_out(command, **kwargs):
+            self.assertEqual(kwargs["timeout"], 15)
+            raise subprocess.TimeoutExpired(command, 15, stderr=b"raw stderr: sensitive")
+
+        for query in (lambda: auto_sync._git(self.stable, "rev-parse", "not-for-logs"),
+                      lambda: auto_sync._blob(self.stable, "HEAD", "not-for-logs")):
+            with patch.object(auto_sync.subprocess, "run", timed_out), \
+                 self.assertLogs("my_agent.sidecar", level="WARNING") as captured:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    query()
+            self.assertEqual(captured.output,
+                             ["WARNING:my_agent.sidecar:Selected sync Git timed out: operation=rev-parse"])
 
     def test_windows_git_runner_uses_file_backed_capture_and_timeout(self):
         observed = {}

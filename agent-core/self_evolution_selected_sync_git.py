@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -20,6 +21,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
+
+from self_evolution_sandbox_rebuild import _git_executable
 
 SANDBOX_BRANCH = "experiment/sandbox"
 SANDBOX_RELATIVE = Path(".worktrees") / "sandbox"
@@ -112,7 +115,13 @@ def _run_windows_bounded(args: list[str], *, cwd: Path | None = None, input_byte
         return subprocess.CompletedProcess(args, result.returncode, stdout, stderr)
 
 
-def _run(args: list[str], *, cwd: Path | None = None, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+def _warn_git_timeout(operation: str) -> None:
+    # Only host-owned subcommand names reach this log, not paths or process output.
+    logging.getLogger("my_agent.sidecar").warning("Selected sync Git timed out: operation=%s", operation)
+
+
+def _run(args: list[str], *, operation: str, cwd: Path | None = None,
+         input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
     try:
         if os.name == "nt":
             proc = _run_windows_bounded(args, cwd=cwd, input_bytes=input,
@@ -120,19 +129,26 @@ def _run(args: list[str], *, cwd: Path | None = None, input: bytes | None = None
         else:
             proc = subprocess.run(args, cwd=cwd, input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   check=False, env=_env(), timeout=PROCESS_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired as exc:
-        raise SyncError(f"process timed out: {args[0]}") from exc
+    except subprocess.TimeoutExpired:
+        _warn_git_timeout(operation)
+        raise SyncError(f"Git operation timed out: {operation}") from None
     if len(proc.stdout) > MAX_PROCESS_OUTPUT or len(proc.stderr) > MAX_PROCESS_OUTPUT:
         raise SyncError(f"process output exceeded limit: {args[0]}")
     return proc
 
 
-def _git_command(root: Path, *args: str) -> list[str]:
-    return ["git", "-c", f"safe.directory={root.as_posix()}", "-C", str(root), *args]
+def _git_command(root: Path | None, *args: str, literal_pathspecs: bool = False) -> list[str]:
+    command = [str(_git_executable()), "--no-pager"]
+    if literal_pathspecs:
+        command.append("--literal-pathspecs")
+    if root is not None:
+        command.extend(["-c", f"safe.directory={root.as_posix()}", "-c", "core.fsmonitor=false",
+                        "-C", str(root)])
+    return [*command, *args]
 
 
-def _git(cwd: Path, *args: str, check: bool = True) -> bytes:
-    proc = _run(_git_command(cwd, *args))
+def _git(cwd: Path, operation: str, *args: str, check: bool = True) -> bytes:
+    proc = _run(_git_command(cwd, operation, *args), operation=operation)
     if check and proc.returncode:
         raise SyncError(proc.stderr.decode("utf-8", "replace").strip() or "git command failed")
     return proc.stdout
@@ -235,9 +251,9 @@ def _merge_bytes(target: bytes, base: bytes | None, source: bytes) -> tuple[byte
         names = [Path(temp) / name for name in ("target", "base", "source")]
         for path, data in zip(names, normalized):
             path.write_bytes(data)
-        proc = _run(["git", "merge-file", "--stdout", "-p", "--diff3", f"--marker-size={MARKER_SIZE}",
-                     "-L", "SYNC_TARGET", "-L", "SYNC_BASE", "-L", "SYNC_SOURCE",
-                     *(str(path) for path in names)])
+        proc = _run(_git_command(None, "merge-file", "--stdout", "-p", "--diff3", f"--marker-size={MARKER_SIZE}",
+                                 "-L", "SYNC_TARGET", "-L", "SYNC_BASE", "-L", "SYNC_SOURCE",
+                                 *(str(path) for path in names)), operation="merge-file")
     if proc.returncode < 0 or proc.returncode > 127:
         raise SyncError("git merge-file failed: " + proc.stderr.decode("utf-8", "replace"))
     output = proc.stdout

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
@@ -46,7 +48,8 @@ class SelectedSyncGitTests(unittest.TestCase):
 
         with patch.object(selected_git.os, "name", "nt"), \
              patch.object(selected_git, "_run_windows_bounded", fake_windows_run):
-            result = selected_git._run(["git", "status", "--porcelain"], cwd=cwd, input=b"stdin-data")
+            result = selected_git._run(["git", "status", "--porcelain"], operation="status",
+                                       cwd=cwd, input=b"stdin-data")
 
         self.assertEqual(result.stdout, b"ok")
         self.assertEqual(observed["cwd"], cwd)
@@ -60,6 +63,41 @@ class SelectedSyncGitTests(unittest.TestCase):
         self.assertEqual(command.count(safe), 1)
         self.assertNotIn("safe.directory=*", command)
         self.assertLess(command.index(safe), command.index("-C"))
+        self.assertIn("--no-pager", command[:-1])
+        self.assertIn("core.fsmonitor=false", command[:-1])
+
+    @unittest.skipUnless(os.name == "nt", "exercises Windows executable search")
+    def test_capture_and_merge_file_ignore_git_exe_shadows(self) -> None:
+        installed_git = next((Path(os.environ[key]) / "Git" / "cmd" / "git.exe"
+                              for key in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")
+                              if os.environ.get(key)
+                              and (Path(os.environ[key]) / "Git" / "cmd" / "git.exe").is_file()), None)
+        if installed_git is None:
+            self.skipTest("needs a standard Git for Windows installation")
+        shadow_cwd = Path(self.tmp.name) / "app-cwd"
+        shadow_path = Path(self.tmp.name) / "first-path-entry"
+        for directory in (shadow_cwd, shadow_path):
+            directory.mkdir()
+            (directory / "git.exe").touch()
+        bad_path = str(shadow_path) + os.pathsep + os.environ.get("PATH", "")
+        with chdir(shadow_cwd), patch.dict(os.environ, {"PATH": bad_path}):
+            with self.subTest(operation="merge-file"):
+                self.assertEqual(selected_git._merge_bytes(b"a\nb\nC\n", b"a\nb\nc\n", b"A\nb\nc\n"),
+                                 (b"A\nb\nC\n", False))
+            with self.subTest(operation="capture"):
+                snap = capture(self.stable, "main", self.source_head, ["agent-core/module.py"])
+                self.assertEqual(snap.files["agent-core/module.py"].merged, b"ONE\ntwo\nTHREE\n")
+
+    def test_capture_git_timeout_logs_operation_only(self) -> None:
+        def timed_out(command, **kwargs):
+            self.assertEqual(kwargs["timeout"], 20)
+            raise subprocess.TimeoutExpired(command, 20, stderr=b"raw stderr: sensitive")
+
+        with patch.object(selected_git.subprocess, "run", timed_out), \
+             self.assertLogs("my_agent.sidecar", level="WARNING") as captured:
+            with self.assertRaises(SyncError):
+                selected_git._git(self.stable, "rev-parse", "not-for-logs")
+        self.assertEqual(captured.output, ["WARNING:my_agent.sidecar:Selected sync Git timed out: operation=rev-parse"])
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
