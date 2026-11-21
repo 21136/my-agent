@@ -21,6 +21,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any
@@ -28,6 +29,78 @@ from typing import Any
 _AGENT_CORE = Path(__file__).resolve().parent
 if str(_AGENT_CORE) not in sys.path:
     sys.path.insert(0, str(_AGENT_CORE))
+
+class _DedicatedControlSources:
+    """Only the installed sidecar supplies dedicated self-evolution control code."""
+
+    @staticmethod
+    def owns(name: str) -> bool:
+        return name.startswith("self_evolution_")
+
+    @staticmethod
+    def source(name: str) -> Path:
+        path = _AGENT_CORE / f"{name}.py"
+        if not name.isidentifier() or path.resolve(strict=True) != path or not path.is_file():
+            raise ImportError("dedicated control source is not an installed module")
+        return path
+
+    def find_spec(self, fullname, path=None, target=None):
+        if not self.owns(fullname):
+            return None
+        from importlib.util import spec_from_file_location
+
+        # No sys.path fallback for these names, including imports made on a later turn.
+        try:
+            source = self.source(fullname)
+        except (OSError, RuntimeError) as exc:
+            raise ImportError("dedicated control source is unavailable", name=fullname) from exc
+        return spec_from_file_location(fullname, source)
+
+
+_DEDICATED_CONTROL_SOURCES = _DedicatedControlSources()
+
+
+def _install_dedicated_control_sources() -> bool | None:
+    finder = _DEDICATED_CONTROL_SOURCES
+    try:
+        # sys.modules wins before any finder. Refuse wrong or unverifiable origins
+        # rather than replacing modules that may already have run or been captured.
+        for name, module in tuple(sys.modules.items()):
+            if finder.owns(name):
+                source = finder.source(name)
+                if (Path(module.__file__) != source or Path(module.__spec__.origin) != source):
+                    raise ImportError("dedicated control source is shadowed")
+    except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
+        print(json.dumps({"ready": False, "error": "self_evolution_auto_source_rejected"}), flush=True)
+        return None
+    if finder in sys.meta_path:
+        return False
+    sys.meta_path.insert(0, finder)
+    return True
+
+
+def _with_dedicated_control_sources(run):
+    @wraps(run)
+    async def guarded(*args, **kwargs):
+        if not kwargs.get("self_evolution_auto_stable_launcher"):
+            return await run(*args, **kwargs)
+        installed = _install_dedicated_control_sources()
+        if installed is None:
+            return 4
+        try:
+            return await run(*args, **kwargs)
+        finally:
+            if installed:
+                sys.meta_path.remove(_DEDICATED_CONTROL_SOURCES)
+    return guarded
+
+
+# Electron invokes this script with the exact flag. Pin before application
+# imports as well: incident_repair already imports part of the control graph.
+if __name__ == "__main__" and "--self-evolution-auto-stable-launcher" in sys.argv[1:]:
+    if _install_dedicated_control_sources() is None:
+        raise SystemExit(4)
+
 
 from agent import ToolLoopExceededError  # noqa: F401 — reserved for future turn error mapping
 from evolve import (
@@ -13707,6 +13780,7 @@ def _self_evolution_backend_for_server(
         "worker_start_disabled", review_blocker, root_anchor_blocker,
     )
 
+@_with_dedicated_control_sources
 async def run_server(
     host: str,
     port: int,
