@@ -20,6 +20,8 @@ from self_evolution_sandbox_rebuild import (
 _MAX_LIST_LIMIT = 200
 _MAX_LIST_OFFSET = 10_000
 _MAX_LIST_VISITS = 20_000
+_SEARCH_SCOPES = ("desktop/src", "desktop/electron", "agent-core", "terminal-ui/src", "scripts", "tools")
+_MAX_SEARCH_BYTES = 32 * 1024 * 1024
 _MAX_READ_BYTES = 64 * 1024
 _MAX_STATE_BYTES = 2 * 1024 * 1024
 _MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -47,9 +49,12 @@ def _tool(name: str, description: str, properties: dict[str, Any], required: lis
 _SOURCE_TOOLS = (
     _tool(
         "inspect_experiment_source",
-        "Inspect source files in the registered experiment sandbox only. List paths with limit/offset, inspect full-file size and SHA-256 with state, or read UTF-8 byte pages. Reads and edits are limited to 2 MiB files; each read page is at most 64 KiB, and every page response includes the SHA-256 of the complete original file. Byte offsets are zero-based positions in the original UTF-8 bytes, including any BOM; page content preserves BOM and line endings and offsets must fall on UTF-8 character boundaries.",
+        "Inspect source files in the registered experiment sandbox only. Search a literal UI label or symbol within one source scope (recommended first step for a UI edit), list paths with limit/offset, inspect full-file size and SHA-256 with state, or read UTF-8 byte pages. Reads and edits are limited to 2 MiB files; each read page is at most 64 KiB, and every page response includes the SHA-256 of the complete original file. Byte offsets are zero-based positions in the original UTF-8 bytes, including any BOM; page content preserves BOM and line endings and offsets must fall on UTF-8 character boundaries.",
         {
-            "action": {"type": "string", "enum": ["list", "state", "read"], "description": "Use list for a paginated path list, state for size and full-file digest, or read for one bounded UTF-8 byte page."},
+            "action": {"type": "string", "enum": ["search", "list", "state", "read"], "description": "Use search with a scope and literal query; list for paths, state for size and digest, read for a byte page."},
+            "scope": {"type": "string", "enum": list(_SEARCH_SCOPES)},
+            "query": {"type": "string", "minLength": 2, "maxLength": 100},
+            "path_prefix": {"type": "string", "maxLength": 150, "description": "Optional case-sensitive filename, scope-relative directory/file prefix, or repo-relative prefix inside the scope."},
             "path": {"type": "string", "maxLength": 500, "description": "Repo-relative source path within an approved source root; required for state and read."},
             "limit": {"type": "integer", "minimum": 1, "maximum": _MAX_LIST_LIMIT},
             "offset": {"type": "integer", "minimum": 0, "maximum": _MAX_LIST_OFFSET},
@@ -66,6 +71,7 @@ _SOURCE_TOOLS = (
             "action": {"type": "string", "enum": ["create", "replace", "replace_fragment", "delete"], "description": "replace_fragment requires one exact unique old_fragment and performs an atomic full-file SHA-256 compare-and-swap."},
             "path": {"type": "string", "maxLength": 500},
             "content": {"type": "string", "maxLength": _MAX_WRITE_BYTES},
+            "scope": {"type": "string", "enum": list(_SEARCH_SCOPES), "description": "Optional scope; the path must also belong to this scope."},
             "expected_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Required SHA-256 of the complete original file for replace, replace_fragment, and delete."},
             "old_fragment": {"type": "string", "maxLength": _MAX_WRITE_BYTES, "description": "Exact non-empty UTF-8 fragment that must occur exactly once in the original file."},
             "replacement": {"type": "string", "maxLength": _MAX_WRITE_BYTES, "description": "UTF-8 text replacing the unique old_fragment; existing BOM and all bytes outside the fragment are preserved."},
@@ -128,7 +134,8 @@ def _read_small(target: Path, maximum: int, *, limit_error: str) -> bytes:
     return data
 
 
-def _list_source(sandbox: Path, *, limit: int, offset: int, cancelled: Callable[[], bool]) -> dict[str, Any]:
+def _list_source(sandbox: Path, *, limit: int, offset: int, cancelled: Callable[[], bool],
+                 scope: str | None = None) -> dict[str, Any]:
     if type(limit) is not int or not 1 <= limit <= _MAX_LIST_LIMIT:
         raise ValueError(f"limit must be between 1 and {_MAX_LIST_LIMIT}")
     if type(offset) is not int or not 0 <= offset <= _MAX_LIST_OFFSET:
@@ -139,6 +146,8 @@ def _list_source(sandbox: Path, *, limit: int, offset: int, cancelled: Callable[
     roots = [sandbox / "agent-core"]
     for parent, child in (("desktop", "src"), ("desktop", "electron"), ("terminal-ui", "src"), ("scripts", ""), ("tools", "")):
         roots.append(sandbox / parent / child if child else sandbox / parent)
+    if scope is not None:
+        roots = [sandbox / scope]
     found: list[str] = []
     visited = 0
     for root in roots:
@@ -190,9 +199,79 @@ def _list_source(sandbox: Path, *, limit: int, offset: int, cancelled: Callable[
     return {"status": "ok", "paths": page, "offset": offset, "limit": limit, "has_more": offset + len(page) < len(found)}
 
 
+def _search(sandbox: Path, scope: str, query: str, cancelled: Callable[[], bool], prefix: str | None = None) -> dict[str, Any]:
+    if scope not in _SEARCH_SCOPES or type(query) is not str or not 2 <= len(query) <= 100 or any(ord(c) < 32 for c in query):
+        raise ValueError("search requires an allowed source scope and one literal text fragment")
+    if prefix is not None:
+        if (type(prefix) is not str or len(prefix) > 150 or "\\" in prefix or ":" in prefix
+                or any(part in {".", "..", ""} for part in prefix.split("/"))):
+            raise ValueError("search path_prefix must be a safe path within scope")
+        if prefix == scope:
+            prefix = None
+        elif not prefix.startswith(scope + "/"):
+            scope_relative = prefix
+            if "/" not in scope_relative:
+                prefix = "*/" + scope_relative
+            else:
+                prefix = scope + "/" + scope_relative
+    matches = []
+    scanned = 0
+    needle = query.casefold()
+    offset = 0
+    truncated = False
+    while offset <= _MAX_LIST_OFFSET:
+        page = _list_source(sandbox, limit=_MAX_LIST_LIMIT, offset=offset, cancelled=cancelled, scope=scope)
+        for rel in page["paths"]:
+            if prefix is not None:
+                if prefix.startswith("*/"):
+                    if not rel.rsplit("/", 1)[-1].startswith(prefix[2:]):
+                        continue
+                elif not rel.startswith(prefix):
+                    continue
+            _check_cancelled(cancelled)
+            try:
+                raw = _read_small(_regular_file(sandbox, rel), _MAX_FILE_BYTES, limit_error="source search file too large")
+                scanned += len(raw)
+                if scanned > _MAX_SEARCH_BYTES:
+                    truncated = True
+                    break
+                text = raw.decode("utf-8", "strict")
+            except (OSError, ValueError):
+                continue
+            byte_at = 0
+            for line_number, line in enumerate(text.splitlines(keepends=True), 1):
+                col = line.casefold().find(needle)
+                if col >= 0:
+                    start = max(0, col - 120)
+                    # Rank literal labels/identifiers above incidental mentions in long messages.
+                    rank = (0 if any(f"{quote}{needle}{quote}" in line.casefold() for quote in ('"', "'", "`", ">"))
+                            or f">{needle}<" in line.casefold() else 1, len(line), rel, line_number)
+                    matches.append((rank, {"path": rel, "line": line_number,
+                                           "offset_bytes": byte_at + len(line[:start].encode("utf-8")),
+                                           "text": line[start:start + 360].rstrip("\r\n")}))
+                    if len(matches) > 200:
+                        matches.sort(key=lambda pair: pair[0])
+                        del matches[100:]
+                        truncated = True
+                byte_at += len(line.encode("utf-8"))
+        if scanned > _MAX_SEARCH_BYTES or not page["has_more"]:
+            break
+        offset += _MAX_LIST_LIMIT
+    matches.sort(key=lambda pair: pair[0])
+    return {"status": "ok", "matches": [row for _rank, row in matches[:24]],
+            "truncated": truncated or offset > _MAX_LIST_OFFSET or len(matches) > 24}
+
+
 def _inspect(sandbox: Path, args: dict[str, Any], cancelled: Callable[[], bool]) -> dict[str, Any]:
-    args = _args(args, {"action", "path", "limit", "offset", "max_bytes", "offset_bytes", "page_bytes"}, {"action"})
+    args = _args(args, {"action", "path", "limit", "offset", "max_bytes", "offset_bytes", "page_bytes",
+                        "scope", "query", "path_prefix"}, {"action"})
     action = args["action"]
+    if action == "search":
+        if set(args) - {"path_prefix"} != {"action", "scope", "query"}:
+            raise ValueError("search requires a scope and query")
+        return _search(sandbox, args["scope"], args["query"], cancelled, args.get("path_prefix"))
+    if {"query", "path_prefix"} & args.keys():
+        raise ValueError("query and path_prefix only apply to search")
     if action == "list":
         if set(args) - {"action", "limit", "offset"}:
             raise ValueError("list accepts only limit and offset")
@@ -202,6 +281,8 @@ def _inspect(sandbox: Path, args: dict[str, Any], cancelled: Callable[[], bool])
     if "limit" in args or "offset" in args:
         raise ValueError("state/read do not accept listing pagination")
     rel = _relative_source(args.get("path"))
+    if "scope" in args and (args["scope"] not in _SEARCH_SCOPES or not rel.startswith(args["scope"] + "/")):
+        raise ValueError("requested path is outside source scope")
     _check_cancelled(cancelled)
     target = _regular_file(sandbox, rel)
     raw = _read_small(target, _MAX_FILE_BYTES, limit_error="source file exceeds the 2 MiB inspection bound")
@@ -297,7 +378,12 @@ def _create_parent_segments(sandbox: Path, rel: str, cancelled: Callable[[], boo
 
 
 def _edit(sandbox: Path, args: dict[str, Any], cancelled: Callable[[], bool]) -> dict[str, Any]:
-    args = _args(args, {"action", "path", "content", "expected_sha256", "old_fragment", "replacement"}, {"action", "path"})
+    args = _args(args, {"action", "path", "content", "expected_sha256", "old_fragment", "replacement", "scope"}, {"action", "path"})
+    if "scope" in args:
+        scope = args["scope"]
+        if scope not in _SEARCH_SCOPES or not _relative_source(args["path"]).startswith(scope + "/"):
+            raise ValueError("requested edit path is outside source scope")
+        args = {k: v for k, v in args.items() if k != "scope"}
     action = args["action"]
     if action not in {"create", "replace", "replace_fragment", "delete"}:
         raise ValueError("unknown edit action")

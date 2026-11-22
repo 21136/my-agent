@@ -660,9 +660,24 @@ def test_dedicated_window_context_native_dispatch_and_durable_receipts(monkeypat
     session.append_message_durable({"role": "user", "content": first_user})
     session.append_message_durable({"role": "assistant", "content": previous_reply})
 
+    request_id = str(uuid.uuid4())
+
     class Auto:
-        def classify(self, *_args, **_kwargs):
-            pytest.fail("must not classify an isolated last message")
+        # Deterministic fake provider: exercises host routing, not live-model quality.
+        def _complete(self, messages, model):
+            assert model == "0x567-flash"
+            payload = json.loads(messages[-1]["content"])
+            assert payload["latest_user_turn"] == latest_user
+            assert first_user in payload["history_reference_only"]
+            assert previous_reply in payload["history_reference_only"]
+            persisted = [row for row in session.messages
+                         if row.get("role") == "user" and row.get("content") == latest_user]
+            assert len(persisted) == 1
+            assert persisted[0]["_host_internal"]["user_message_request_id"] == request_id
+            assert any(event.get("type") == "user.message.persisted"
+                       and event.get("request_id") == request_id for event in events)
+            action = "rebuild" if request_tools else "discuss"
+            return json.dumps({"action": action, "question": "", "sync_kind": None, "target_id": ""})
 
         def authorize_tool_selection(self, name, goal):
             return name == "rebuild_sandbox" and goal is None
@@ -676,6 +691,8 @@ def test_dedicated_window_context_native_dispatch_and_durable_receipts(monkeypat
 
     monkeypatch.setattr(rebuild_module, "rebuild_sandbox", rebuild)
     bridge = server.WsBridge(emit=events.append, paths=paths)
+    confirmations = []
+    bridge.confirm_fn = lambda preview, allow_all: confirmations.append((preview, allow_all)) or "y"
     repl = server._build_repl(session, paths, bridge)
 
     class NativeLLM:
@@ -699,7 +716,6 @@ def test_dedicated_window_context_native_dispatch_and_durable_receipts(monkeypat
 
     repl.agent.llm = NativeLLM()
     handler = server.WsSessionHandler(paths, self_evolution_auto=Auto(), self_evolution_auto_stable_launcher=True)
-    request_id = str(uuid.uuid4())
     message = {"type": "user.message", "text": latest_user, "request_id": request_id,
                "session_id": session.conversation_id}
     asyncio.run(handler._handle_incoming(message, repl, bridge))
@@ -711,9 +727,11 @@ def test_dedicated_window_context_native_dispatch_and_durable_receipts(monkeypat
     assert [(row["role"], row["content"]) for row in messages if row["role"] in {"assistant", "user"}] == [
         ("user", first_user), ("assistant", previous_reply), ("user", latest_user),
     ]
-    if mode == "agent":
+    if has_tool_round:
         assert "rebuild_sandbox" in {item["function"]["name"] for item in kwargs["tools"]}
     if has_tool_round:
+        assert confirmations and confirmations[0][1] is False
+        assert "重建" in confirmations[0][0]
         assert writes == ["stable_commit"]
         tool_rows = {row["tool_call_id"]: json.loads(row["content"])
                      for row in model_calls[1][0] if row["role"] == "tool"}
@@ -765,3 +783,249 @@ def test_dedicated_native_authorization_binds_session_candidate_and_is_single_us
     assert auto.promote_last_candidate().status == "promoted"
     assert auto.promote_last_candidate().status == "blocked"
     assert promoter_calls == ["c" * 40]
+
+
+@pytest.mark.parametrize("mode", ["agent", "ask"])
+def test_native_ws_preview_edit_uses_disposable_sandbox_and_saves_receipt(monkeypatch, tmp_path, mode):
+    import hashlib
+    import json
+    import subprocess
+    from llm_client import LLMResponse
+    from session import Session, SessionMeta
+    from self_evolution_preview_receipts import PreviewReceiptStore
+
+    repo = tmp_path / "disposable-repo"
+    stable = repo
+    sandbox = repo / ".worktrees" / "sandbox"
+    stable_agent_core = stable / "agent-core"
+    stable_agent_core.mkdir(parents=True)
+    stable_calculator = stable_agent_core / "calculator.py"
+    original = b"def add(left, right):\n    return left + right\n"
+    stable_calculator.write_bytes(original)
+    sandbox.parent.mkdir(parents=True)
+    subprocess.run(["git", "init", "--quiet", str(stable)], check=True)
+    subprocess.run(["git", "-C", str(stable), "config", "user.name", "Integration Fixture"], check=True)
+    subprocess.run(["git", "-C", str(stable), "config", "user.email", "fixture@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(stable), "config", "core.autocrlf", "false"], check=True)
+    subprocess.run(["git", "-C", str(stable), "add", "agent-core/calculator.py"], check=True)
+    subprocess.run(["git", "-C", str(stable), "commit", "--quiet", "-m", "fixture baseline"], check=True)
+    subprocess.run(["git", "-C", str(stable), "worktree", "add", "--quiet", "-b", "experiment/sandbox",
+                    str(sandbox), "HEAD"], check=True)
+    sandbox_calculator = sandbox / "agent-core" / "calculator.py"
+    assert sandbox_calculator.read_bytes() == original
+    monkeypatch.setattr(server, "_AGENT_CORE", stable_agent_core)
+
+    events = []
+    paths = server.AgentPaths(agent_root=sandbox, workspace=sandbox / "workspace",
+                              data=sandbox / "data", evolve=sandbox / "evolve")
+    paths.workspace.mkdir()
+    session = Session("20261119-c0dec015", paths.data / "sessions" / "20261119-c0dec015", "",
+                      SessionMeta(phase="S4", turn_mode=mode, llm_model="fixture-model"), [], paths)
+    session.save()
+    request_id = str(uuid.uuid4())
+    user_text = "Add decimal support to the calculator"
+    source_digest = hashlib.sha256(original).hexdigest()
+    classification_calls = []
+
+    class Auto:
+        # Deterministic fake provider: exercises the native Agent path, not live-model quality.
+        def _complete(self, messages, model):
+            payload = json.loads(messages[-1]["content"])
+            assert model == "0x567-flash"
+            assert payload["latest_user_turn"] == user_text
+            assert any(row.get("role") == "user" and row.get("content") == user_text
+                       and row.get("_host_internal", {}).get("user_message_request_id") == request_id
+                       for row in session.messages)
+            assert any(event.get("type") == "user.message.persisted" and event.get("request_id") == request_id
+                       for event in events)
+            classification_calls.append(payload)
+            return json.dumps({"action": "preview", "question": "", "sync_kind": None, "target_id": ""})
+
+    bridge = server.WsBridge(emit=events.append, paths=paths)
+    repl = server._build_repl(session, paths, bridge)
+    calls = []
+
+    class NativeLLM:
+        def set_cancel_event(self, _event):
+            pass
+
+        def chat(self, messages, **kwargs):
+            calls.append((messages, kwargs))
+            if len(calls) == 1:
+                if mode == "agent":
+                    offered = {tool["function"]["name"] for tool in kwargs["tools"]}
+                    assert "edit_experiment_source" in offered
+                    assert "evolve" not in offered
+                tools = [
+                    {"id": "edit-preview", "type": "function", "function": {
+                        "name": "edit_experiment_source",
+                        "arguments": json.dumps({"action": "replace", "path": "agent-core/calculator.py",
+                            "content": "def add(left, right):\n    return round(left + right, 2)\n",
+                            "expected_sha256": source_digest}),
+                    }},
+                    {"id": "forged-evolve", "type": "function", "function": {
+                        "name": "evolve", "arguments": json.dumps({"goal": "edit stable source"}),
+                    }},
+                ]
+                return LLMResponse(model="0x567-flash", content=None, tool_calls=tools,
+                                   finish_reason="tool_calls", usage=None, raw={})
+            return LLMResponse(model="0x567-flash", content="已保存实验区预览，未验证、未提交或合入稳定区。",
+                               tool_calls=[], finish_reason="stop", usage=None, raw={})
+
+    repl.agent.llm = NativeLLM()
+    handler = server.WsSessionHandler(paths, self_evolution_auto=Auto(), self_evolution_auto_stable_launcher=True)
+    message = {"type": "user.message", "text": user_text, "request_id": request_id,
+               "session_id": session.conversation_id}
+    asyncio.run(handler._handle_incoming(message, repl, bridge))
+    asyncio.run(handler._handle_incoming(message, repl, bridge))
+
+    assert len(classification_calls) == (1 if mode == "agent" else 0)
+    assert len(calls) == (2 if mode == "agent" else 1)
+    expected = (b"def add(left, right):\n    return round(left + right, 2)\n"
+                if mode == "agent" else original)
+    assert sandbox_calculator.read_bytes() == expected
+    assert stable_calculator.read_bytes() == original
+    store = PreviewReceiptStore(paths.data / "self-evolution-preview", sandbox)
+    receipts = store.list_recent(session.conversation_id)
+    if mode == "agent":
+        assert len(receipts) == 1
+        assert receipts[0].changes == {"agent-core/calculator.py": (original, sandbox_calculator.read_bytes())}
+        tool_rows = {row["tool_call_id"]: json.loads(row["content"])
+                     for row in calls[1][0] if row["role"] == "tool"}
+        assert tool_rows["edit-preview"]["data"]["preview_recorded"] is True
+        assert tool_rows["forged-evolve"]["error"]["code"] == "permission_denied"
+    else:
+        assert receipts == ()
+    assert subprocess.run(["git", "-C", str(sandbox), "diff", "--cached", "--quiet"]).returncode == 0
+    assert subprocess.run(["git", "-C", str(stable), "diff", "--cached", "--quiet"]).returncode == 0
+    assert len([event for event in events if event.get("type") == "user.message.persisted"
+                and event.get("request_id") == request_id]) == 1
+    assert len([row for row in session.messages if row.get("role") == "user" and row.get("content") == user_text]) == 1
+
+
+def test_reconnected_handler_promotes_and_syncs_durable_preview_receipt(monkeypatch, tmp_path):
+    import json
+    import subprocess
+    from session import Session, SessionMeta
+    from self_evolution_preview_receipts import PreviewReceiptStore
+    import self_evolution_preview_promote as promote_module
+
+    stable = tmp_path / "stable-repository"
+    sandbox = stable / ".worktrees" / "sandbox"
+    (stable / "agent-core").mkdir(parents=True)
+    source = stable / "desktop" / "src" / "calculator.ts"
+    source.parent.mkdir(parents=True)
+    before = b"export const answer = 40 + 2;\n"
+    after = b"export const answer = 42;\n"
+    source.write_bytes(before)
+    (stable / ".gitignore").write_text("data/\nworkspace/\nevolve/\n", encoding="utf-8")
+
+    def git(root, *args):
+        return subprocess.run(["git", "-C", str(root), *args], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    subprocess.run(["git", "init", "--quiet", "-b", "main", str(stable)], check=True)
+    git(stable, "config", "user.name", "Reconnect Fixture")
+    git(stable, "config", "user.email", "reconnect@example.invalid")
+    git(stable, "config", "core.autocrlf", "false")
+    git(stable, "add", ".gitignore", "desktop/src/calculator.ts")
+    git(stable, "commit", "--quiet", "-m", "isolated stable baseline")
+    sandbox.parent.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(stable), "worktree", "add", "--quiet", "-b",
+                    "experiment/sandbox", str(sandbox), "HEAD"], check=True)
+    sandbox_source = sandbox / "desktop" / "src" / "calculator.ts"
+    sandbox_source.write_bytes(after)
+    monkeypatch.setattr(server, "_AGENT_CORE", stable / "agent-core")
+
+    paths = server.AgentPaths(agent_root=sandbox, workspace=sandbox / "workspace",
+                              data=sandbox / "data", evolve=sandbox / "evolve")
+    paths.workspace.mkdir()
+    conversation_id = f"20261121-{uuid.uuid4().hex[:8]}"
+    session = Session(conversation_id, paths.data / "sessions" / conversation_id, "",
+                      SessionMeta(phase="S4", turn_mode="agent", llm_model="fixture-model"), [], paths)
+    session.save()
+    store = PreviewReceiptStore(paths.data / "self-evolution-preview", sandbox)
+    receipt = store.record(conversation_id, "calculator preview",
+                           {"desktop/src/calculator.ts": (before, after)})
+    initial_stable_head = git(stable, "rev-parse", "HEAD")
+
+    # Keep the real promote implementation and transaction; only replace its fixed desktop verifier.
+    real_promote = promote_module.promote_preview
+    verification_snapshots = []
+    def promote_with_injected_verifier(root, changes, **kwargs):
+        return real_promote(root, changes, verify=lambda snapshot: verification_snapshots.append(dict(snapshot)) or True,
+                            **kwargs)
+    monkeypatch.setattr(promote_module, "promote_preview", promote_with_injected_verifier)
+
+    requests = []
+    def reconnect_turn(text, action, *, approval="y", sync_kind=None):
+        nonlocal session
+        previous_session = session
+        session = Session.load(paths, conversation_id)
+        assert session is not previous_session
+        assert session.conversation_id == conversation_id
+        events = []
+        request_id = str(uuid.uuid4())
+
+        class Auto:
+            # Deterministic fake classifier; side effects below are real promote/sync services.
+            def _complete(self, messages, model):
+                payload = json.loads(messages[-1]["content"])
+                assert model == "0x567-flash"
+                assert payload["latest_user_turn"] == text
+                assert any(row.get("role") == "user" and row.get("content") == text
+                           and row.get("_host_internal", {}).get("user_message_request_id") == request_id
+                           for row in session.messages)
+                assert any(event.get("type") == "user.message.persisted"
+                           and event.get("request_id") == request_id for event in events)
+                return json.dumps({"action": action, "question": "", "sync_kind": sync_kind,
+                                   "target_id": receipt.receipt_id})
+
+        bridge = server.WsBridge(emit=events.append, paths=paths)
+        confirmations = []
+        bridge.confirm_fn = lambda preview, allow_all: confirmations.append((preview, allow_all)) or approval
+        repl = server._build_repl(session, paths, bridge)
+        handler = server.WsSessionHandler(paths, self_evolution_auto=Auto(),
+                                          self_evolution_auto_stable_launcher=True)
+        asyncio.run(handler._handle_incoming({"type": "user.message", "text": text,
+                                              "request_id": request_id,
+                                              "session_id": conversation_id}, repl, bridge))
+        reply = next(row["content"] for row in reversed(session.messages)
+                     if row.get("role") == "assistant")
+        requests.append((text, request_id, reply, confirmations, events, handler))
+        return reply
+
+    promote_text = "\u628a\u8fd9\u4e2a\u653e\u5230\u6b63\u5f0f\u7248\u5427"
+    sync_text = "\u628a\u521a\u5408\u8fdb\u53bb\u7684\u6539\u52a8\u540c\u6b65\u56de\u5b9e\u9a8c\u7248"
+
+    denied_reply = reconnect_turn(promote_text, "promote", approval="n")
+    assert "exact preview promotion was not approved" in denied_reply
+    assert requests[-1][3] and requests[-1][3][0][1] is False
+    assert "calculator.ts" in requests[-1][3][0][0]
+    assert store.get(conversation_id, receipt.receipt_id).stable_commit is None
+    assert git(stable, "rev-parse", "HEAD") == initial_stable_head
+    assert source.read_bytes() == before
+
+    promoted_reply = reconnect_turn(promote_text, "promote", approval="y")
+    promoted_receipt = store.get(conversation_id, receipt.receipt_id)
+    assert promoted_receipt.stable_commit == git(stable, "rev-parse", "HEAD")
+    assert len(verification_snapshots) == 2  # verified before each separate approval decision
+    assert all(snapshot["desktop/src/calculator.ts"] == after for snapshot in verification_snapshots)
+    assert source.read_bytes() == after
+    assert "\u5408\u5165\u7a33\u5b9a\u7248" in promoted_reply
+    assert promoted_receipt.stable_commit[:12] in promoted_reply
+
+    no_change_reply = reconnect_turn(sync_text, "sync", sync_kind="adopted")
+    assert "\u5df2\u7ecf\u6709\u8fd9\u6279\u6539\u52a8" in no_change_reply
+    assert sandbox_source.read_bytes() == after
+
+    # Simulate a restored older sandbox file after reconnect; real sync must apply the bound delta.
+    sandbox_source.write_bytes(before)
+    applied_reply = reconnect_turn(sync_text, "sync", sync_kind="adopted")
+    assert sandbox_source.read_bytes() == after
+    assert "\u540c\u6b65\u56de\u5b9e\u9a8c\u7248" in applied_reply
+    assert git(stable, "diff", "--cached", "--quiet") == ""
+    assert git(sandbox, "diff", "--cached", "--quiet") == ""
+    assert len([row for row in session.messages if row.get("role") == "user"
+                and row.get("content") in {promote_text, sync_text}]) == 4
+    assert len({item[1] for item in requests}) == len(requests)

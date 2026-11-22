@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+from contextlib import ExitStack
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -15,6 +16,7 @@ import uuid
 from typing import Callable
 
 from self_evolution_auto_runner import DockerVerifier
+from self_evolution_sandbox_rebuild import _git_executable
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +36,44 @@ class _Drift(RuntimeError):
 
 class _Cancelled(RuntimeError):
     pass
+
+
+class _GitOperationError(RuntimeError):
+    """Sanitized, typed failure from one bounded Git operation."""
+
+    def __init__(self, operation: str, failure_type: str, *, exit_code: int | None = None):
+        self.operation = operation
+        self.failure_type = failure_type
+        self.exit_code = exit_code
+        suffix = f" exit {exit_code}" if exit_code is not None else ""
+        super().__init__(f"Git operation {operation} failed ({failure_type}{suffix})")
+
+
+def _run_windows_git_bounded(command: list[str], *, executable: Path, cwd: Path,
+                             env: dict[str, str], timeout: float,
+                             input_bytes: bytes | None) -> subprocess.CompletedProcess[bytes]:
+    """Run Windows Git with an absolute executable and file-backed bounded stdio."""
+    with ExitStack() as stack:
+        stdout_file = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+        stderr_file = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+        stdin = subprocess.DEVNULL
+        if input_bytes is not None:
+            stdin_file = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+            stdin_file.write(input_bytes)
+            stdin_file.seek(0)
+            stdin = stdin_file
+        result = subprocess.run(
+            command, executable=str(executable), cwd=cwd, env=env, stdin=stdin,
+            stdout=stdout_file, stderr=stderr_file, timeout=timeout, check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        stdout_file.seek(0)
+        stderr_file.seek(0)
+        stdout = stdout_file.read(128 * 1024 * 1024 + 1)
+        stderr = stderr_file.read(128 * 1024 * 1024 + 1)
+        if len(stdout) > 128 * 1024 * 1024 or len(stderr) > 128 * 1024 * 1024:
+            raise ValueError("Git output exceeded the bounded capture limit")
+        return subprocess.CompletedProcess(command, result.returncode, stdout, stderr)
 
 
 class StablePromoter:
@@ -127,28 +167,54 @@ class StablePromoter:
             raise _Blocked("stable root cannot be inspected") from exc
         return root
 
-    def _git(self, root: Path, *args: str, env: dict[str, str] | None = None, check: bool = True) -> bytes:
+    def _run_git_operation(self, root: Path, args: tuple[str, ...], *, env: dict[str, str],
+                           timeout: float, input_bytes: bytes | None = None,
+                           operation: str | None = None) -> subprocess.CompletedProcess[bytes]:
+        label = operation or (args[0] if args and re.fullmatch(r"[A-Za-z0-9-]{1,40}", args[0]) else "unknown")
+        if not re.fullmatch(r"[A-Za-z0-]{1,40}", label):
+            label = "unknown"
+        try:
+            executable = _git_executable()
+            command = ["git", "-C", str(root), "--no-pager", "--no-replace-objects",
+                       "-c", f"safe.directory={root.as_posix()}",
+                       "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devnull,
+                       "-c", "commit.gpgSign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+                       "-C", str(root), *args]
+            if os.name == "nt":
+                result = _run_windows_git_bounded(command, executable=executable, cwd=root,
+                                                  env=env, timeout=timeout, input_bytes=input_bytes)
+            elif input_bytes is None:
+                result = subprocess.run(command, executable=str(executable), cwd=root, env=env,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, timeout=timeout, check=False)
+            else:
+                result = subprocess.run(command, executable=str(executable), cwd=root, env=env,
+                                        input=input_bytes, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired:
+            raise _GitOperationError(label, "timeout") from None
+        except (OSError, subprocess.SubprocessError):
+            raise _GitOperationError(label, "launch") from None
+        except ValueError:
+            raise _GitOperationError(label, "output_limit") from None
+        if len(result.stdout) > 128 * 1024 * 1024 or len(result.stderr) > 128 * 1024 * 1024:
+            raise _GitOperationError(label, "output_limit")
+        return result
+
+    def _git(self, root: Path, *args: str, env: dict[str, str] | None = None,
+             check: bool = True, input_bytes: bytes | None = None) -> bytes:
+        operation = args[0] if args and re.fullmatch(r"[A-Za-z0-9-]{1,40}", args[0]) else "unknown"
         safe_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
         safe_env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                          "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
                          "GIT_ATTR_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
         if env:
             safe_env.update(env)
-        try:
-            result = subprocess.run(
-                ["git", "-C", str(root), "--no-pager", "--no-replace-objects",
-                 "-c", f"safe.directory={root.as_posix()}",
-                 "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devnull,
-                 "-c", "commit.gpgSign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args],
-                cwd=root, env=safe_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=30, check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise RuntimeError("bounded Git operation failed") from exc
-        if check and result.returncode:
-            message = result.stderr.decode("utf-8", "replace").strip().splitlines()
-            raise RuntimeError("Git rejected operation" + (": " + message[-1][:250] if message else ""))
-        if not check and result.returncode:
+        result = self._run_git_operation(root, args, env=safe_env, timeout=30,
+                                         input_bytes=input_bytes, operation=operation)
+        if result.returncode:
+            if check:
+                raise _GitOperationError(operation, "exit", exit_code=int(result.returncode))
             return b""
         return result.stdout
 
@@ -257,14 +323,11 @@ class StablePromoter:
             names = ("ours", "base", "theirs")
             for name, data in zip(names, normalized):
                 Path(scratch, name).write_bytes(data)
-            result = subprocess.run(
-                ["git", "-C", str(root), "-c", f"safe.directory={root.as_posix()}", "--no-pager",
-                 "merge-file", "--diff3", "--marker-size=16", "-p",
-                 "-L", "SYNC_TARGET", "-L", "SYNC_BASE", "-L", "SYNC_SOURCE",
-                 *(str(Path(scratch, name)) for name in names)],
-                cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False,
-                env=self._git_env({}),
-            )
+            result = self._run_git_operation(
+                root, ("merge-file", "--diff3", "--marker-size=16", "-p",
+                       "-L", "SYNC_TARGET", "-L", "SYNC_BASE", "-L", "SYNC_SOURCE",
+                       *(str(Path(scratch, name)) for name in names)),
+                env=self._git_env({}), timeout=15, operation="merge-file")
             if not 0 <= result.returncode <= 127:
                 raise _Blocked(f"three-way merge failed for {path}")
             if result.returncode:
@@ -299,13 +362,23 @@ class StablePromoter:
         return projected
 
     def _working_projection(self, root: Path, head: str, projected: dict[str, tuple[str, bytes]],
-                            working_snapshot: dict[str, bytes]) -> dict[str, bytes]:
+                            working_snapshot: dict[str, bytes], *, allow_missing: tuple[str, ...] = ()) -> dict[str, bytes]:
         staged = set(os.fsdecode(x) for x in self._git(root, "diff", "--cached", "--name-only", "--no-renames", "-z").split(b"\x00") if x)
         if staged.intersection(projected):
             raise _Blocked("same-path staged stable changes cannot be promoted")
         result = {}
+        allow_missing_set = set(allow_missing)
         for path, (_mode, committed) in projected.items():
             target = root.joinpath(*PurePosixPath(path).parts)
+            if path in allow_missing_set:
+                if path in staged:
+                    raise _Blocked("same-path staged stable changes cannot be promoted")
+                try:
+                    target.lstat()
+                except FileNotFoundError:
+                    result[path] = committed
+                    continue
+                raise _Blocked(f"new preview target appeared in the working tree: {path}")
             try:
                 info = target.lstat()
                 if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
@@ -340,7 +413,8 @@ class StablePromoter:
                 archive.addfile(info, io.BytesIO(content))
         return stream.getvalue()
 
-    def _snapshot(self, root: Path, git_dir: Path, head: str, branch: str, paths: tuple[str, ...]):
+    def _snapshot(self, root: Path, git_dir: Path, head: str, branch: str, paths: tuple[str, ...],
+                  *, allow_missing: tuple[str, ...] = ()):
         index = Path(os.fsdecode(self._git(root, "rev-parse", "--git-path", "index").strip()))
         if not index.is_absolute():
             index = root / index
@@ -348,18 +422,60 @@ class StablePromoter:
         if git_dir not in index.parents:
             raise _Blocked("Git index path is outside its administrative directory")
         index_bytes = index.read_bytes()
+        allow_missing_set = set(allow_missing)
+        if not allow_missing_set.issubset(paths):
+            raise _Blocked("missing-path scope must be included in the transaction snapshot")
         working = {}
         working_identity = {}
+        working_exists = {}
+        directory_state = {}
+        missing_directories = set()
         for path in paths:
             target = root.joinpath(*PurePosixPath(path).parts)
+            if path in allow_missing_set:
+                cursor = root
+                parts = PurePosixPath(path).parts
+                for index_part, part in enumerate(parts[:-1], start=1):
+                    cursor = cursor / part
+                    relative_dir = "/".join(parts[:index_part])
+                    try:
+                        directory_info = cursor.lstat()
+                    except FileNotFoundError:
+                        directory_state[relative_dir] = None
+                        missing_directories.add(relative_dir)
+                        continue
+                    if (relative_dir in missing_directories or stat.S_ISLNK(directory_info.st_mode)
+                            or getattr(directory_info, "st_file_attributes", 0) & 0x400
+                            or not stat.S_ISDIR(directory_info.st_mode)):
+                        raise _Drift("affected parent directory changed type")
+                    directory_state[relative_dir] = self._directory_identity(cursor)
+                try:
+                    target.lstat()
+                except FileNotFoundError:
+                    working[path] = b""
+                    working_identity[path] = None
+                    working_exists[path] = False
+                    continue
+                raise _Drift("new preview target already exists in the working tree")
             info = target.lstat()
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
                 raise _Drift("affected working file changed type")
             working[path] = target.read_bytes()
             working_identity[path] = self._identity(target)
+            working_exists[path] = True
         return {"head": head, "branch": branch, "index_path": index, "index": index_bytes,
                 "index_hash": hashlib.sha256(index_bytes).digest(), "working": working,
-                "working_identity": working_identity}
+                "working_identity": working_identity, "working_exists": working_exists,
+                "directory_state": directory_state,
+                "missing_directories": tuple(sorted(missing_directories, key=lambda item: (item.count("/"), item)))}
+
+    @staticmethod
+    def _directory_identity(path: Path):
+        info = path.lstat()
+        if (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
+                or not stat.S_ISDIR(info.st_mode)):
+            raise _Drift("transaction directory changed type")
+        return (info.st_dev, info.st_ino)
 
     @staticmethod
     def _identity(path: Path):
@@ -371,7 +487,12 @@ class StablePromoter:
     @staticmethod
     def _file_matches(path: Path, content: bytes, identity) -> bool:
         try:
+            if identity is None:
+                path.lstat()
+                return False
             return StablePromoter._identity(path) == identity and path.read_bytes() == content
+        except FileNotFoundError:
+            return identity is None
         except (OSError, _Drift):
             return False
 
@@ -410,6 +531,7 @@ class StablePromoter:
             target = root.joinpath(*PurePosixPath(path).parts)
             if not self._file_matches(target, content, snapshot["working_identity"][path]):
                 raise _Drift("affected stable working file changed during verification")
+        self._assert_directory_snapshot(root, snapshot)
 
         scratch_dir = Path(tempfile.mkdtemp(prefix="stable-promote-", dir=git_dir))
         index_file = scratch_dir / "index"
@@ -430,6 +552,10 @@ class StablePromoter:
                     "index_before_sha256": hashlib.sha256(snapshot["index"]).hexdigest(),
                     "index_after_sha256": None, "index_installed_identity": None,
                     "working": []}
+        if snapshot.get("missing_directories"):
+            manifest["directories"] = [
+                {"path": path, "attempted": False, "created_identity": None, "removed": False}
+                for path in snapshot["missing_directories"]]
         try:
             env = {"GIT_INDEX_FILE": str(index_file), "GIT_AUTHOR_NAME": "My Agent Stable Promoter",
                    "GIT_AUTHOR_EMAIL": "my-agent-stable-promoter@localhost",
@@ -437,14 +563,12 @@ class StablePromoter:
                    "GIT_COMMITTER_EMAIL": "my-agent-stable-promoter@localhost"}
             self._git(root, "read-tree", head, env=env)
             for path, (mode, content) in projected.items():
-                blob = subprocess.run(["git", "-C", str(root), "-c", f"safe.directory={root.as_posix()}",
-                                       "hash-object", "-w", "--stdin"], input=content,
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self._git_env(env),
-                                      timeout=15, check=False)
-                if blob.returncode:
-                    raise RuntimeError("could not write candidate blob")
-                oid = blob.stdout.decode("ascii").strip()
-                self._git(root, "update-index", "--cacheinfo", f"{mode},{oid},{path}", env=env)
+                oid = os.fsdecode(self._git(root, "hash-object", "-w", "--stdin", env=self._git_env(env),
+                                            input_bytes=content).strip())
+                update_args = ["update-index"]
+                if not snapshot.get("working_exists", {}).get(path, True):
+                    update_args.append("--add")
+                self._git(root, *update_args, "--cacheinfo", f"{mode},{oid},{path}", env=env)
             tree = os.fsdecode(self._git(root, "write-tree", env=env).strip())
             commit = os.fsdecode(self._git(root, "commit-tree", tree, "-p", head, "-m", "Promote verified experimental worker delta", env=env).strip())
             parents = self._git(root, "rev-list", "--parents", "-n", "1", commit).decode().strip().split()
@@ -463,7 +587,10 @@ class StablePromoter:
             final_env = {"GIT_INDEX_FILE": str(final_index)}
             for path in paths:
                 new_mode, oid = self._tree_entry(root, commit, path)
-                self._git(root, "update-index", "--cacheinfo", f"{new_mode},{oid},{path}", env=final_env)
+                update_args = ["update-index"]
+                if not snapshot.get("working_exists", {}).get(path, True):
+                    update_args.append("--add")
+                self._git(root, *update_args, "--cacheinfo", f"{new_mode},{oid},{path}", env=final_env)
             index_bytes = final_index.read_bytes()
             manifest["stable_commit"] = commit
             manifest["index_after_sha256"] = hashlib.sha256(index_bytes).hexdigest()
@@ -477,13 +604,17 @@ class StablePromoter:
                 after_path = journal_dir / f"working-{number}.after"
                 self._write_fsynced(before_path, snapshot["working"][path])
                 self._write_fsynced(after_path, dirty[path])
-                manifest["working"].append({
+                working_entry = {
                     "path": path, "backup": before_path.name, "postimage": after_path.name,
                     "before_sha256": hashlib.sha256(snapshot["working"][path]).hexdigest(),
                     "after_sha256": hashlib.sha256(dirty[path]).hexdigest(),
-                    "before_identity": list(snapshot["working_identity"][path]),
+                    "before_identity": (list(snapshot["working_identity"][path])
+                                        if snapshot["working_identity"][path] is not None else None),
                     "installed_identity": None, "attempted": False, "restored": False,
-                })
+                }
+                if not snapshot.get("working_exists", {}).get(path, True):
+                    working_entry["before_exists"] = False
+                manifest["working"].append(working_entry)
             self._persist_journal(journal_dir, manifest)
             journal_ready = True
 
@@ -503,6 +634,8 @@ class StablePromoter:
                 if not self._file_matches(target, content, snapshot["working_identity"][path]):
                     raise _Drift("affected stable working file changed at write boundary")
             self._check_cancelled(cancelled)
+            self._assert_directory_snapshot(root, snapshot)
+            self._create_missing_directories(root, snapshot, manifest, journal_dir)
 
             self._git(root, "update-ref", recovery_ref, head)
             recovery_created = True
@@ -519,6 +652,38 @@ class StablePromoter:
             for number, path in enumerate(paths):
                 target = root.joinpath(*PurePosixPath(path).parts)
                 item = manifest["working"][number]
+                if not snapshot.get("working_exists", {}).get(path, True):
+                    require_transaction_head()
+                    self._assert_directory_snapshot(root, snapshot, manifest.get("directories", []))
+                    if not self._file_matches(target, b"", None):
+                        raise _Drift(f"new preview target appeared before installation: {path}")
+                    item["attempted"] = True
+                    item["installed_identity"] = None
+                    manifest["phase"] = f"installing_new_working_{number}"
+                    self._persist_journal(journal_dir, manifest)
+                    fd = None
+                    try:
+                        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+                    except FileExistsError as exc:
+                        item["attempted"] = False
+                        manifest["phase"] = f"new_target_race_{number}"
+                        self._persist_journal(journal_dir, manifest)
+                        raise _Drift(f"new preview target appeared at write boundary: {path}") from exc
+                    try:
+                        with os.fdopen(fd, "wb") as stream:
+                            fd = None
+                            stream.write(dirty[path])
+                            stream.flush()
+                            os.fsync(stream.fileno())
+                    finally:
+                        if fd is not None:
+                            os.close(fd)
+                    installed = self._identity(target)
+                    if not self._file_matches(target, dirty[path], installed):
+                        raise RuntimeError(f"new file changed during promotion write: {path}")
+                    item["installed_identity"] = list(installed)
+                    self._persist_journal(journal_dir, manifest)
+                    continue
                 temp = target.with_name(target.name + ".stable-promote-" + uuid.uuid4().hex)
                 with temp.open("xb") as stream:
                     stream.write(dirty[path])
@@ -598,6 +763,19 @@ class StablePromoter:
                     rollback_notes.append(f"{path} changed after promotion write; preserved concurrent content")
                     continue
                 try:
+                    if item.get("before_exists", True) is False:
+                        if not self._file_matches(target, postimage, planned_identity):
+                            uncertain = True
+                            rollback_notes.append(f"{path} changed during new-file rollback; preserved concurrent content")
+                            continue
+                        target.unlink()
+                        if target.exists():
+                            uncertain = True
+                            rollback_notes.append(f"could not remove promoted new file {path}")
+                            continue
+                        item["restored"] = True
+                        self._persist_journal(journal_dir, manifest)
+                        continue
                     restore = target.with_name(target.name + ".stable-promote-restore-" + uuid.uuid4().hex)
                     self._write_fsynced(restore, (journal_dir / item["backup"]).read_bytes())
                     restore_identity = self._identity(restore)
@@ -650,6 +828,30 @@ class StablePromoter:
                         if rollback_lock_identity is not None:
                             self._unlink_owned_lock(lock, rollback_lock_identity, hashlib.sha256(snapshot["index"]).digest())
 
+            if not uncertain:
+                for directory in reversed(manifest.get("directories", [])):
+                    if not directory.get("attempted"):
+                        continue
+                    identity = directory.get("created_identity")
+                    target_dir = root.joinpath(*PurePosixPath(directory["path"]).parts)
+                    try:
+                        if identity is None or self._directory_identity(target_dir) != tuple(identity):
+                            uncertain = True
+                            rollback_notes.append(f"created directory identity changed: {directory['path']}")
+                            break
+                        if next(target_dir.iterdir(), None) is not None:
+                            directory["preserved"] = True
+                            rollback_notes.append(f"preserved non-empty promotion parent directory: {directory['path']}")
+                            self._persist_journal(journal_dir, manifest)
+                            continue
+                        target_dir.rmdir()
+                        directory["removed"] = True
+                        self._persist_journal(journal_dir, manifest)
+                    except Exception:
+                        uncertain = True
+                        rollback_notes.append(f"could not safely remove created directory {directory['path']}")
+                        break
+
             if recovery_created:
                 if uncertain:
                     rollback_notes.append(f"recovery ref retained: {recovery_ref}")
@@ -683,6 +885,52 @@ class StablePromoter:
             if lock_identity is not None:
                 self._unlink_owned_lock(lock, lock_identity[0], lock_identity[1])
             shutil.rmtree(scratch_dir, ignore_errors=True)
+
+    def _assert_directory_snapshot(self, root: Path, snapshot, created_directories=()) -> None:
+        created = {item["path"]: tuple(item["created_identity"])
+                   for item in created_directories
+                   if item.get("attempted") and item.get("created_identity") is not None}
+        for relative, expected in snapshot.get("directory_state", {}).items():
+            target = root.joinpath(*PurePosixPath(relative).parts)
+            if relative in created:
+                try:
+                    actual = self._directory_identity(target)
+                except (OSError, _Drift):
+                    raise _Drift("promotion-created parent directory changed")
+                if actual != created[relative]:
+                    raise _Drift("promotion-created parent directory identity changed")
+                continue
+            if expected is None:
+                try:
+                    target.lstat()
+                except FileNotFoundError:
+                    continue
+                raise _Drift("missing parent directory appeared during promotion")
+            try:
+                actual = self._directory_identity(target)
+            except (OSError, _Drift):
+                raise _Drift("stable parent directory changed during promotion")
+            if actual != expected:
+                raise _Drift("stable parent directory identity changed during promotion")
+
+    def _create_missing_directories(self, root: Path, snapshot, manifest: dict, journal_dir: Path) -> None:
+        directories = manifest.get("directories", [])
+        for item in directories:
+            self._assert_directory_snapshot(root, snapshot, directories)
+            target = root.joinpath(*PurePosixPath(item["path"]).parts)
+            item["attempted"] = True
+            manifest["phase"] = "creating_parent_directory"
+            self._persist_journal(journal_dir, manifest)
+            try:
+                target.mkdir()
+            except FileExistsError as exc:
+                item["attempted"] = False
+                manifest["phase"] = "parent_directory_race"
+                self._persist_journal(journal_dir, manifest)
+                raise _Drift("preview parent directory appeared during promotion") from exc
+            item["created_identity"] = list(self._directory_identity(target))
+            self._persist_journal(journal_dir, manifest)
+        self._assert_directory_snapshot(root, snapshot, directories)
 
     def _unlink_owned_lock(self, lock: Path, identity, digest: bytes) -> None:
         try:

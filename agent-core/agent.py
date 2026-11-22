@@ -2081,6 +2081,9 @@ class SelfEvolutionChatTurn:
     tools: tuple[dict[str, Any], ...]
     invoke: Callable[[str, dict[str, Any]], dict[str, Any]]
     request_id: str | None = None
+    prepare: Callable[[list[dict[str, Any]]], SelfEvolutionChatTurn] | None = None
+    reply: str = ""
+    completion_check: Callable[[], str] | None = None
 
 
 @dataclass
@@ -4419,6 +4422,7 @@ class Agent:
         tool_rounds = 0
         cancelled_worker_write_unknown = False
         evolution_chat = self._self_evolution_chat_turn
+        evolution_completion_note = ""
         llm_transport_attempts = 0
         transport_fallback_used = False
         empty_reply_attempts = 0
@@ -4756,6 +4760,8 @@ class Agent:
             if evolution_chat is not None:
                 chat_system = f"{chat_system}\n\n{evolution_chat.guidance}"
                 chat_dynamic = f"{chat_dynamic}\n\n{evolution_chat.guidance}"
+                if evolution_completion_note:
+                    working.append({"role": "system", "content": evolution_completion_note})
 
             if recall_soft_reminder and not recall_injected:
                 self.session.append_message(
@@ -4986,6 +4992,12 @@ class Agent:
 
             if not response.tool_calls:
                 final_text = (response.content or "").strip()
+                if (final_text and evolution_chat is not None and tools_payload and not evolution_completion_note
+                        and round_index + 1 < max_rounds and evolution_chat.completion_check is not None):
+                    evolution_completion_note = evolution_chat.completion_check()
+                    if evolution_completion_note:
+                        self._emit_turn_event({"type": "turn.notice", "level": "info", "text": "正在核对实验改动是否完整…"})
+                        continue
                 from git_review_rails import pending_git_review_nudge
 
                 git_nudge = pending_git_review_nudge(self.executor.session)
@@ -7608,9 +7620,8 @@ class Agent:
 
         turn = self._self_evolution_chat_turn
         assert turn is not None
-        # Do not intercept prose via ordinary work/Goal/recall routers here. The
-        # ordinary parent loop assembles the actual conversation and the chat LLM
-        # decides whether to reply, clarify, or call a capability in this catalog.
+        # The host prepares one per-turn catalog after durable ingress; ordinary
+        # work/Goal/recall routing is not active in the dedicated conversation.
         self._active_current_dialogue_recall_context = None
         self._work_instruction_context.clear()
         self.session.ensure_messages_loaded()
@@ -7639,6 +7650,18 @@ class Agent:
                 return TurnResult(assistant_text="", tool_rounds=0, finish_reason="duplicate_request")
         else:
             self._append_user_message_with_result_reply(self.session, user_text, run_reply_hooks=False)
+        if turn.prepare is not None and self.session.meta.turn_mode == "agent":
+            try:
+                turn = turn.prepare(self.session.messages)
+            except Exception:
+                turn = SelfEvolutionChatTurn(turn.model, turn.guidance, (), turn.invoke, turn.request_id,
+                                             reply="没能确认这次该怎么处理，两区都没有继续写入。")
+            self._self_evolution_chat_turn = turn
+        if turn.reply:
+            self.session.append_message_durable({"role": "assistant", "content": turn.reply})
+            self.session.save()
+            return TurnResult(assistant_text=turn.reply, tool_rounds=0, finish_reason="stop",
+                              turn_intent="execute", total_tool_rounds=0)
         max_rounds = self._resolve_parent_loop_max("execute")
         outcome = self._run_parent_tool_loop(
             max_rounds=max_rounds,

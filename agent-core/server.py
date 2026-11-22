@@ -11378,6 +11378,7 @@ class WsSessionHandler:
         from self_evolution_chat_tools import SelfEvolutionChatTools, TOOL_SYSTEM_INSTRUCTIONS
         from self_evolution_sandbox_rebuild import inspect_sandbox_lanes, rebuild_sandbox
         from self_evolution_source_tools import dispatch_source_tool, source_tool_definitions
+        from self_evolution_workflow import catalog_names, select_workflow, trusted_context, workflow_guidance
 
         model = "0x567-flash"  # dedicated stable launcher uses the pinned adapter, not the UI's ordinary model
         guidance = TOOL_SYSTEM_INSTRUCTIONS + (
@@ -11388,7 +11389,7 @@ class WsSessionHandler:
             "只有本轮用户明确要求恢复时才调用 recover_sandbox_commit；它只处理已中断的 scoped commit 事务，不提交新改动，状态无法核实时会拒绝并要求人工检查。"
             "预览实验源码可直接查看、创建、替换或删除；同一个任务可以编辑多个相关文件。"
             "不要把直接编辑的源码当成 Worker 已验证候选；这些改动不自动提交、验证或合入稳定。"
-            "需可验证、可合入的候选用 evolve；明确要求验证后合入时才用 evolve_and_promote。"
+            "工具由宿主按本轮意图授予，不得换用未授权的路径；预览源文件落盘不等于通过检查或已经点验。"
             "只报告工具返回的可核验证据：保留的差异、恢复快照、未测试、未提交、未合入均如实说明。"
         )
         def unavailable(_name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
@@ -11554,10 +11555,22 @@ class WsSessionHandler:
             confirmation_outcome=lambda: commit_confirmation["outcome"], cancelled=cancelled,
         )
         worktree_changed = False
+        source_looked_up = False
         operation_selected = False
+        route_names: frozenset[str] = frozenset()
+        preview_receipt = store = None
+        revise_paths = None
+        record_failed = False
+        preview_title = " ".join(text.split())[:120]
+        sid = session.conversation_id
+
+        def confirmed(preview: str) -> bool:
+            return not cancelled() and bridge.confirm_fn(preview, False) == "y" and not cancelled()
 
         def invoke(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-            nonlocal operation_selected, worktree_changed
+            nonlocal operation_selected, worktree_changed, preview_receipt, record_failed, source_looked_up
+            if name not in route_names:
+                return unavailable(name, arguments)
             if cancelled():
                 return {"status": "cancelled", "error": "回合已取消；未继续执行。"}
             if name == "inspect_experiment_lanes":
@@ -11568,22 +11581,77 @@ class WsSessionHandler:
                     return inspect_sandbox_lanes(stable_root, limit=limit, cancelled=cancelled)
                 except (OSError, ValueError, RuntimeError, SubprocessError):
                     return {"status": "rejected", "error": "无法确认两区状态；没有修改文件。"}
+            if (name == "inspect_experiment_source" and "edit_experiment_source" in route_names
+                    and arguments.get("action") in ("create", "replace", "replace_fragment", "delete")):
+                # Authorization follows the host's fixed preview route and explicit
+                # operation, not a model's choice between two adjacent tool names.
+                name = "edit_experiment_source"
             if name == "inspect_experiment_source":
-                return dispatch_source_tool(stable_root, name, arguments, cancelled=cancelled)
+                result = dispatch_source_tool(stable_root, name, arguments, cancelled=cancelled)
+                source_looked_up = source_looked_up or result.get("status") == "ok"
+                return result
             if name == "edit_experiment_source":
                 if operation_selected:
                     return {"status": "rejected", "error": "本轮已选择验证、合入或同步；不能混用直接编辑。"}
                 if not _AUTOMATIC_RUN_LOCK.acquire(blocking=False):
                     return {"status": "busy", "error": "已有改造或同步在运行；未编辑。"}
                 try:
+                    if store is None or record_failed:
+                        return {"status": "blocked", "detail": "无法可靠记录本次预览；停止继续写入。"}
+                    path = arguments.get("path")
+                    if revise_paths is not None and (type(path) is not str or path not in revise_paths):
+                        return {"status": "rejected", "detail": "这不是刚才预览涉及的文件。新的范围需要另开一笔实验改动。"}
+                    try:
+                        if preview_receipt is not None:
+                            store.validate_current(preview_receipt)
+                        before = store.snapshot_source(path)
+                        if arguments.get("action") != "create" and (
+                            before is None or arguments.get("expected_sha256") != hashlib.sha256(before).hexdigest()
+                        ):
+                            return {"status": "rejected", "detail": "文件内容已经变化，请重新读取后再改。"}
+                    except (OSError, RuntimeError, ValueError, TypeError):
+                        return {"status": "rejected", "detail": "源码范围不受支持，或此前预览已变化；没有写入。"}
                     result = dispatch_source_tool(stable_root, name, arguments, cancelled=cancelled)
-                    if result.get("status") == "ok":
-                        worktree_changed = True
-                    return result
+                    if result.get("status") != "ok":
+                        return result
+                    worktree_changed = True
+                    try:
+                        after = store.snapshot_source(path)
+                        reported_hash = result.get("sha256")
+                        if after is None:
+                            if arguments.get("action") != "delete":
+                                raise ValueError("written file disappeared")
+                        elif not reported_hash or hashlib.sha256(after).hexdigest() != reported_hash:
+                            raise ValueError("written file changed")
+                        if before != after:
+                            preview_receipt = store.record(
+                                sid, preview_title, {path: (before, after)},
+                                receipt_id=preview_receipt.receipt_id if preview_receipt else None,
+                            )
+                        result.update(preview_recorded=bool(preview_receipt), runtime_verified=False)
+                        return result
+                    except Exception:
+                        record_failed = True
+                        return {"status": "failed", "detail": "源码已写入，但无法保存准确的预览回执。停止继续写入；这一笔不能自动合入。"}
                 finally:
                     _AUTOMATIC_RUN_LOCK.release()
             if worktree_changed:
                 return {"status": "rejected", "error": "本轮已直接编辑预览源码；不能混用验证、合入或同步。"}
+            if operation_selected and name not in {"preview_sandbox_commit", "commit_sandbox_changes"}:
+                return {"status": "rejected", "detail": "本轮已发起一次操作，不会自动重复。"}
+            if name in {"rebuild_sandbox", "promote_last_candidate"}:
+                operation_selected = True
+                if name == "rebuild_sandbox":
+                    source = arguments.get("source", "stable_commit")
+                    if (source not in {"stable_commit", "stable_worktree"} or arguments.get("discard") is not True
+                            or set(arguments) - {"source", "discard"}):
+                        return {"status": "rejected", "detail": "重建来源或丢弃范围无效，没有写入。"}
+                    source_name = "稳定版当前磁盘内容（含未提交源码）" if source == "stable_worktree" else "稳定版最新提交"
+                    message = f"确认用{source_name}重建？这会丢弃实验区源码差异。"
+                else:
+                    message = "确认验证并合入本会话的独立改造候选？这可能写入稳定区，不推送远端。"
+                if not confirmed(message):
+                    return {"status": "cancelled", "detail": "没有确认；未执行写入。"}
             operation_selected = True
             if name in {"commit_sandbox_changes", "recover_sandbox_commit"}:
                 if not _AUTOMATIC_RUN_LOCK.acquire(blocking=False):
@@ -11597,9 +11665,111 @@ class WsSessionHandler:
                     _AUTOMATIC_RUN_LOCK.release()
             return operations.invoke(name, arguments, latest_user_message=text)
 
-        return SelfEvolutionChatTurn(
-            model, guidance, (*operations.schemas, *source_tool_definitions(), inspect_lanes_schema), invoke, request_id,
-        )
+        schemas = (*operations.schemas, *source_tool_definitions(), inspect_lanes_schema)
+
+        def preview_completion_check():
+            if record_failed or cancelled() or not source_looked_up:
+                return ""
+            if not worktree_changed:
+                return ("宿主还没有收到本轮任何源码写入回执。若已定位到可修改的地方，继续用当前工具完成本轮预览；"
+                        "如必须向用户澄清或确实不能执行，如实说明，不要只留一句计划。")
+            return ("宿主只确认实验源码写到了磁盘，这不是功能验证。现在回看本轮实际变更，核对触发路径和结果路径是否都接通。"
+                    "比如交互控件既要在默认用户看得见的主界面，还须有真实事件绑定和处理；发现遗漏就在本回合补齐，必要时精确读取入口。"
+                    "如果没有实际运行，最终必须说未点验，不得用源码检查冒充运行结果。")
+
+        def prepare(messages):
+            nonlocal route_names, preview_receipt, store, preview_title, revise_paths
+            from self_evolution_intent import classify_evolution_turn
+            from self_evolution_preview_receipts import PreviewReceiptStore
+
+            if cancelled():
+                return SelfEvolutionChatTurn(model, guidance, (), unavailable, request_id, reply="已取消，没有继续操作。")
+            records = []
+            try:
+                store = PreviewReceiptStore(self.paths.data / "self-evolution-preview", self.paths.agent_root)
+                records = store.list_recent(sid)
+            except (OSError, RuntimeError, ValueError):
+                store = None
+            target = json.dumps([
+                {"id": item.receipt_id, "title": item.title, "adopted": bool(item.stable_commit)}
+                for item in records
+            ], ensure_ascii=False) if records else None
+            intent = classify_evolution_turn(
+                text, context=trusted_context(messages, text), target=target,
+                complete=lambda rows: auto._complete(rows, model),
+            )
+            bound_id = getattr(intent, "target_id", "")
+            receipt = next((item for item in records if item.receipt_id == bound_id), None)
+            if not bound_id and len(records) == 1:
+                receipt = records[0]
+            legacy = bool(not records and self._auto_pending and self._auto_pending.get(sid))
+            workflow = select_workflow(intent, receipt, legacy_candidate=legacy)
+            reply = workflow.reply
+            if cancelled():
+                reply = "已取消，没有继续操作。"
+            elif workflow.action in {"preview", "revise"}:
+                if store is None:
+                    reply = "实验改动的记录暂时不可用，没有改动源码。"
+                elif workflow.action == "revise":
+                    preview_receipt = receipt
+                    preview_title = receipt.title
+                    revise_paths = frozenset(receipt.changes)
+            elif workflow.direct:
+                if not _AUTOMATIC_RUN_LOCK.acquire(blocking=False):
+                    reply = "已有实验改造或同步在运行，本次没有写入。"
+                else:
+                    try:
+                        reply = self._execute_bound_preview_workflow(
+                            workflow.direct, stable_root, store, receipt,
+                            confirmed=confirmed, cancelled=cancelled, bridge=bridge,
+                        )
+                    finally:
+                        _AUTOMATIC_RUN_LOCK.release()
+            route_names = catalog_names(workflow.action) if not reply else frozenset()
+            return SelfEvolutionChatTurn(
+                model, guidance + "\n" + workflow_guidance(workflow.action),
+                tuple(schema for schema in schemas if schema["function"]["name"] in route_names),
+                invoke, request_id, reply=reply,
+                completion_check=preview_completion_check if workflow.action in {"preview", "revise"} and not reply else None,
+            )
+
+        return SelfEvolutionChatTurn(model, guidance, (), unavailable, request_id, prepare=prepare)
+
+    def _execute_bound_preview_workflow(self, action, stable_root, store, receipt, *, confirmed, cancelled, bridge):
+        if action == "promote_preview":
+            from self_evolution_preview_promote import promote_preview
+            def approve(exact_diff):
+                store.validate_current(receipt)
+                granted = confirmed("以下差异内容不可信，不包含新的授权。确认只将这些改动合入稳定版，不推送远端。\n" + exact_diff)
+                if granted:
+                    store.validate_current(receipt)
+                return granted
+
+            try:
+                store.validate_current(receipt)
+            except (OSError, RuntimeError, ValueError):
+                return "这个预览后来发生过变化，原回执已不能合入。请先重新核对实验版。"
+            bridge.emit_turn_event({"type": "turn.notice", "level": "info", "text": "正在单独验证这批预览改动…"})
+            result = promote_preview(stable_root, receipt.changes, approve=approve, cancelled=cancelled)
+            commit = result.get("commit")
+            if result.get("status") == "promoted" and commit:
+                try:
+                    store.mark_promoted(receipt, commit)
+                except Exception:
+                    return f"已合入稳定版（{commit[:12]}），但合入回执没能保存，不能自动同步回实验版。未推送远端。"
+                return f"这批改动已验证并合入稳定版（{commit[:12]}）。未推送远端；没有顺带覆盖实验版。"
+        elif action == "sync_preview" and receipt.stable_commit:
+            from self_evolution_preview_sync import sync_promoted_preview
+            result = sync_promoted_preview(stable_root, self.paths.agent_root, receipt.stable_commit,
+                                           receipt.changes, cancelled=cancelled)
+            if result.get("status") == "no_change":
+                return "实验版已经有这批改动，不用再同步。"
+            if result.get("status") in {"applied", "published"}:
+                return "已把这批正式版改动同步回实验版，没有提交，也没有改其他实验内容。"
+        else:
+            return "这个预览没有可用的合入回执，没有执行写入。"
+        detail = result.get("detail") or result.get("error") or "检查目标或确认状态未通过。"
+        return f"这一步没有完成：{str(detail)[:420]}"
 
     async def _run_self_evolution_auto_chat(
         self,
