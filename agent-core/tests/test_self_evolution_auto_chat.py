@@ -1029,3 +1029,100 @@ def test_reconnected_handler_promotes_and_syncs_durable_preview_receipt(monkeypa
     assert len([row for row in session.messages if row.get("role") == "user"
                 and row.get("content") in {promote_text, sync_text}]) == 4
     assert len({item[1] for item in requests}) == len(requests)
+
+
+
+def test_native_ws_preview_can_remove_then_recreate_as_fresh_preview(monkeypatch, tmp_path):
+    import hashlib
+    import json
+    import subprocess
+    from llm_client import LLMResponse
+    from session import Session, SessionMeta
+    from self_evolution_preview_receipts import PreviewReceiptStore
+
+    stable = tmp_path / "stable-repository"
+    sandbox = stable / ".worktrees" / "sandbox"
+    (stable / "agent-core").mkdir(parents=True)
+    (stable / "agent-core" / "placeholder.py").write_text("# fixture\n", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet", str(stable)], check=True)
+    subprocess.run(["git", "-C", str(stable), "config", "user.name", "Preview Fixture"], check=True)
+    subprocess.run(["git", "-C", str(stable), "config", "user.email", "preview@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(stable), "add", "agent-core/placeholder.py"], check=True)
+    subprocess.run(["git", "-C", str(stable), "commit", "--quiet", "-m", "fixture baseline"], check=True)
+    subprocess.run(["git", "-C", str(stable), "worktree", "add", "--quiet", "-b", "experiment/sandbox",
+                    str(sandbox), "HEAD"], check=True)
+    monkeypatch.setattr(server, "_AGENT_CORE", stable / "agent-core")
+    paths = server.AgentPaths(agent_root=sandbox, workspace=sandbox / "workspace",
+                              data=sandbox / "data", evolve=sandbox / "evolve")
+    paths.workspace.mkdir()
+    source = sandbox / "agent-core" / "calculator.py"
+    session = Session("20261122-preview-cycle", paths.data / "sessions" / "20261122-preview-cycle", "",
+                      SessionMeta(phase="S4", turn_mode="agent", llm_model="fixture-model"), [], paths)
+    session.save()
+    events = []
+    bridge = server.WsBridge(emit=events.append, paths=paths)
+    repl = server._build_repl(session, paths, bridge)
+    turns = [
+        ("create calculator", "preview", "create", "def add(a, b):\n    return a + b\n"),
+        ("\u628a\u521a\u624d\u52a0\u7684\u5c0f\u8ba1\u7b97\u5668\u5220\u6389", "revise", "delete", None),
+        ("\u628a\u5c0f\u8ba1\u7b97\u5668\u518d\u505a\u4e00\u6b21", "preview", "create", "def add(a, b):\n    return a + b\n"),
+    ]
+    classifier_calls = []
+    receipt_states = []
+    turn_index = {"value": 0}
+    tool_sent_for = {"value": -1}
+
+    class Auto:
+        def _complete(self, messages, model):
+            payload = json.loads(messages[-1]["content"])
+            current = turn_index["value"]
+            assert payload["latest_user_turn"] == turns[current][0]
+            if current == 2:
+                state = PreviewReceiptStore(paths.data / "self-evolution-preview", sandbox).list_recent(session.conversation_id)
+                receipt_states.append([item.changes for item in state])
+            classifier_calls.append(payload)
+            return json.dumps({"action": turns[current][1], "question": "", "sync_kind": None, "target_id": ""})
+
+    handler = server.WsSessionHandler(paths, self_evolution_auto=Auto(), self_evolution_auto_stable_launcher=True)
+
+    class NativeLLM:
+        def set_cancel_event(self, _event):
+            pass
+
+        def chat(self, messages, **kwargs):
+            current = turn_index["value"]
+            _text, _route, action, content = turns[current]
+            if tool_sent_for["value"] != current:
+                tool_sent_for["value"] = current
+                args = {"action": action, "path": "agent-core/calculator.py"}
+                if action == "create":
+                    args["content"] = content
+                else:
+                    args["expected_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+                return LLMResponse(model="0x567-flash", content=None, tool_calls=[{
+                    "id": f"preview-{current}", "type": "function", "function": {
+                        "name": "edit_experiment_source", "arguments": json.dumps(args),
+                    },
+                }], finish_reason="tool_calls", usage=None, raw={})
+            turn_index["value"] += 1
+            return LLMResponse(model="0x567-flash", content="preview saved", tool_calls=[],
+                               finish_reason="stop", usage=None, raw={})
+
+    repl.agent.llm = NativeLLM()
+    for text, _route, _action, _content in turns:
+        asyncio.run(handler._handle_incoming({
+            "type": "user.message", "text": text, "request_id": str(uuid.uuid4()),
+            "session_id": session.conversation_id,
+        }, repl, bridge))
+
+    store = PreviewReceiptStore(paths.data / "self-evolution-preview", sandbox)
+    records = store.list_recent(session.conversation_id)
+    assert source.read_text(encoding="utf-8") == turns[-1][3]
+    assert len(classifier_calls) == 3
+    assert receipt_states == [[{}]]
+    assert classifier_calls[1]["target_context"]
+    assert classifier_calls[2]["target_context"] is None
+    assert len(records) == 2
+    assert records[0].changes == {"agent-core/calculator.py": (None, turns[-1][3].encode())}
+    assert records[1].changes == {}
+    assert records[0].receipt_id != records[1].receipt_id

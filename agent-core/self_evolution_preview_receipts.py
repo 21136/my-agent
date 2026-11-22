@@ -37,6 +37,105 @@ class PreviewReceipt:
     stable_commit: str | None = None
 
 
+class _ReceiptWindowsMetadataProvider:
+    """Receipt-only exFAT-compatible handle identity and attribute fallback.
+
+    Other manifest users keep the strict 128-bit FileIdInfo path unless they
+    explicitly pass this provider through the trusted-root/open helpers.
+    """
+
+    def __init__(self) -> None:
+        self._filesystem_name: str | None = None
+        self._validated_volume_serial: int | None = None
+
+    @property
+    def legacy_compatible(self) -> bool:
+        return self._filesystem_name is not None and self._filesystem_name.casefold() == "exfat"
+
+    def configure_for_validated_volume(self, volume_guid: str) -> None:
+        """Enable compatibility only after querying the already-held volume GUID."""
+        if not re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", volume_guid):
+            raise PreviewReceiptError("validated volume GUID is malformed")
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        query = kernel.GetVolumeInformationW
+        query.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+                          ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+                          ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR, wintypes.DWORD]
+        query.restype = wintypes.BOOL
+        volume_name = ctypes.create_unicode_buffer(261)
+        filesystem_name = ctypes.create_unicode_buffer(64)
+        serial = wintypes.DWORD()
+        max_component = wintypes.DWORD()
+        flags = wintypes.DWORD()
+        volume_root = "\\\\?\\Volume{" + volume_guid + "}\\"
+        if not query(volume_root, volume_name, len(volume_name), ctypes.byref(serial),
+                     ctypes.byref(max_component), ctypes.byref(flags),
+                     filesystem_name, len(filesystem_name)):
+            self._filesystem_name = None
+            self._validated_volume_serial = None
+            return
+        self._filesystem_name = filesystem_name.value
+        self._validated_volume_serial = int(serial.value)
+
+    def identity(self, handle: int, *, volume_anchor: bool = False) -> tuple[int, bytes]:
+        if not self.legacy_compatible:
+            raise PreviewReceiptError("legacy identity is not enabled for this filesystem")
+        import ctypes
+        from ctypes import wintypes
+
+        class ByHandleFileInformation(ctypes.Structure):
+            _fields_ = [
+                ("FileAttributes", wintypes.DWORD),
+                ("CreationTime", wintypes.FILETIME),
+                ("LastAccessTime", wintypes.FILETIME),
+                ("LastWriteTime", wintypes.FILETIME),
+                ("VolumeSerialNumber", wintypes.DWORD),
+                ("FileSizeHigh", wintypes.DWORD),
+                ("FileSizeLow", wintypes.DWORD),
+                ("NumberOfLinks", wintypes.DWORD),
+                ("FileIndexHigh", wintypes.DWORD),
+                ("FileIndexLow", wintypes.DWORD),
+            ]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        query = kernel.GetFileInformationByHandle
+        query.argtypes = [wintypes.HANDLE, ctypes.POINTER(ByHandleFileInformation)]
+        query.restype = wintypes.BOOL
+        info = ByHandleFileInformation()
+        if not query(handle, ctypes.byref(info)):
+            raise PreviewReceiptError("legacy Windows handle identity unavailable")
+        volume_serial = int(info.VolumeSerialNumber)
+        file_index = (int(info.FileIndexHigh) << 32) | int(info.FileIndexLow)
+        if (volume_serial == 0 or volume_serial != self._validated_volume_serial or
+                (file_index == 0 and not volume_anchor)):
+            raise PreviewReceiptError("file identity is unreliable")
+        return volume_serial, file_index.to_bytes(16, "little")
+
+    def attributes(self, handle: int) -> int:
+        """Use FileBasicInfo attributes only after positive exFAT identification."""
+        if not self.legacy_compatible:
+            raise PreviewReceiptError("attribute fallback is not enabled for this filesystem")
+        import ctypes
+        from ctypes import wintypes
+
+        class BasicInfo(ctypes.Structure):
+            _fields_ = [("CreationTime", ctypes.c_longlong), ("LastAccessTime", ctypes.c_longlong),
+                        ("LastWriteTime", ctypes.c_longlong), ("ChangeTime", ctypes.c_longlong),
+                        ("FileAttributes", wintypes.DWORD)]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        query = kernel.GetFileInformationByHandleEx
+        query.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        query.restype = wintypes.BOOL
+        info = BasicInfo()
+        if not query(handle, 0, ctypes.byref(info), ctypes.sizeof(info)):
+            raise PreviewReceiptError("FileBasicInfo attributes unavailable")
+        return int(info.FileAttributes)
+
+
 class PreviewReceiptStore:
     """Durable host-side attribution for writes made to one sandbox.
 
@@ -51,10 +150,23 @@ class PreviewReceiptStore:
         if not self.storage.is_absolute() or not self.sandbox.is_absolute():
             raise PreviewReceiptError("storage and sandbox roots must be absolute")
         self._assert_safe_root(self.sandbox)
-        self._sandbox_identity = _identity(self.sandbox.lstat())
+        if os.name == "nt":
+            self._sandbox_identity = self._capture_windows_sandbox_identity()
+        else:
+            self._sandbox_identity = _identity(self.sandbox.lstat())
         self._storage_path = self.storage / _STORE_NAME
         self._lock_path = self.storage / _LOCK_NAME
         self._validate_storage(create=True)
+
+    def _capture_windows_sandbox_identity(self) -> tuple[int, bytes]:
+        from self_evolution_manifest import ManifestError, _windows_open_trusted_root
+        provider = _ReceiptWindowsMetadataProvider()
+        try:
+            with _windows_open_trusted_root(self.sandbox, metadata_provider=provider) as (
+                    _root_path, _root_handle, identity, _stack):
+                return identity
+        except (ManifestError, PreviewReceiptError) as exc:
+            raise PreviewReceiptError("cannot bind sandbox root identity") from exc
 
     @staticmethod
     def _assert_safe_root(root: Path) -> None:
@@ -158,21 +270,24 @@ class PreviewReceiptStore:
         import msvcrt
         from ctypes import wintypes
 
+        metadata_provider = _ReceiptWindowsMetadataProvider()
         try:
-            with _windows_open_trusted_root(self.sandbox) as (_, root_handle, root_id, _):
-                if (root_id[0], int.from_bytes(root_id[1], "little")) != self._sandbox_identity:
+            with _windows_open_trusted_root(
+                    self.sandbox, metadata_provider=metadata_provider) as (_, root_handle, root_id, _):
+                if root_id != self._sandbox_identity:
                     raise PreviewReceiptError("sandbox root identity changed")
                 with contextlib.ExitStack() as stack:
                     parent = root_handle
                     for index, part in enumerate(parts):
                         try:
                             handle = stack.enter_context(_windows_open_relative(
-                                parent, part, directory=None, share_access=0 if index == len(parts) - 1 else 7))
+                                parent, part, directory=None, share_access=0 if index == len(parts) - 1 else 7,
+                                metadata_provider=metadata_provider))
                         except ManifestError as exc:
                             if "0xc0000034" in str(exc):
                                 return None
                             raise
-                        identity, info = _windows_handle_info(handle)
+                        identity, info = _windows_handle_info(handle, metadata_provider=metadata_provider)
                         if info["delete_pending"] or info["attributes"] & _REPARSE_POINT:
                             raise PreviewReceiptError("source changed or is a reparse point")
                         if index < len(parts) - 1:
@@ -212,7 +327,7 @@ class PreviewReceiptStore:
                             raise
                         with os.fdopen(fd, "rb") as stream:
                             data = stream.read(MAX_FILE_BYTES + 1)
-                        after_id, after = _windows_handle_info(handle)
+                        after_id, after = _windows_handle_info(handle, metadata_provider=metadata_provider)
                         if (len(data) != size or after_id != identity or after["size"] != size or
                                 after["write_time"] != info["write_time"] or
                                 after["change_time"] != info["change_time"] or

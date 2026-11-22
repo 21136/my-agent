@@ -36,7 +36,11 @@ action, direction, target, or receipt selection is genuinely unclear. Do not esc
 questions, or negated requests into action. Use semantic meaning, not keyword rules.
 An ordinary instruction to add, change, or fix the product is "preview" by default in this dedicated
 sandbox, even if the user never says experiment, source, preview, or tool names. A request to adjust
-one existing preview is "revise". A report such as "that looks good" is discuss, not promotion.
+one existing preview is "revise". Removing an item from the just-created preview is a revision; if that
+removal restores the original state and leaves no active changes, a later request to recreate the item is
+a fresh preview, not a revision of the empty historical receipt. This routing distinction does not widen
+scope or authority: revisions stay bound to the existing preview, and fresh previews stay in the sandbox
+under the existing protected host policy. A report such as "that looks good" is discuss, not promotion.
 Only use "evolve" when the user specifically wants the separate, fixed-policy verified worker
 candidate rather than a usable edit on the experiment's preview. Merely requesting an implemented
 or working feature is not that request. A stable release/adoption of the bound preview is "promote".

@@ -56,7 +56,7 @@ _SOURCE_TOOLS = (
             "query": {"type": "string", "minLength": 2, "maxLength": 100},
             "path_prefix": {"type": "string", "maxLength": 150, "description": "Optional case-sensitive filename, scope-relative directory/file prefix, or repo-relative prefix inside the scope."},
             "path": {"type": "string", "maxLength": 500, "description": "Repo-relative source path within an approved source root; required for state and read."},
-            "limit": {"type": "integer", "minimum": 1, "maximum": _MAX_LIST_LIMIT},
+            "limit": {"type": "integer", "minimum": 1, "maximum": _MAX_LIST_LIMIT, "description": "For search, limits returned matches to 1-24 (default 24) and does not reduce the bounded source scan; for list, limits returned paths up to 200 (default 100)."},
             "offset": {"type": "integer", "minimum": 0, "maximum": _MAX_LIST_OFFSET},
             "max_bytes": {"type": "integer", "minimum": 4, "maximum": _MAX_READ_BYTES, "description": "Legacy alias for page_bytes. Do not provide both. The selected UTF-8 page is bounded; the response includes the full-file SHA-256."},
             "offset_bytes": {"type": "integer", "minimum": 0, "maximum": _MAX_FILE_BYTES, "description": "Zero-based byte offset in the original UTF-8 file, counting BOM bytes. Must be a UTF-8 character boundary. Valid only for read."},
@@ -199,7 +199,9 @@ def _list_source(sandbox: Path, *, limit: int, offset: int, cancelled: Callable[
     return {"status": "ok", "paths": page, "offset": offset, "limit": limit, "has_more": offset + len(page) < len(found)}
 
 
-def _search(sandbox: Path, scope: str, query: str, cancelled: Callable[[], bool], prefix: str | None = None) -> dict[str, Any]:
+def _search(sandbox: Path, scope: str, query: str, cancelled: Callable[[], bool], prefix: str | None = None, limit: int = 24) -> dict[str, Any]:
+    if type(limit) is not int or not 1 <= limit <= 24:
+        raise ValueError("search limit must be an integer between 1 and 24")
     if scope not in _SEARCH_SCOPES or type(query) is not str or not 2 <= len(query) <= 100 or any(ord(c) < 32 for c in query):
         raise ValueError("search requires an allowed source scope and one literal text fragment")
     if prefix is not None:
@@ -258,8 +260,8 @@ def _search(sandbox: Path, scope: str, query: str, cancelled: Callable[[], bool]
             break
         offset += _MAX_LIST_LIMIT
     matches.sort(key=lambda pair: pair[0])
-    return {"status": "ok", "matches": [row for _rank, row in matches[:24]],
-            "truncated": truncated or offset > _MAX_LIST_OFFSET or len(matches) > 24}
+    return {"status": "ok", "matches": [row for _rank, row in matches[:limit]],
+            "truncated": truncated or offset > _MAX_LIST_OFFSET or len(matches) > limit}
 
 
 def _inspect(sandbox: Path, args: dict[str, Any], cancelled: Callable[[], bool]) -> dict[str, Any]:
@@ -267,9 +269,13 @@ def _inspect(sandbox: Path, args: dict[str, Any], cancelled: Callable[[], bool])
                         "scope", "query", "path_prefix"}, {"action"})
     action = args["action"]
     if action == "search":
-        if set(args) - {"path_prefix"} != {"action", "scope", "query"}:
-            raise ValueError("search requires a scope and query")
-        return _search(sandbox, args["scope"], args["query"], cancelled, args.get("path_prefix"))
+        required = {"action", "scope", "query"}
+        if required - args.keys():
+            raise ValueError("search requires action, scope, and query")
+        if set(args) - (required | {"path_prefix", "limit"}):
+            raise ValueError("search accepts only scope, query, path_prefix, and limit")
+        return _search(sandbox, args["scope"], args["query"], cancelled,
+                       args.get("path_prefix"), args.get("limit", 24))
     if {"query", "path_prefix"} & args.keys():
         raise ValueError("query and path_prefix only apply to search")
     if action == "list":

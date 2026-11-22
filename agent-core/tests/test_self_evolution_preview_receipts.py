@@ -190,3 +190,160 @@ def test_followup_revalidates_every_existing_receipt_path(tmp_path):
 
     with pytest.raises(PreviewReceiptError):
         store.validate_current(first)
+
+
+def test_receipt_windows_metadata_uses_nonzero_legacy_file_identity(monkeypatch):
+    import ctypes
+    import self_evolution_manifest as manifest
+    from self_evolution_preview_receipts import _ReceiptWindowsMetadataProvider
+
+    class FakeFunction:
+        def __init__(self, fn):
+            self.fn = fn
+        def __call__(self, *args):
+            return self.fn(*args)
+
+    serial = [0x12345678]
+
+    class FakeKernel:
+        def __init__(self):
+            def get_info(handle, output):
+                info = output._obj
+                info.VolumeSerialNumber = serial[0]
+                info.FileIndexHigh = 0x10203040
+                info.FileIndexLow = 0x50607080
+                info.FileAttributes = 0x20
+                info.NumberOfLinks = 1
+                return 1
+            self.GetFileInformationByHandle = FakeFunction(get_info)
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: FakeKernel(), raising=False)
+    provider = _ReceiptWindowsMetadataProvider()
+    provider._filesystem_name = "exFAT"
+    provider._validated_volume_serial = 0x12345678
+
+    identity = provider.identity(123)
+
+    assert identity == (0x12345678, (0x1020304050607080).to_bytes(16, "little"))
+    assert manifest._windows_handle_identity(123, metadata_provider=provider) == identity
+
+
+def test_receipt_windows_metadata_rejects_zero_file_id_except_volume_anchor(monkeypatch):
+    import ctypes
+    from self_evolution_preview_receipts import _ReceiptWindowsMetadataProvider
+
+    serial = [0x12345678]
+
+    class FakeFunction:
+        def __init__(self, fn):
+            self.fn = fn
+        def __call__(self, *args):
+            return self.fn(*args)
+
+    class FakeKernel:
+        def __init__(self):
+            def get_info(handle, output):
+                info = output._obj
+                info.VolumeSerialNumber = serial[0]
+                info.FileIndexHigh = 0
+                info.FileIndexLow = 0
+                info.FileAttributes = 0x10
+                info.NumberOfLinks = 1
+                return 1
+            self.GetFileInformationByHandle = FakeFunction(get_info)
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: FakeKernel(), raising=False)
+    provider = _ReceiptWindowsMetadataProvider()
+    provider._filesystem_name = "exFAT"
+    provider._validated_volume_serial = 0x12345678
+
+    with pytest.raises(PreviewReceiptError, match="file identity is unreliable"):
+        provider.identity(123)
+    assert provider.identity(123, volume_anchor=True) == (0x12345678, bytes(16))
+    serial[0] = 0
+    with pytest.raises(PreviewReceiptError, match="file identity is unreliable"):
+        provider.identity(123, volume_anchor=True)
+
+
+def test_receipt_metadata_compatibility_is_enabled_only_for_positive_exfat_probe(monkeypatch):
+    import ctypes
+    from self_evolution_preview_receipts import _ReceiptWindowsMetadataProvider
+
+    filesystem = ["NTFS"]
+
+    class FakeFunction:
+        def __init__(self, fn):
+            self.fn = fn
+        def __call__(self, *args):
+            return self.fn(*args)
+
+    class FakeKernel:
+        def __init__(self):
+            def volume_info(*args):
+                args[6].value = filesystem[0]
+                return 1
+            self.GetVolumeInformationW = FakeFunction(volume_info)
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: FakeKernel(), raising=False)
+    provider = _ReceiptWindowsMetadataProvider()
+
+    assert not provider.legacy_compatible
+    provider.configure_for_validated_volume("12345678-1234-1234-1234-123456789abc")
+    assert not provider.legacy_compatible
+    filesystem[0] = "exFAT"
+    provider.configure_for_validated_volume("12345678-1234-1234-1234-123456789abc")
+    assert provider.legacy_compatible
+
+
+def test_non_exfat_receipt_handle_metadata_keeps_strict_identity_call_arity(monkeypatch):
+    import ctypes
+    import self_evolution_manifest as manifest
+
+    class FakeFunction:
+        def __init__(self, fn):
+            self.fn = fn
+        def __call__(self, *args):
+            return self.fn(*args)
+
+    class FakeKernel:
+        def __init__(self):
+            def query(handle, info_class, output, size):
+                info = output._obj
+                if info_class == 0:
+                    info.LastWriteTime = 10
+                    info.ChangeTime = 11
+                    info.FileAttributes = 0x20
+                elif info_class == 1:
+                    info.EndOfFile = 3
+                    info.NumberOfLinks = 1
+                    info.DeletePending = False
+                    info.Directory = False
+                else:
+                    return 0
+                return 1
+            self.GetFileInformationByHandleEx = FakeFunction(query)
+
+    class StrictOnlyProvider:
+        legacy_compatible = False
+        def identity(self, *args, **kwargs):
+            raise AssertionError("non-exFAT must not call the compatibility identity")
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: FakeKernel(), raising=False)
+    observed = []
+    strict_result = [(7, b"strict-id")]
+    def strict_identity(handle):
+        observed.append((handle,))
+        return strict_result[0]
+    monkeypatch.setattr(manifest, "_windows_handle_identity", strict_identity)
+
+    identity, info = manifest._windows_handle_info(456, metadata_provider=StrictOnlyProvider())
+
+    assert identity == (7, b"strict-id")
+    assert observed == [(456,)]
+    assert info["size"] == 3
+    strict_result[0] = (7, bytes(16))
+    with pytest.raises(manifest.ManifestError, match="windows_handle_identity_unavailable"):
+        manifest._windows_handle_info(456, metadata_provider=StrictOnlyProvider())
+    assert observed == [(456,), (456,)]
+    assert manifest._windows_handle_info(456, metadata_provider=StrictOnlyProvider(),
+                                          volume_anchor=True)[0] == (7, bytes(16))

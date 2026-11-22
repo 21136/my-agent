@@ -11626,7 +11626,7 @@ class WsSessionHandler:
                         if before != after:
                             preview_receipt = store.record(
                                 sid, preview_title, {path: (before, after)},
-                                receipt_id=preview_receipt.receipt_id if preview_receipt else None,
+                                receipt_id=preview_receipt.receipt_id if preview_receipt else str(uuid.uuid4()),
                             )
                         result.update(preview_recorded=bool(preview_receipt), runtime_verified=False)
                         return result
@@ -11687,7 +11687,7 @@ class WsSessionHandler:
             records = []
             try:
                 store = PreviewReceiptStore(self.paths.data / "self-evolution-preview", self.paths.agent_root)
-                records = store.list_recent(sid)
+                records = tuple(item for item in store.list_recent(sid) if item.changes)
             except (OSError, RuntimeError, ValueError):
                 store = None
             target = json.dumps([

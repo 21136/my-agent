@@ -272,12 +272,19 @@ def _require_captured_manifest(manifest: TreeManifest) -> None:
         raise ManifestError("manifest_integrity_check_failed")
 
 
-def _windows_handle_identity(handle: int) -> tuple[int, bytes]:
-    """Return a volume serial and 128-bit file ID for this handle observation.
+def _windows_handle_identity(handle: int, *, metadata_provider: Any = None,
+                            volume_anchor: bool = False) -> tuple[int, bytes]:
+    """Return a held-handle identity, strict 128-bit by default.
 
-    The pair is only a within-sweep comparison aid. It is not a durable
-    identity, cross-volume proof, local-volume proof, or OS trust anchor.
+    Only an explicitly supplied receipt provider positively configured for
+    exFAT may substitute its legacy-compatible identity. The pair is a
+    within-operation comparison aid, not durable identity or an OS trust anchor.
     """
+    if metadata_provider is not None and getattr(metadata_provider, "legacy_compatible", False):
+        try:
+            return metadata_provider.identity(handle, volume_anchor=volume_anchor)
+        except Exception as exc:
+            raise ManifestError("windows_handle_identity_unavailable") from exc
     if os.name != "nt":
         raise ManifestError("windows_handle_identity_unavailable")
     import ctypes
@@ -354,7 +361,7 @@ def _windows_enumerate_directory(directory_handle: int) -> tuple[str, ...]:
 
 @__import__("contextlib").contextmanager
 def _windows_open_relative(parent_handle: int, name: str, *, directory: bool | None,
-                           share_access: int = 7):
+                           share_access: int = 7, metadata_provider: Any = None):
     """Open exactly one name relative to a held directory handle.
 
     FILE_OPEN_REPARSE_POINT prevents following the final component; callers
@@ -416,10 +423,18 @@ def _windows_open_relative(parent_handle: int, name: str, *, directory: bool | N
     try:
         info = FileAttributeTagInfo()
         if not get_info(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
-            raise ManifestError("windows_handle_attributes_unavailable")
-        if info.FileAttributes & _REPARSE_POINT:
+            if (metadata_provider is None or
+                    not getattr(metadata_provider, "legacy_compatible", False)):
+                raise ManifestError("windows_handle_attributes_unavailable")
+            try:
+                attributes = int(metadata_provider.attributes(handle))
+            except Exception as exc:
+                raise ManifestError("windows_handle_attributes_unavailable") from exc
+        else:
+            attributes = int(info.FileAttributes)
+        if attributes & _REPARSE_POINT:
             raise ManifestError("link_or_reparse_point_detected")
-        if directory is not None and bool(info.FileAttributes & 0x10) != directory:
+        if directory is not None and bool(attributes & 0x10) != directory:
             raise ManifestError("unexpected_entry_type")
         yield handle.value
     finally:
@@ -635,7 +650,8 @@ def _windows_default_streams(handle: int, *, directory: bool) -> tuple[str, ...]
         raise ManifestError("default_stream_unavailable")
     return tuple(accepted)
 
-def _windows_handle_info(handle: int) -> tuple[tuple[int, bytes], dict[str, int | bool]]:
+def _windows_handle_info(handle: int, *, metadata_provider: Any = None,
+                         volume_anchor: bool = False) -> tuple[tuple[int, bytes], dict[str, int | bool]]:
     """Read identity, attributes, sizes and timestamps from one held handle."""
     if os.name != "nt":
         raise ManifestError("safe_relative_handle_traversal_unavailable")
@@ -660,7 +676,16 @@ def _windows_handle_info(handle: int) -> tuple[tuple[int, bytes], dict[str, int 
     if not query(handle, 0, ctypes.byref(basic), ctypes.sizeof(basic)) or not query(
             handle, 1, ctypes.byref(standard), ctypes.sizeof(standard)):
         raise ManifestError("windows_handle_metadata_unavailable")
-    identity = _windows_handle_identity(handle)
+    if metadata_provider is not None and getattr(metadata_provider, "legacy_compatible", False):
+        identity = _windows_handle_identity(handle, metadata_provider=metadata_provider,
+                                           volume_anchor=volume_anchor)
+    else:
+        # Preserve the original strict identity call path and its one-argument
+        # invocation for NTFS/ReFS and every non-receipt manifest caller.
+        identity = _windows_handle_identity(handle)
+        if metadata_provider is not None and (
+                identity[0] == 0 or (not any(identity[1]) and not volume_anchor)):
+            raise ManifestError("windows_handle_identity_unavailable")
     return identity, {
         "attributes": int(basic.FileAttributes), "write_time": int(basic.LastWriteTime),
         "change_time": int(basic.ChangeTime), "size": int(standard.EndOfFile),
@@ -670,7 +695,7 @@ def _windows_handle_info(handle: int) -> tuple[tuple[int, bytes], dict[str, int 
 
 
 @contextlib.contextmanager
-def _windows_open_volume_root(drive: str):
+def _windows_open_volume_root(drive: str, *, metadata_provider: Any = None):
     """Open a local volume root; it is the trust anchor for relative traversal."""
     if os.name != "nt" or not re.fullmatch(r"[A-Za-z]:", drive):
         raise ManifestError("trusted_local_drive_root_required")
@@ -710,7 +735,15 @@ def _windows_open_volume_root(drive: str):
         if (not final_length or final_length >= len(final_name) or
                 not re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", volume_guid)):
             raise ManifestError("drive_is_not_a_proven_volume_root")
-        identity, info = _windows_handle_info(handle)
+        if metadata_provider is not None:
+            try:
+                metadata_provider.configure_for_validated_volume(volume_guid)
+            except Exception as exc:
+                raise ManifestError("volume_filesystem_type_unavailable") from exc
+            identity, info = _windows_handle_info(
+                handle, metadata_provider=metadata_provider, volume_anchor=True)
+        else:
+            identity, info = _windows_handle_info(handle)
         if not info["directory"] or info["attributes"] & _REPARSE_POINT or info["delete_pending"]:
             raise ManifestError("root_not_a_safe_directory")
         yield handle, identity
@@ -719,7 +752,7 @@ def _windows_open_volume_root(drive: str):
 
 
 @contextlib.contextmanager
-def _windows_open_trusted_root(root: os.PathLike[str] | str):
+def _windows_open_trusted_root(root: os.PathLike[str] | str, *, metadata_provider: Any = None):
     """Bind a local absolute root by opening every component relative to its held parent."""
     supplied = Path(root).expanduser()
     raw = os.fspath(supplied)
@@ -729,7 +762,9 @@ def _windows_open_trusted_root(root: os.PathLike[str] | str):
            for part in supplied.parts[1:]):
         raise ManifestError("root_path_alias_forbidden")
     # UNC, device namespaces, and alternate stream paths are intentionally unsupported.
-    with _windows_open_volume_root(supplied.drive) as (volume, _):
+    volume_context = (_windows_open_volume_root(supplied.drive, metadata_provider=metadata_provider)
+                      if metadata_provider is not None else _windows_open_volume_root(supplied.drive))
+    with volume_context as (volume, _):
         stack: list[Any] = []
         current = volume
         try:
@@ -741,12 +776,16 @@ def _windows_open_trusted_root(root: os.PathLike[str] | str):
                         any(c in component for c in ("/", "\\", "\x00", ":")) or
                         unicodedata.normalize("NFC", component) != component):
                     raise ManifestError("root_path_alias_forbidden")
-                cm = _windows_open_relative(current, component, directory=True)
+                cm = (_windows_open_relative(current, component, directory=True,
+                                             metadata_provider=metadata_provider)
+                      if metadata_provider is not None else
+                      _windows_open_relative(current, component, directory=True))
                 child = cm.__enter__()
                 stack.append(cm)
                 current = child
             root_handle = current
-            identity, info = _windows_handle_info(root_handle)
+            identity, info = (_windows_handle_info(root_handle, metadata_provider=metadata_provider)
+                              if metadata_provider is not None else _windows_handle_info(root_handle))
             if not info["directory"] or info["attributes"] & _REPARSE_POINT or info["delete_pending"]:
                 raise ManifestError("root_not_a_safe_directory")
             yield supplied, root_handle, identity, stack
