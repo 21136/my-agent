@@ -7715,14 +7715,15 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       case "approval_preferences.state":
       case "approval_preferences.done":
         clearApprovalPreferenceTimeout();
-        const stateKnown = event.status === "ok" && event.state_known !== false;
+        const stateKnown = (event.status === "ok" && event.state_known !== false)
+          || (event.status === "rejected" && event.state_known === true);
+        const warning = typeof event.message === "string" ? event.message : "";
         approvalPreferences = {
           mode: stateKnown ? event.approval_mode : approvalPreferences.mode,
           savedMode: stateKnown ? event.saved_approval_mode : approvalPreferences.savedMode,
           known: stateKnown, pending: false, available: stateKnown,
-          error: event.status !== "ok" || !stateKnown,
-          message: stateKnown ? ""
-            : (event.message || "当前实际档位未知，无法确认或切换。"),
+          error: event.status !== "ok" || !stateKnown || Boolean(warning),
+          message: warning || (stateKnown ? "" : "当前实际档位未知，无法确认或切换。"),
         };
         refreshApprovalSettingsView();
         break;

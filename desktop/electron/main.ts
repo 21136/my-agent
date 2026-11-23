@@ -22,6 +22,7 @@ import {
   net as electronNet,
   protocol,
   screen,
+  safeStorage,
   shell,
   Tray,
   type IpcMainInvokeEvent,
@@ -29,6 +30,7 @@ import {
 import { promoteCandidateWithRestart } from "./candidate-promotion";
 import { SidecarSupervisor } from "./sidecar-supervisor";
 import { parseApprovalControlBootstrap, requestApprovalPreferences, type ApprovalControlBootstrap, type ApprovalPreferenceMode, type ApprovalPreferencesPayload } from "./approval-control-client";
+import { createApprovalModeRemember, type ApprovalRememberIdentity } from "./approval-mode-remember";
 import { createLegacySandboxLane, createTrustedLegacyLaneHandlers, resolveRegisteredSandboxRoot } from "./legacy-sandbox-lane";
 import { SidecarBootstrapRegistry, sidecarBootstrapLaunch, type EvolutionSidecarBootstrap } from "./evolution/sidecar-bootstrap";
 import { createEvolutionSupervisorHost, type EvolutionSupervisorHost } from "./evolution/supervisor-host";
@@ -402,6 +404,8 @@ let sidecarNativeApplyOwner: ChildProcess | null = null;
 let sidecarInfo: { host: string; port: number } | null = null;
 let sidecarAutoToken: string | undefined;
 let approvalControl: ApprovalControlBootstrap | null = null;
+let approvalPreferencesQueue: Promise<void> = Promise.resolve();
+const approvalModeRemember = createApprovalModeRemember({ safeStorage, userDataPath: app.getPath("userData"), platform: process.platform });
 let tray: Tray | null = null;
 let quitting = false;
 const workbenchInstance = installWorkbenchSingleInstance({
@@ -423,6 +427,7 @@ let sidecarRestarting = false;
 let sidecarOwned = false;
  let sidecarProcessRoot: string | null = null;
 let sidecarEnvironment: NodeJS.ProcessEnv | null = null;
+let sidecarApprovalRememberEligible = false;
 let sidecarCandidateSwitching = false;
 let activeSidecarRoot = AGENT_ROOT;
 const sidecarSupervisor = new SidecarSupervisor();
@@ -734,6 +739,7 @@ function startSidecar(root: string = activeSidecarRoot, evolutionBootstrap?: Evo
         windowsHide:true, shell:false,
       });
       sidecarEnvironment = childEnv;
+      sidecarApprovalRememberEligible = !staticAstRequested && !nativeApprovalRequested && !selectedBootstrap && privateLaunch.privateInput === null;
     } catch (error) {
       closeSidecarNativeApplyTransport();
       throw error;
@@ -749,7 +755,7 @@ function startSidecar(root: string = activeSidecarRoot, evolutionBootstrap?: Evo
       if (!settled) {
         settled = true;
         settledRef.value = true;
-        if (sidecar === proc && !oneClickChildRoot) { sidecar = null; sidecarProcessRoot = null; sidecarEnvironment = null; }
+        if (sidecar === proc && !oneClickChildRoot) { sidecar = null; sidecarProcessRoot = null; sidecarEnvironment = null; sidecarApprovalRememberEligible = false; }
         closeSidecarNativeApplyTransport(proc);
         if (oneClickChildRoot) void stopOneClickSidecarProcess(proc);
         else { try { proc.kill(); } catch { /* best effort after startup timeout */ } }
@@ -778,19 +784,33 @@ function startSidecar(root: string = activeSidecarRoot, evolutionBootstrap?: Evo
         }
         return;
       }
-      if (payload.ready === true && typeof payload.port === "number") {
-        approvalControl = parseApprovalControlBootstrap(payload);
-        if (!settled) {
+      if (payload.ready === true && typeof payload.port === "number" && !settled) {
+        const readyPort = payload.port;
+        void (async () => {
+          const control = parseApprovalControlBootstrap(payload);
+          approvalControl = control;
+          sidecarOwned = true;
+          if (control && rememberEligibleForRoot(root, proc)) await restoreRememberedApprovalMode(root, proc, control);
+          if (settled || quitting || sidecar !== proc || proc.exitCode !== null) return;
           settled = true;
           settledRef.value = true;
           clearTimeout(timeout);
-          sidecarOwned = true;
           const host = typeof payload.host === "string" ? payload.host : "127.0.0.1";
           const autoToken = operatorTokenForReadyPayload(payload, root, sidecarOwned);
-          sidecarInfo = { host, port: payload.port };
+          sidecarInfo = { host, port: readyPort };
           sidecarAutoToken = autoToken;
           resolve({ ok: true, ...sidecarInfo });
-        }
+        })().catch((error) => {
+          if (!settled) {
+            settled = true;
+            settledRef.value = true;
+            clearTimeout(timeout);
+            if (sidecar === proc) { sidecar = null; sidecarProcessRoot = null; sidecarEnvironment = null; sidecarApprovalRememberEligible = false; }
+            closeSidecarNativeApplyTransport(proc);
+            try { proc.kill(); } catch { /* best effort after approval restore failure */ }
+            reject(error);
+          }
+        });
       }
     };
 
@@ -811,7 +831,7 @@ function startSidecar(root: string = activeSidecarRoot, evolutionBootstrap?: Evo
     });
 
     proc.on("error", (err) => {
-      if (sidecar === proc) { sidecar = null; sidecarProcessRoot = null; sidecarEnvironment = null; }
+      if (sidecar === proc) { sidecar = null; sidecarProcessRoot = null; sidecarEnvironment = null; sidecarApprovalRememberEligible = false; }
       closeSidecarNativeApplyTransport(proc);
       if (!settled) {
         settled = true;
@@ -825,7 +845,7 @@ function startSidecar(root: string = activeSidecarRoot, evolutionBootstrap?: Evo
       const wasReady = sidecarInfo !== null && sidecar === proc;
       if (sidecar === proc) {
         sidecar = null;
-        sidecarProcessRoot = null; sidecarEnvironment = null;
+        sidecarProcessRoot = null; sidecarEnvironment = null; sidecarApprovalRememberEligible = false;
         sidecarInfo = null;
         sidecarAutoToken = undefined;
         approvalControl = null;
@@ -1074,7 +1094,7 @@ async function stopOneClickSidecarGracefully(): Promise<SidecarShutdownOutcome |
   const outcome = await stopOneClickSidecarProcess(child);
   if (sidecar === child) {
     sidecar = null;
-    sidecarProcessRoot = null; sidecarEnvironment = null;
+    sidecarProcessRoot = null; sidecarEnvironment = null; sidecarApprovalRememberEligible = false;
     sidecarInfo = null;
     sidecarAutoToken = undefined;
     sidecarOwned = false;
@@ -1105,7 +1125,7 @@ function stopSidecar(): void {
     }
   }
   sidecar = null;
-  sidecarProcessRoot = null; sidecarEnvironment = null;
+  sidecarProcessRoot = null; sidecarEnvironment = null; sidecarApprovalRememberEligible = false;
   sidecarInfo = null;
   sidecarAutoToken = undefined;
   sidecarOwned = false;
@@ -1726,6 +1746,44 @@ ipcMain.handle("sidecar:get", (event) => {
   if (!pinnedDevOrigin || !assertShellDevWorkbenchSender(event, pinnedDevOrigin)) return sidecarInfo;
   return { ...sidecarInfo, autoToken: sidecarAutoToken };
 });
+function rememberEligibleForRoot(root: string, owner: ChildProcess): boolean {
+  const inheritedRoot = sidecarEnvironment?.MY_AGENT_ROOT;
+  const canonicalPath = (value: string) => { try { return realpathSync.native(path.resolve(value)); } catch { return path.resolve(value); } };
+  const sameCanonicalPath = (left: string, right: string) => {
+    const a = canonicalPath(left), b = canonicalPath(right);
+    return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  };
+  return process.platform === "win32" && !quitting && !adoptionInProgress && !fixedHostContext
+    && !evolutionTestHostContext && !sealedChatH1Fixture && !oneClickChildRoot && sidecarApprovalRememberEligible
+    && (!inheritedRoot || sameCanonicalPath(inheritedRoot, root))
+    && sidecar === owner && sidecarOwned && sameCanonicalPath(root, AGENT_ROOT);
+}
+function approvalRememberIdentity(root: string): ApprovalRememberIdentity {
+  return { root, dataPath: path.resolve(root, "data"), profile: "normal-workbench", userDataPath: app.getPath("userData") };
+}
+async function restoreRememberedApprovalMode(root: string, owner: ChildProcess, control: ApprovalControlBootstrap): Promise<void> {
+  if (!rememberEligibleForRoot(root, owner)) return;
+  const identity = approvalRememberIdentity(root);
+  const grant = approvalModeRemember.read(identity);
+  if (!grant) return;
+  let current: ApprovalPreferencesPayload;
+  try { current = await requestApprovalPreferences(control); } catch { return; }
+  if (!rememberEligibleForRoot(root, owner) || approvalControl !== control) return;
+  // The backend deliberately restarts in manual. Restore only when its independent saved preference agrees.
+  if (current.status !== "ok" || current.state_known === false) return;
+  if (current.saved_approval_mode !== grant.mode || current.approval_mode !== "manual") { approvalModeRemember.clear(identity); return; }
+  let applied: ApprovalPreferencesPayload;
+  try { applied = await requestApprovalPreferences(control, grant.mode); } catch { return; }
+  if (applied.status !== "ok" || applied.approval_mode !== grant.mode || applied.saved_approval_mode !== grant.mode
+      || !rememberEligibleForRoot(root, owner) || approvalControl !== control) {
+    approvalModeRemember.clear(identity);
+  }
+}
+function serializeApprovalPreferenceChange<T>(operation: () => Promise<T>): Promise<T> {
+  const result = approvalPreferencesQueue.then(operation, operation);
+  approvalPreferencesQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
 ipcMain.handle("approval-preferences:get", async (event): Promise<ApprovalPreferencesPayload> => {
   if (!assertShellDevWorkbenchSender(event)) throw new Error("审批设置仅允许可信工作台主页面读取");
   const control = approvalControl;
@@ -1733,31 +1791,70 @@ ipcMain.handle("approval-preferences:get", async (event): Promise<ApprovalPrefer
   try { return await requestApprovalPreferences(control); }
   catch { return unavailableApprovalPreferences("可信审批控制接口不可用，无法确认当前实际审批档位；切换已禁用。"); }
 });
-ipcMain.handle("approval-preferences:set", async (event, rawMode: unknown): Promise<ApprovalPreferencesPayload> => {
+ipcMain.handle("approval-preferences:set", async (event, rawMode: unknown): Promise<ApprovalPreferencesPayload> => serializeApprovalPreferenceChange(async () => {
   if (!assertShellDevWorkbenchSender(event)) throw new Error("审批设置仅允许可信工作台主页面修改");
   if (rawMode !== "manual" && rawMode !== "auto" && rawMode !== "full") throw new Error("审批档位无效");
   const control = approvalControl;
   if (!control) return unavailableApprovalPreferences("当前 sidecar 未提供可信审批控制接口，无法确认当前实际审批档位；切换已禁用。");
   const mode = rawMode as ApprovalPreferenceMode;
-  const description = mode === "manual" ? "恢复所有操作均需逐项确认" : mode === "auto" ? "启用受限的自动审批" : "启用完整自动审批：命令可能删除文件、访问网络或密钥，并越过项目目录与专用工具保护";
+  const description = mode === "manual" ? "恢复所有操作均需逐项确认"
+    : mode === "auto" ? "启用受限的自动审批；勾选后才会在本设备重启后沿用，直到切回手动审批。"
+      : "启用完整自动审批：命令可能删除文件、访问网络或密钥，并越过项目目录与专用工具保护。勾选后此设备、本工作目录会在重启后沿用，直到切回手动审批。";
   const parent = workbenchWindow;
   if (!parent || parent.isDestroyed()) return unavailableApprovalPreferences("工作台窗口已关闭，设置未更改。");
+  const dialogOwner = sidecar;
+  const dialogRoot = sidecarProcessRoot;
+  const rememberAllowed = mode !== "manual" && !!dialogOwner && !!dialogRoot && rememberEligibleForRoot(dialogRoot, dialogOwner);
   const answer = await dialog.showMessageBox(parent, {
     type: "warning", title: "确认更改审批设置",
     message: `是否将审批设置切换为“${mode}”？`, detail: `${description}。只有点击“确认切换”后才会保存。`,
     buttons: ["确认切换", "取消"], defaultId: 1, cancelId: 1, noLink: true,
+    ...(rememberAllowed ? { checkboxLabel: "记住此设备（重启后自动沿用）", checkboxChecked: false } : {}),
   });
-  if (answer.response !== 0 || !assertShellDevWorkbenchSender(event) || workbenchWindow !== parent || parent.isDestroyed()) {
+  if (approvalControl !== control || sidecar !== dialogOwner || sidecarProcessRoot !== dialogRoot || (dialogOwner && dialogOwner.exitCode !== null)) return unavailableApprovalPreferences("sidecar 所有者已变化，设置未更改，请重新读取。");
+  if (answer.response !== 0 || !assertShellDevWorkbenchSender(event) || quitting || workbenchWindow !== parent || parent.isDestroyed()) {
     try {
       const current = await requestApprovalPreferences(control);
-      return { ...current, type: "approval_preferences.done", status: "rejected", state_known: true, message: "用户未确认切换；请重新读取当前审批档位。" };
+      return { ...current, type: "approval_preferences.done", status: "rejected", state_known: current.status === "ok" && current.state_known !== false, message: "用户未确认切换；请重新读取当前审批档位。" };
     } catch { return unavailableApprovalPreferences("用户未确认切换；请重新读取当前审批档位。"); }
   }
-  if (approvalControl !== control) return unavailableApprovalPreferences("sidecar 已切换，设置未更改，请刷新后重试。");
-  try { return await requestApprovalPreferences(control, mode); }
-  catch { return unavailableApprovalPreferences("可信审批控制接口不可用，设置结果及当前实际档位均无法确认；切换已禁用。"); }
-});
-
+  if (approvalControl !== control || quitting || sidecar !== dialogOwner || sidecarProcessRoot !== dialogRoot || (dialogOwner && dialogOwner.exitCode !== null)) return unavailableApprovalPreferences("sidecar 已切换或应用正在退出，设置未更改，请刷新后重试。");
+  const identity = dialogRoot && dialogOwner && rememberEligibleForRoot(dialogRoot, dialogOwner)
+    ? approvalRememberIdentity(dialogRoot) : null;
+  const clearFailed = identity !== null && !approvalModeRemember.clear(identity).ok;
+  const stillCurrent = () => approvalControl === control && !quitting && sidecar === dialogOwner && sidecarProcessRoot === dialogRoot
+    && workbenchWindow === parent && !parent.isDestroyed() && assertShellDevWorkbenchSender(event);
+  if (mode !== "manual" && clearFailed) {
+    const message = "无法清除本设备现有的跨重启审批授权，未切换档位。请先尝试重置为手动审批。";
+    try {
+      const current = await requestApprovalPreferences(control);
+      if (stillCurrent() && current.status === "ok" && current.state_known !== false) {
+        return { ...current, type: "approval_preferences.done", status: "rejected", state_known: true, message };
+      }
+    } catch { /* No authoritative current mode to report. */ }
+    return unavailableApprovalPreferences(message);
+  }
+  const resetWarning = clearFailed ? "未能清除本设备现有的跨重启审批授权。请重试重置为手动审批。" : "";
+  let applied: ApprovalPreferencesPayload;
+  try { applied = await requestApprovalPreferences(control, mode); }
+  catch { return unavailableApprovalPreferences("可信审批控制接口不可用，设置结果及当前实际档位均无法确认；切换已禁用。" + resetWarning); }
+  if (!stillCurrent()) {
+    return unavailableApprovalPreferences("设置请求完成后所有者状态已变化；请重新读取实际审批档位。" + resetWarning);
+  }
+  if (applied.status !== "ok" || applied.approval_mode !== mode || applied.saved_approval_mode !== mode) {
+    return { ...applied, status: "rejected", state_known: false, ...(resetWarning ? { message: (applied.message ?? "手动审批重置未获确认。") + resetWarning } : {}) };
+  }
+  if (mode === "manual") {
+    return clearFailed ? { ...applied, message: "已切回手动审批，但" + resetWarning } : applied;
+  }
+  const shouldRemember = rememberAllowed && answer.checkboxChecked === true && identity !== null
+    && sidecar === dialogOwner && sidecarProcessRoot === dialogRoot && rememberEligibleForRoot(dialogRoot, dialogOwner);
+  if (shouldRemember) {
+    const persisted = approvalModeRemember.write(identity, mode);
+    if (!persisted.ok) return { ...applied, message: `当前审批档位已切换，但未保存设备授权：${persisted.message ?? "安全存储不可用"}。重启后将回到手动审批。` };
+  }
+  return applied;
+}));
 function unavailableApprovalPreferences(message: string): ApprovalPreferencesPayload {
   return { type: "approval_preferences.done", status: "rejected", approval_mode: "manual", saved_approval_mode: "manual", available_modes: ["manual", "auto", "full"], state_known: false, message };
 }

@@ -75,7 +75,7 @@ test('models section accurately scopes approval and preserves a manual reset', a
   const fullHtml = p.renderSettingsPane({...data,section:'models',approvalPolicy:{mode:'full',savedMode:'auto',pending:false,available:true,error:false}});
   assert.match(fullHtml, /data-approval-mode="full"[^>]*checked/);
   assert.match(fullHtml, /本次运行实际生效/);
-  assert.match(fullHtml, /重启后回到默认逐项确认/);
+  assert.doesNotMatch(fullHtml, /重启后回到默认逐项确认/);
   assert.match(fullHtml, /不要求单独任务范围/);
   assert.match(fullHtml, /普通终端命令可自动放行/);
   assert.match(fullHtml, /终端命令可能在项目外/);
@@ -98,6 +98,21 @@ test('models section accurately scopes approval and preserves a manual reset', a
   assert.match(invalidHtml, /data-approval-mode="manual"[^>]*checked/);
 });
 
+test('saved approval tier explains native remember opt-in and reset without claiming automatic persistence', async () => {
+  const p = await panel();
+  const html = p.renderSettingsPane({...data,section:'models',approvalPolicy:{mode:'full',savedMode:'auto',pending:false,available:true,error:false}});
+  assert.match(html, /应用已保存档位/);
+  assert.match(html, /仅在确认应用后生效/);
+  assert.match(html, /记住此设备/);
+  assert.match(html, /恢复默认/);
+  assert.doesNotMatch(html, /重启后回到默认逐项确认/);
+  assert.match(html, /项目内命令自动放行/);
+  assert.match(html, /终端命令可能在项目外读写文件、访问网络或使用密钥/);
+
+  const alreadyEffective = p.renderSettingsPane({...data,section:'models',approvalPolicy:{mode:'auto',savedMode:'auto',pending:false,available:true,error:false}});
+  assert.doesNotMatch(alreadyEffective, /data-action="settings-approval-apply-saved"/);
+  assert.match(alreadyEffective, /记住此设备/);
+});
 test('runtime reflects real counts and disables cleanup only when empty', async () => {
   const p = await panel();
   const empty = p.renderSettingsPane({...data,section:'runtime'});
@@ -154,7 +169,12 @@ test('approval settings use trusted Electron IPC with security rejection and set
   assert.match(setHandler, /审批档位无效/);
   assert.match(setHandler, /dialog\.showMessageBox\(parent/);
   assert.match(setHandler, /buttons: \["确认切换", "取消"\], defaultId: 1, cancelId: 1/);
-  assert.match(setHandler, /answer\.response !== 0 \|\| !assertShellDevWorkbenchSender\(event\) \|\| workbenchWindow !== parent \|\| parent\.isDestroyed\(\)/);
+  const postDialogGuard = setHandler.match(/^\s*if \((answer\.response !== 0[^\r\n]*)\) \{/m)?.[1].split(" || ") ?? [];
+  assert.ok(postDialogGuard.includes("answer.response !== 0"));
+  assert.ok(postDialogGuard.includes("!assertShellDevWorkbenchSender(event)"));
+  assert.ok(postDialogGuard.includes("workbenchWindow !== parent"));
+  assert.ok(postDialogGuard.includes("parent.isDestroyed()"));
+  assert.ok(postDialogGuard.includes("quitting"), "reject confirmation during shutdown");
   assert.match(setHandler, /用户未确认切换；请重新读取当前审批档位/);
   assert.match(setHandler, /approvalControl !== control/);
 
@@ -171,7 +191,7 @@ test('approval settings use trusted Electron IPC with security rejection and set
   assert.match(shell, /client\.setApprovalMode\(mode\)/);
   assert.match(shell, /case "approval_preferences\.state":/);
   assert.match(shell, /case "approval_preferences\.done":/);
-  assert.match(shell, /const stateKnown = event\.status === "ok" && event\.state_known !== false/);
+  assert.match(shell, /const stateKnown = \(event\.status === "ok" && event\.state_known !== false\)\s*\|\|\s*\(event\.status === "rejected" && event\.state_known === true\);/);
   assert.match(shell, /known: stateKnown, pending: false, available: stateKnown/);
   assert.match(shell, /known: false, pending: false, available: false, error: true/);
   assert.match(shell, /event\.state_known !== false/);
