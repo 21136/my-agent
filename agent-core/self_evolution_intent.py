@@ -11,13 +11,15 @@ from typing import Any, Callable
 
 _ACTIONS = frozenset({
     "discuss", "inspect", "preview", "revise", "promote", "sync",
-    "evolve", "rebuild", "commit", "recover", "publish", "clarify",
+    "evolve", "rebuild", "commit", "recover", "publish", "handoff", "clarify",
 })
 _SYNC_KINDS = frozenset({"committed", "adopted"})
 _MAX_LATEST_BYTES = 8192
 _MAX_CONTEXT_BYTES = 10_000
 _MAX_TARGET_BYTES = 8192
 _MAX_RECEIPTS = 16
+_MAX_EXTERNAL_CANDIDATES = 128
+_MAX_EXTERNAL_CONTEXT = 32
 _MAX_RECEIPT_ID_CHARS = 160
 _MAX_RECEIPT_TITLE_CHARS = 240
 _MAX_RESPONSE_BYTES = 2048
@@ -31,7 +33,7 @@ turn; indirect reference, quoted text, or historical consent never suffices. Pro
 exact host-provided receipt ID using its title and actual dialogue anchors when receipts are provided;
 only an explicitly referenced legacy current candidate may have no ID when no receipt list is available.
 Never guess. A decision is not authorization: all effects, including promote, publish, rebuild, commit,
-recover, revise, evolve, and sync, remain subject to host policy and separate confirmation. Never invoke tools or perform operations, name any tool, emit commands, or request that a tool be run. Ask exactly one short question when
+recover, revise, evolve, sync, and handoff, remain subject to host policy and separate confirmation. Never invoke tools or perform operations, name any tool, emit commands, or request that a tool be run. Ask exactly one short question when
 action, direction, target, or receipt selection is genuinely unclear. Do not escalate discussion, quotation,
 questions, or negated requests into action. Use semantic meaning, not keyword rules.
 An ordinary instruction to add, change, or fix the product is "preview" by default in this dedicated
@@ -49,13 +51,14 @@ When the latest turn clearly asks to sync the just-promoted change back to the s
 Use inspect for read-only checks. Clarify if the latest turn actually refers to an unbound change.
 
 Return exactly one strict JSON object with exactly these keys:
-- action: one of discuss, inspect, preview, revise, promote, sync, evolve, rebuild, commit, recover, publish, clarify
+- action: one of discuss, inspect, preview, revise, promote, sync, evolve, rebuild, commit, recover, publish, handoff, clarify
 - question: empty unless action is clarify; then one short question ending in ? or the locale's question mark
 - sync_kind: committed or adopted only for sync; otherwise null
 - target_id: an exact ID from the supplied host receipt candidates; empty only for an explicitly named
   legacy current candidate when no receipt list is available, and otherwise empty
+External candidates are a separate host-provided context, never preview receipts. Use action handoff only for an explicit standalone request to bring one named external candidate into stable; resolve its title to exactly one supplied full commit ID. Never ask the user for a SHA. Quoted, negated, interrogative, compound, or ambiguous external handoff requests must clarify.
 For sync, require clear stable-to-sandbox direction and a known receipt kind (committed/adopted); otherwise clarify.
-If multiple receipts could match a promotion request, clarify. Do not invent a receipt. No markdown, prose,
+If multiple receipts could match a promotion request or external candidate, clarify. Do not invent a receipt. No markdown, prose,
 extra keys, duplicate keys, or non-standard JSON values."""
 
 
@@ -69,7 +72,7 @@ class EvolutionIntent:
     target_id: str = ""
 
 
-_FALLBACK = EvolutionIntent("clarify", "Please clarify the requested action and target?")
+_FALLBACK = EvolutionIntent("clarify", "请说明要处理的具体改动和目标？")
 _JUST_PROMOTED_SYNC = re.compile(
     r"(?:"
     r"\u628a\u521a(?:\u521a)?\u5408(?:\u8fdb\u53bb|\u5165)\u7684\u6539\u52a8\u540c\u6b65\u56de\u5b9e\u9a8c\u7248"
@@ -138,7 +141,108 @@ def _receipt_candidates(target: str | None) -> tuple[str | None, list[dict[str, 
     return normalized, normalized
 
 
-def _parse(content: Any, candidates: list[dict[str, Any]]) -> EvolutionIntent:
+def _external_candidate_context(value: Any) -> list[dict[str, str]] | None:
+    if value is None:
+        return []
+    if type(value) not in (list, tuple) or len(value) > _MAX_EXTERNAL_CANDIDATES:
+        return None
+    normalized = []
+    commits: set[str] = set()
+    for item in value:
+        if type(item) is not dict or set(item) != {"commit", "title"}:
+            return None
+        commit, title = item["commit"], item["title"]
+        if (type(commit) is not str or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit) is None
+                or commit in commits or type(title) is not str or not title.strip()
+                or title != title.strip() or any(ord(c) < 32 or ord(c) == 127 for c in title)):
+            return None
+        try:
+            if len(title.encode("utf-8")) > _MAX_RECEIPT_TITLE_CHARS:
+                return None
+        except UnicodeError:
+            return None
+        commits.add(commit)
+        normalized.append({"commit": commit, "title": title})
+    return normalized
+
+
+def _standalone_external_handoff(latest: str, external_candidates: list[dict[str, str]]) -> bool:
+    """Conservative syntax guard; permit quotes around a listed title, not a quoted request."""
+    for item in external_candidates:
+        quoted_title = "\u300c" + item["title"] + "\u300d"
+        if latest.count(quoted_title) == 1:
+            latest = latest.replace(quoted_title, "", 1)
+            break
+    if any(mark in latest for mark in ('"', "'", "\u2018", "\u2019", "\u201c", "\u201d", "`", "\u300c", "\u300d", "\u300e", "\u300f")):
+        return False
+    if any(mark in latest for mark in ("?", "\uff1f", "\uff01", "\u2026")):
+        return False
+    if re.search(r"(?:\u4e0d\u8981|\u522b|\u4e0d\u8981\u8fdb\u884c|\u4e0d\u8981\u5408|\u4e0d\u662f|\bnot\b|\bdon't\b|\bdo not\b|\bnever\b)", latest, re.IGNORECASE):
+        return False
+    if re.search(r"(?:\u5e76(?:\u4e14)?|\u800c\u4e14|\u7136\u540e|\u540c\u65f6|\u987a\u4fbf|\u53e6\u5916|\u8fd8\u8981|\u4e5f\u8981|\u4ee5\u53ca|\u518d\u2026|,\s*and\b|\band then\b|\balso\b|\band\b|[;；])", latest, re.IGNORECASE):
+        return False
+    return True
+
+
+def _title_mentioned(title: str, latest: str) -> bool:
+    start = 0
+    while True:
+        index = latest.find(title, start)
+        if index < 0:
+            return False
+        end = index + len(title)
+        left = latest[index - 1] if index else ""
+        right = latest[end] if end < len(latest) else ""
+        ascii_word = lambda char: bool(char) and (char.isascii() and (char.isalnum() or char in "_-"))
+        if not ((title[0].isascii() and (title[0].isalnum() or title[0] in "_-")) and ascii_word(left)) and not (
+            (title[-1].isascii() and (title[-1].isalnum() or title[-1] in "_-")) and ascii_word(right)
+        ):
+            return True
+        start = index + 1
+
+
+def _stable_merge_request(latest: str) -> bool:
+    return bool(
+        re.search(r"(?:\u7a33\u5b9a\u7248|\bstable\b)", latest, re.IGNORECASE)
+        and re.search(r"(?:\u5408\u5165|\u5408\u5e76|\u5e26\u8fdb|\u5e26\u5230|\u653e\u5230|\u91c7\u7528|\bmerge\b|\bpromote\b|\badopt\b)", latest, re.IGNORECASE)
+    )
+
+
+def _explicit_external_handoff(latest: str, candidates: list[dict[str, str]]) -> bool:
+    external_marker = re.search(r"(?:\u5916\u90e8\u5019\u9009|\bexternal candidates?\b)", latest, re.IGNORECASE)
+    named_candidate = any(_title_mentioned(item["title"], latest) for item in candidates)
+    return _stable_merge_request(latest) and bool(external_marker or named_candidate)
+
+
+def _canonical_external_handoff(
+    latest: str, candidates: list[dict[str, str]], receipts: list[dict[str, Any]],
+) -> EvolutionIntent | None:
+    patterns = (
+        r"(?:\u628a|\u5c06)\u5916\u90e8\u5019\u9009\u300c(?P<title>[^\u300c\u300d\r\n]{1,240})\u300d\u5408\u5165\u7a33\u5b9a\u7248[\u3002.]?",
+        r"(?:\u628a|\u5c06)\u5916\u90e8\u5019\u9009\u300c(?P<title>[^\u300c\u300d\r\n]{1,240})\u300d\u5408\u5e76\u5230\u7a33\u5b9a\u7248[\u3002.]?",
+        r"(?:\u628a|\u5c06)(?P<title>[^\u300c\u300d\r\n]{1,240})\u5408\u5165\u7a33\u5b9a\u7248[\u3002.]?",
+    )
+    title = None
+    for pattern in patterns:
+        match = re.fullmatch(pattern, latest.strip())
+        if match:
+            title = match.group("title")
+            break
+    if title is None:
+        return None
+    matches = [item for item in candidates if item["title"] == title]
+    if len(matches) != 1:
+        return EvolutionIntent("clarify", "没有找到标题唯一匹配的外部候选；请确认候选标题？")
+    if any(item["title"] == title for item in receipts):
+        return EvolutionIntent("clarify", "同名改动同时匹配实验预览和外部候选；请说明要合入哪一项？")
+    return EvolutionIntent("handoff", "", None, matches[0]["commit"])
+
+
+_EXTERNAL_UNSAFE = "这条外部候选合入请求包含引述、否定、疑问或其他操作；请只发送一条明确的合入请求？"
+_EXTERNAL_MISSING = "没有找到对应的外部候选；请先确认候选标题或候选列表？"
+
+
+def _parse(content: Any, candidates: list[dict[str, Any]], external_candidates: list[dict[str, str]], latest_text: str) -> EvolutionIntent:
     if type(content) is not str:
         return _FALLBACK
     try:
@@ -156,7 +260,15 @@ def _parse(content: Any, candidates: list[dict[str, Any]]) -> EvolutionIntent:
     if type(target_id) is not str or len(target_id) > _MAX_RECEIPT_ID_CHARS:
         return _FALLBACK
     known_ids = {item["id"] for item in candidates}
-    if target_id and target_id not in known_ids:
+    if action == "handoff":
+        known_commits = {item["commit"] for item in external_candidates}
+        mentioned = [item for item in external_candidates if _title_mentioned(item["title"], latest_text)]
+        if (not target_id or target_id not in known_commits or sync_kind is not None or question
+                or len(mentioned) != 1 or mentioned[0]["commit"] != target_id
+                or sum(item["title"] == mentioned[0]["title"] for item in external_candidates) != 1
+                or not _standalone_external_handoff(latest_text, external_candidates)):
+            return _FALLBACK
+    elif target_id and target_id not in known_ids:
         return _FALLBACK
     if action == "sync":
         if type(sync_kind) is not str or sync_kind not in _SYNC_KINDS or question:
@@ -185,6 +297,7 @@ def classify_evolution_turn(
     context: str,
     target: str | None,
     complete: Callable[[list[dict[str, str]]], str],
+    external_candidates: list[dict[str, str]] | tuple[dict[str, str], ...] | None = None,
 ) -> EvolutionIntent:
     """Classify one message; pass bounded history as reference and perform no side effects."""
     latest = _text(latest_text, _MAX_LATEST_BYTES, allow_empty=False)
@@ -200,8 +313,29 @@ def classify_evolution_turn(
     target_context, candidates = _receipt_candidates(target)
     if candidates is None or target is not None and target_context is None:
         return _FALLBACK
+    candidates_available = external_candidates is not None
+    listed_external = _external_candidate_context(external_candidates)
+    if listed_external is None:
+        return _FALLBACK
+    if not candidates_available and _stable_merge_request(latest):
+        return EvolutionIntent("clarify", "外部候选列表暂时不可用，无法安全区分候选与实验预览；请稍后重试或明确目标？")
+    # Candidate metadata is sent to the provider only when this exact title is
+    # present in the latest message; a large host listing alone never leaks.
+    external = [item for item in listed_external if _title_mentioned(item["title"], latest)]
+    if len(external) > _MAX_EXTERNAL_CONTEXT:
+        return EvolutionIntent("clarify", "请只指定一个外部候选标题；当前消息提到了过多候选？")
+    external_intent = _explicit_external_handoff(latest, external)
+    if external_intent:
+        if not _standalone_external_handoff(latest, external):
+            return EvolutionIntent("clarify", _EXTERNAL_UNSAFE)
+        if not external:
+            return EvolutionIntent("clarify", _EXTERNAL_MISSING)
+        canonical = _canonical_external_handoff(latest, external, candidates or [])
+        if canonical is not None:
+            return canonical
     user_payload = json.dumps({
         "target_context": target_context,
+        "external_candidates": external if external_intent else [],
         "history_reference_only": history,
         "latest_user_turn": latest,
     }, ensure_ascii=False)
@@ -210,9 +344,15 @@ def classify_evolution_turn(
         {"role": "user", "content": user_payload},
     ]
     try:
-        intent = _parse(complete(messages), candidates)
+        intent = _parse(complete(messages), candidates, external if external_intent else [], latest)
     except Exception:
         return _FALLBACK
+    if external_intent and intent.action != "handoff":
+        return EvolutionIntent("clarify", "检测到明确的外部候选合入请求，但未能唯一确认候选；请按候选标题说明？")
+    if intent.action == "handoff":
+        selected = next((item for item in external if item["commit"] == intent.target_id), None)
+        if selected is None or any(item["title"] == selected["title"] for item in candidates or []):
+            return EvolutionIntent("clarify", "外部候选不唯一，或与同名实验预览冲突；请确认要合入哪一项？")
     if intent.action == "sync" and _JUST_PROMOTED_SYNC.fullmatch(latest.strip()):
         adopted = [item for item in candidates if item["adopted"]]
         if len(adopted) != 1:

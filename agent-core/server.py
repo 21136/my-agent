@@ -11682,6 +11682,17 @@ class WsSessionHandler:
             from self_evolution_intent import classify_evolution_turn
             from self_evolution_preview_receipts import PreviewReceiptStore
 
+            try:
+                from self_evolution_external_handoff import list_external_candidates
+                external_candidates = tuple(list_external_candidates(stable_root))
+                external_context = [
+                    {"commit": item.commit, "title": item.title}
+                    for item in external_candidates
+                ]
+            except Exception:
+                external_candidates = ()
+                external_context = None
+
             if cancelled():
                 return SelfEvolutionChatTurn(model, guidance, (), unavailable, request_id, reply="已取消，没有继续操作。")
             records = []
@@ -11697,13 +11708,18 @@ class WsSessionHandler:
             intent = classify_evolution_turn(
                 text, context=trusted_context(messages, text), target=target,
                 complete=lambda rows: auto._complete(rows, model),
+                external_candidates=external_context,
             )
             bound_id = getattr(intent, "target_id", "")
-            receipt = next((item for item in records if item.receipt_id == bound_id), None)
+            receipt = None if intent.action == "handoff" else next(
+                (item for item in records if item.receipt_id == bound_id), None,
+            )
             if not bound_id and len(records) == 1:
                 receipt = records[0]
             legacy = bool(not records and self._auto_pending and self._auto_pending.get(sid))
-            workflow = select_workflow(intent, receipt, legacy_candidate=legacy)
+            workflow = select_workflow(
+                intent, receipt, legacy_candidate=legacy, external_candidates=external_candidates,
+            )
             reply = workflow.reply
             if cancelled():
                 reply = "已取消，没有继续操作。"
@@ -11719,10 +11735,17 @@ class WsSessionHandler:
                     reply = "已有实验改造或同步在运行，本次没有写入。"
                 else:
                     try:
-                        reply = self._execute_bound_preview_workflow(
-                            workflow.direct, stable_root, store, receipt,
-                            confirmed=confirmed, cancelled=cancelled, bridge=bridge,
-                        )
+                        if workflow.direct == "handoff_external":
+                            selected = next((item for item in external_candidates if item.commit == bound_id), None)
+                            reply = self._execute_external_candidate_handoff(
+                                stable_root, selected, image=getattr(auto.policy, "test_image", None),
+                                confirmed=confirmed, cancelled=cancelled,
+                            )
+                        else:
+                            reply = self._execute_bound_preview_workflow(
+                                workflow.direct, stable_root, store, receipt,
+                                confirmed=confirmed, cancelled=cancelled, bridge=bridge,
+                            )
                     finally:
                         _AUTOMATIC_RUN_LOCK.release()
             route_names = catalog_names(workflow.action) if not reply else frozenset()
@@ -11734,6 +11757,47 @@ class WsSessionHandler:
             )
 
         return SelfEvolutionChatTurn(model, guidance, (), unavailable, request_id, prepare=prepare)
+
+    @staticmethod
+    def _execute_external_candidate_handoff(stable_root, candidate, *, image, confirmed, cancelled):
+        if candidate is None or not isinstance(getattr(candidate, "commit", None), str):
+            return "没有找到唯一匹配的外部候选；稳定版未修改。请按候选标题重试。"
+        title = str(getattr(candidate, "title", "外部候选"))[:160]
+        if not isinstance(image, str) or not image:
+            return "可信验证镜像不可用；没有合入外部候选「" + title + "」。"
+        from self_evolution_external_handoff import promote_external_candidate
+
+        def approve(approval_preview):
+            # The service already builds one complete confirmation document with
+            # candidate identity, verifier scope, and the full projected diff.
+            # Pass it through verbatim; wrapping it again obscures the exact diff.
+            if not isinstance(approval_preview, str) or not approval_preview.strip() or cancelled():
+                return False
+            return bool(confirmed(approval_preview)) and not cancelled()
+
+        try:
+            result = promote_external_candidate(
+                stable_root, candidate.commit, image=image, approve=approve, cancelled=cancelled,
+            )
+        except Exception:
+            return "外部候选「" + title + "」处理未完成；无法确认最终状态，请检查稳定版。"
+        if isinstance(result, dict):
+            status = result.get("status")
+            detail = result.get("detail", "")
+            commit = result.get("commit")
+        else:
+            status = getattr(result, "status", None)
+            detail = getattr(result, "detail", "")
+            commit = getattr(result, "commit", None)
+        detail = str(detail)[:420] if detail else ""
+        if status in {"promoted", "promoted_external", "success"}:
+            suffix = ("（" + commit[:12] + "）") if isinstance(commit, str) else ""
+            return "外部候选「" + title + "」已通过隔离语法检查并合入稳定版" + suffix + "。未推送远端。" + (" " + detail if detail else "")
+        if status in {"no_change", "already_present", "already_applied"}:
+            return "外部候选「" + title + "」对应改动已在稳定版，无需重复合入；没有新增写入。" + (" " + detail if detail else "")
+        if status in {"cancelled", "declined", "rejected", "blocked"}:
+            return "未合入外部候选「" + title + "」；稳定版没有因本次请求写入。" + (" " + detail if detail else "")
+        return "外部候选「" + title + "」未能合入；" + (detail or "稳定版没有确认写入结果。")
 
     def _execute_bound_preview_workflow(self, action, stable_root, store, receipt, *, confirmed, cancelled, bridge):
         if action == "promote_preview":
