@@ -1321,6 +1321,7 @@ class WsBridge:
     lifecycle: ExecutionLifecycle = field(default_factory=ExecutionLifecycle, repr=False)
     lifecycle_conversation_id: str = field(default="", init=False, repr=False)
     _pending_confirm_id: str | None = field(default=None, init=False)
+    _external_handoff_review_confirmation: tuple[str, str] | None = field(default=None, init=False, repr=False)
     _self_evolution_attempt_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _self_evolution_attempts: dict[tuple[str, str, str, str, int], Any] = field(default_factory=dict, init=False, repr=False)
     _self_evolution_attempt_seen: set[tuple[str, str, str]] = field(default_factory=set, init=False, repr=False)
@@ -2247,6 +2248,58 @@ class WsBridge:
         choice, _receipt = self.confirm_with_receipt(preview, allow_approve_all)
         return choice
 
+    def confirm_external_handoff_review(
+        self, preview: str, *, session: Session, commit: str, title: str,
+        store: Any, prior_request_id: str | None = None,
+        review_context: dict[str, Any] | None = None,
+    ) -> bool:
+        """Create one fresh y/n confirmation bound to trusted review identity."""
+        from self_evolution_external_handoff import EXTERNAL_HANDOFF_REVIEW_PREFIX
+        import json
+
+        if (type(session) is not Session or type(commit) is not str or type(title) is not str
+                or type(preview) is not str or not preview.startswith(EXTERNAL_HANDOFF_REVIEW_PREFIX)
+                or not callable(getattr(store, "save_pending", None))):
+            return False
+        try:
+            payload = json.loads(preview[len(EXTERNAL_HANDOFF_REVIEW_PREFIX):])
+            if (type(payload) is not dict or set(payload) != {"commit", "title", "check", "files"}
+                    or payload["commit"] != commit or payload["title"] != title
+                    or payload["check"] != "isolated_syntax_only" or type(payload["files"]) is not list
+                    or not payload["files"]):
+                return False
+            for row in payload["files"]:
+                if (type(row) is not dict or set(row) != {"path", "operation", "diff"}
+                        or type(row["path"]) is not str or row["operation"] not in {"added", "modified"}
+                        or type(row["diff"]) is not str or not row["diff"]):
+                    return False
+        except (ValueError, TypeError, KeyError):
+            return False
+
+        session_id = session.conversation_id
+        latest_request_id = [None]
+
+        def bind_request(request_id: str) -> None:
+            if prior_request_id is None:
+                store.save_pending(session_id, request_id, commit, title)
+            elif not store.finish_claim(session_id, prior_request_id, commit, new_request_id=request_id):
+                raise RuntimeError("pending review claim was lost")
+            latest_request_id[0] = request_id
+            if review_context is not None:
+                review_context["request_id"] = request_id
+
+        choice, _request_id = self.confirm_with_receipt(
+            preview, False, external_review_on_request=bind_request,
+        )
+        outcome = self.last_confirm_outcome
+        if review_context is not None:
+            review_context["keep_pending"] = outcome in {"timeout", "defer"}
+        if outcome in {"timeout", "defer"} and latest_request_id[0]:
+            store.mark_pending(session_id, latest_request_id[0], commit)
+        elif choice != "y" and latest_request_id[0]:
+            store.reject_active(session_id, latest_request_id[0], commit)
+        return choice == "y"
+
     def verify_project_worker_requirement(self, *, host: Any, session: Session, store: Any,
                                           binding: Any, outcome: Any, target: str,
                                           live_binding_check: Callable[..., bool]) -> object | None:
@@ -2595,7 +2648,8 @@ class WsBridge:
         except Exception:
             return False
 
-    def confirm_with_receipt(self, preview: str, allow_approve_all: bool) -> tuple[str, str]:
+    def confirm_with_receipt(self, preview: str, allow_approve_all: bool, *,
+                             external_review_on_request: Callable[[str], None] | None = None) -> tuple[str, str]:
         with self._batch_confirm_lock:
             if self._batch_confirm_pending is not None:
                 try:
@@ -2653,11 +2707,27 @@ class WsBridge:
                 return "n", ""
             self._pending_confirm_id = request_id
             self._pending_confirm_binding = confirmation_binding
+            if external_review_on_request is not None:
+                self._external_handoff_review_confirmation = (confirmation_session, request_id)
+        if external_review_on_request is not None:
+            try:
+                external_review_on_request(request_id)
+            except Exception:
+                with self._batch_confirm_lock:
+                    if self._pending_confirm_id == request_id:
+                        self._pending_confirm_id = None
+                        self._pending_confirm_binding = None
+                        self._external_handoff_review_confirmation = None
+                self.last_confirm_outcome = "unavailable"
+                return "n", request_id
         if not context_switch:
-            emit_confirmation_event({
+            event = {
                 "type": "confirm.request", "request_id": request_id,
                 "preview": preview, "allow_approve_all": allow_approve_all,
-            })
+            }
+            if external_review_on_request is not None:
+                event["confirm_kind"] = "external_handoff_review"
+            emit_confirmation_event(event)
             _emit_confirm_wait_notice(self, preview)
         self._touch_progress()
         watchdog = self.turn_watchdog
@@ -2704,9 +2774,10 @@ class WsBridge:
                         choice = "cancelled"
                     self.last_confirm_outcome = choice if choice in {"y", "n", "a"} else choice
                     if not context_switch:
-                        emit_confirmation_event({
-                            "type": "confirm.done", "request_id": request_id, "choice": choice,
-                        })
+                        done_event = {"type": "confirm.done", "request_id": request_id, "choice": choice}
+                        if external_review_on_request is not None:
+                            done_event["confirm_kind"] = "external_handoff_review"
+                        emit_confirmation_event(done_event)
                     self._touch_progress()
                     return ("n" if choice in {"cancelled", "timeout"} else choice), request_id
                 # C1: never put stale ids back — that spins forever (BUG-008).
@@ -2728,18 +2799,17 @@ class WsBridge:
         except queue.Empty:
             # C2: always pair confirm.done with confirm_fn return (BUG-008b).
             self.last_confirm_outcome = "timeout"
-            self.emit({"type": "notice", "text": "确认超时，已跳过"})
+            timeout_text = ("外部候选确认超时，待审项已保留，可在同一会话稍后恢复。"
+                            if external_review_on_request is not None else "确认超时，已跳过")
+            self.emit({"type": "notice", "text": timeout_text})
             if not context_switch:
-                self.emit(
-                    self._scope_run_event(
-                        {
-                            "type": "confirm.done",
-                            "request_id": request_id,
-                            "choice": "timeout",
-                            **confirmation_identity_fields,
-                        }
-                    )
-                )
+                timeout_event = {
+                    "type": "confirm.done", "request_id": request_id, "choice": "timeout",
+                    **confirmation_identity_fields,
+                }
+                if external_review_on_request is not None:
+                    timeout_event["confirm_kind"] = "external_handoff_review"
+                self.emit(self._scope_run_event(timeout_event))
             self._touch_progress()
             return "n", request_id
         finally:
@@ -2749,6 +2819,15 @@ class WsBridge:
                 if self._pending_confirm_id == request_id:
                     self._pending_confirm_id = None
                     self._pending_confirm_binding = None
+                if self._external_handoff_review_confirmation == (confirmation_session, request_id):
+                    self._external_handoff_review_confirmation = None
+
+    def defer_external_handoff_review(self, session_id: str, request_id: str) -> bool:
+        """Dismiss only the active external-review prompt without granting approval."""
+        with self._batch_confirm_lock:
+            if self._external_handoff_review_confirmation != (session_id, request_id):
+                return False
+        return self.deliver_confirm(request_id, "defer")
 
     def on_executor_event(self, event_type: str, payload: dict[str, Any]) -> None:
         if event_type in {"tool.start", "tool.end", "tool.progress"}:
@@ -7718,6 +7797,12 @@ class WsSessionHandler:
         self.self_evolution_auto = self_evolution_auto
         self.self_evolution_auto_token = self_evolution_auto_token
         self._auto_stable_launcher = self_evolution_auto_stable_launcher
+        self._external_handoff_review_store = None
+        if self_evolution_auto_stable_launcher:
+            from self_evolution_external_review_store import ExternalHandoffReviewStore
+            self._external_handoff_review_store = ExternalHandoffReviewStore(
+                paths.data / "self-evolution-external-reviews" / "pending.sqlite3",
+            )
         from self_evolution_auto import PendingEvolution
         self._auto_pending = PendingEvolution() if self_evolution_auto_stable_launcher else None
         self.self_evolution_intent_detector = self_evolution_intent_detector
@@ -9034,6 +9119,9 @@ class WsSessionHandler:
             return
 
         msg_type = message.get("type")
+        if msg_type == "external_handoff.review.resume":
+            await self._dispatch_external_review_resume(message, repl, bridge)
+            return
         if msg_type == "incident.repair":
             await self._dispatch_incident_repair(message, repl, bridge)
             return
@@ -9709,6 +9797,164 @@ class WsSessionHandler:
         finally:
             bridge.finish_parallel_chat(request)
 
+    def _external_review_session(self, bridge: WsBridge, session_id: Any) -> tuple[Session, Any] | None:
+        if (not getattr(self, "_auto_stable_launcher", False)
+                or not self._uses_dedicated_evolution_chat()
+                or not _valid_self_evolution_auto_token(getattr(self, "self_evolution_auto_token", None))
+                or bridge._connection_closed.is_set() or not callable(bridge._session_provider)):
+            return None
+        try:
+            session = bridge._session_provider()
+            if (type(session) is not Session or session.conversation_id != session_id
+                    or self._external_handoff_review_store is None):
+                return None
+            return session, self._external_handoff_review_store
+        except Exception:
+            return None
+
+    def _emit_external_review_pending(self, bridge: WsBridge, session_id: str, request_id: str) -> None:
+        try:
+            items = self._external_handoff_review_store.list_pending(session_id)
+            bridge.emit({"type": "external_handoff.review.pending", "session_id": session_id,
+                         "request_id": request_id,
+                         "items": [{"commit": row.commit, "title": row.title} for row in items]})
+        except Exception:
+            bridge.emit({"type": "external_handoff.review.pending", "session_id": session_id,
+                         "request_id": request_id, "items": []})
+
+    def _dispatch_external_review_inline(self, message: dict[str, Any], bridge: WsBridge) -> None:
+        msg_type = message.get("type")
+        session_id = message.get("session_id")
+        request_id = message.get("request_id")
+        valid_request = _canonical_user_message_request_id(request_id) is not None
+        scope = self._external_review_session(bridge, session_id) if valid_request else None
+        status, text = "blocked", "外部候选审阅仅在已认证的专属稳定启动器会话中可用。"
+        if scope is None:
+            bridge.emit({"type": "external_handoff.review.result", "session_id": session_id if type(session_id) is str else "",
+                         "request_id": request_id if type(request_id) is str else "",
+                         "action": msg_type.rsplit(".", 1)[-1], "status": status, "message": text})
+            return
+        session, store = scope
+        if msg_type == "external_handoff.review.list" and set(message) == {"type", "session_id", "request_id"}:
+            self._emit_external_review_pending(bridge, session_id, request_id)
+            return
+        if msg_type == "external_handoff.review.defer" and set(message) == {"type", "session_id", "request_id"}:
+            accepted = bridge.defer_external_handoff_review(session_id, request_id)
+            status = "ok" if accepted else "blocked"
+            text = "本次确认已延期；当前回合将结束，候选保留待稍后恢复。" if accepted else "没有与本会话匹配的活动外部审阅确认。"
+        elif msg_type == "external_handoff.review.dismiss" and set(message) == {"type", "session_id", "request_id", "commit"}:
+            commit = message.get("commit")
+            rows = tuple(row for row in store.list_pending(session_id) if row.commit == commit) if type(commit) is str else ()
+            accepted = (len(rows) == 1
+                        and store.dismiss_pending(session_id, commit, expected_request_id=rows[0].request_id))
+            status = "ok" if accepted else "blocked"
+            text = "已从本会话待审列表中移除候选。" if accepted else "待审条目不存在、已变化或仍有活动确认。"
+            if accepted:
+                self._emit_external_review_pending(bridge, session_id, request_id)
+        else:
+            text = "外部审阅消息字段无效或不受支持。"
+        bridge.emit({"type": "external_handoff.review.result", "session_id": session_id,
+                     "request_id": request_id, "action": msg_type.rsplit(".", 1)[-1],
+                     "status": status, "message": text})
+
+    async def _dispatch_external_review_resume(self, message: dict[str, Any], repl: ConversationRepl,
+                                               bridge: WsBridge) -> None:
+        session_id, request_id, commit = (message.get("session_id"), message.get("request_id"), message.get("commit"))
+        session = getattr(repl, "session", None)
+        scope = self._external_review_session(bridge, session_id)
+        action_status = "blocked"
+        reply = "resume 请求无效；没有继续外部候选审阅。"
+        if (set(message) != {"type", "session_id", "request_id", "commit"}
+                or _canonical_user_message_request_id(request_id) is None
+                or type(commit) is not str or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit) is None
+                or scope is None or scope[0] is not session):
+            bridge.emit({"type": "external_handoff.review.result", "session_id": session_id if type(session_id) is str else "",
+                         "request_id": request_id if type(request_id) is str else "", "action": "resume",
+                         "status": action_status, "message": reply})
+            return
+        _session, store = scope
+        async with TURN_LOCK:
+            if (repl.session is not session or bridge._connection_closed.is_set()
+                    or bridge._turn_busy.is_set()):
+                reply = "当前仍有活动回合；本次 resume 未启动，请稍后重试。"
+            else:
+                from self_evolution_auto import _AUTOMATIC_RUN_LOCK
+                lifecycle = bridge.lifecycle.snapshot()
+                if lifecycle is not None and lifecycle.state in {"queued", "running"}:
+                    reply = "当前仍有活动执行；本次 resume 未启动，请稍后重试。"
+                elif not _AUTOMATIC_RUN_LOCK.acquire(blocking=False):
+                    reply = "已有改造或合入操作在运行；本次 resume 未启动，待审项保留。"
+                else:
+                    try:
+                        claimed = store.claim_pending(session_id, commit)
+                        if claimed is None:
+                            reply = "该 session+commit 没有唯一可恢复的待审条目，或已被其他操作占用。"
+                        else:
+                            review_context = {"bridge": bridge, "session": session, "store": store,
+                                              "prior_request_id": claimed.request_id}
+                            started = False
+                            try:
+                                from self_evolution_external_handoff import list_external_candidates
+                                # Match the initial handoff path: this server module is loaded
+                                # from the trusted installed stable backend, not the sandbox.
+                                stable_root = _AGENT_CORE.parent
+                                candidates = tuple(list_external_candidates(stable_root))
+                                exact = [item for item in candidates if item.commit == commit]
+                                if len(exact) != 1 or exact[0].title != claimed.title:
+                                    reply = "候选 commit/title 或固定交接引用已变化；保留待审项，没有重新解析标题。"
+                                    store.release_claim(session_id, claimed.request_id, commit)
+                                else:
+                                    candidate = exact[0]
+                                    auto = self._new_self_evolution_auto(bridge, session_id=session_id)
+                                    image = getattr(getattr(auto, "policy", None), "test_image", None) if auto is not None else None
+                                    if not isinstance(image, str) or not image:
+                                        reply = "可信验证镜像不可用；待审项保留。"
+                                        store.release_claim(session_id, claimed.request_id, commit)
+                                    elif not bridge._turn_busy.is_set():
+                                        bridge.lifecycle_conversation_id = session_id
+                                        if not bridge.begin_turn(mode="external_handoff_review"):
+                                            reply = "无法启动新的审阅回合；待审项保留。"
+                                            store.release_claim(session_id, claimed.request_id, commit)
+                                        else:
+                                            started = True
+                                            bridge._turn_busy.set()
+                                            cancelled = lambda: (bridge.cancel_event.is_set()
+                                                                 or bridge._connection_closed.is_set()
+                                                                 or repl.session is not session)
+                                            reply = await asyncio.to_thread(
+                                                self._execute_external_candidate_handoff,
+                                                stable_root, candidate, image=image,
+                                                confirmed=lambda _preview: False, cancelled=cancelled,
+                                                review_context=review_context,
+                                            )
+                                            if review_context.get("result_status") in {"promoted", "promoted_external", "success", "no_change"}:
+                                                action_status = "ok"
+                                            try:
+                                                session.append_message_durable({"role": "assistant", "content": reply})
+                                                bridge.emit(session_history_event(session))
+                                            except Exception:
+                                                action_status = "blocked"
+                                                reply = "审阅操作已结束，但结果未能完整写回同一会话历史；请核对稳定版及待审项。"
+                            except Exception:
+                                reply = "待审项恢复未能安全完成；保留当前候选，请检查 session 与稳定版状态。"
+                                if review_context.get("request_id") is None:
+                                    store.release_claim(session_id, claimed.request_id, commit)
+                            finally:
+                                if started:
+                                    bridge._turn_busy.clear()
+                                    bridge.end_turn()
+                                    snapshot = bridge.lifecycle.snapshot()
+                                    if snapshot is not None and snapshot.state == "running":
+                                        bridge.finish_execution("completed", ok=action_status == "ok", run_id=snapshot.run_id)
+                                    bridge.emit_turn_event({"type": "turn.end", "ok": action_status == "ok",
+                                                            "finish_reason": "completed" if action_status == "ok" else "error"})
+                                self._emit_external_review_pending(bridge, session_id, request_id)
+                    finally:
+                        _AUTOMATIC_RUN_LOCK.release()
+            bridge.emit({"type": "external_handoff.review.result", "session_id": session_id,
+                         "request_id": request_id, "action": "resume", "status": action_status,
+                         "message": reply})
+
     def _dispatch_inline(self, message: dict[str, Any], bridge: WsBridge) -> bool:
         """Handle messages that must not wait behind an in-flight turn.
 
@@ -9718,6 +9964,11 @@ class WsSessionHandler:
         msg_type = message.get("type")
         if not isinstance(msg_type, str):
             return False
+
+        if msg_type in {"external_handoff.review.list", "external_handoff.review.dismiss",
+                        "external_handoff.review.defer"}:
+            self._dispatch_external_review_inline(message, bridge)
+            return True
 
         if msg_type == "prompt.response":
             request_id = message.get("request_id")
@@ -11737,10 +11988,17 @@ class WsSessionHandler:
                     try:
                         if workflow.direct == "handoff_external":
                             selected = next((item for item in external_candidates if item.commit == bound_id), None)
+                            review_context = {
+                                "bridge": bridge, "session": session,
+                                "store": getattr(self, "_external_handoff_review_store", None),
+                            }
                             reply = self._execute_external_candidate_handoff(
                                 stable_root, selected, image=getattr(auto.policy, "test_image", None),
                                 confirmed=confirmed, cancelled=cancelled,
+                                review_context=review_context if review_context["store"] is not None else None,
                             )
+                            if review_context["store"] is not None:
+                                self._emit_external_review_pending(bridge, sid, request_id or str(uuid.uuid4()))
                         else:
                             reply = self._execute_bound_preview_workflow(
                                 workflow.direct, stable_root, store, receipt,
@@ -11759,7 +12017,8 @@ class WsSessionHandler:
         return SelfEvolutionChatTurn(model, guidance, (), unavailable, request_id, prepare=prepare)
 
     @staticmethod
-    def _execute_external_candidate_handoff(stable_root, candidate, *, image, confirmed, cancelled):
+    def _execute_external_candidate_handoff(stable_root, candidate, *, image, confirmed, cancelled,
+                                            review_context=None):
         if candidate is None or not isinstance(getattr(candidate, "commit", None), str):
             return "没有找到唯一匹配的外部候选；稳定版未修改。请按候选标题重试。"
         title = str(getattr(candidate, "title", "外部候选"))[:160]
@@ -11773,13 +12032,33 @@ class WsSessionHandler:
             # Pass it through verbatim; wrapping it again obscures the exact diff.
             if not isinstance(approval_preview, str) or not approval_preview.strip() or cancelled():
                 return False
-            return bool(confirmed(approval_preview)) and not cancelled()
+            if review_context is not None:
+                bridge = review_context["bridge"]
+                accepted = bridge.confirm_external_handoff_review(
+                    approval_preview, session=review_context["session"], commit=candidate.commit,
+                    title=candidate.title, store=review_context["store"],
+                    prior_request_id=review_context.get("prior_request_id"),
+                    review_context=review_context,
+                )
+            else:
+                accepted = bool(confirmed(approval_preview))
+            return bool(accepted) and not cancelled()
 
         try:
             result = promote_external_candidate(
                 stable_root, candidate.commit, image=image, approve=approve, cancelled=cancelled,
             )
         except Exception:
+            if review_context is not None:
+                session_id = review_context["session"].conversation_id
+                current_id = review_context.get("request_id")
+                prior_id = review_context.get("prior_request_id")
+                if current_id:
+                    review_context["store"].mark_pending(session_id, current_id, candidate.commit)
+                elif prior_id:
+                    review_context["store"].release_claim(session_id, prior_id, candidate.commit)
+                review_context["result_status"] = "failed"
+                review_context["retain_review"] = True
             return "外部候选「" + title + "」处理未完成；无法确认最终状态，请检查稳定版。"
         if isinstance(result, dict):
             status = result.get("status")
@@ -11790,6 +12069,23 @@ class WsSessionHandler:
             detail = getattr(result, "detail", "")
             commit = getattr(result, "commit", None)
         detail = str(detail)[:420] if detail else ""
+        retain_review = getattr(result, "retain_review", False) is True
+        if review_context is not None:
+            review_context["result_status"] = status if type(status) is str else "failed"
+            review_context["retain_review"] = retain_review
+            if not review_context.get("keep_pending"):
+                prior_id = review_context.get("prior_request_id")
+                current_id = review_context.get("request_id")
+                session_id = review_context["session"].conversation_id
+                if status in {"promoted", "promoted_external", "success"}:
+                    review_context["store"].discard(session_id, candidate.commit)
+                elif prior_id and not current_id:
+                    # Verification/no-op before a fresh approval: unlock the durable row.
+                    review_context["store"].release_claim(session_id, prior_id, candidate.commit)
+                elif current_id and not review_context.get("keep_pending"):
+                    # Verification/drift/uncertain result is resumable; only actual
+                    # commit or the explicit y/n rejection removes the row.
+                    review_context["store"].mark_pending(session_id, current_id, candidate.commit)
         if status in {"promoted", "promoted_external", "success"}:
             suffix = ("（" + commit[:12] + "）") if isinstance(commit, str) else ""
             return "外部候选「" + title + "」已通过隔离语法检查并合入稳定版" + suffix + "。未推送远端。" + (" " + detail if detail else "")

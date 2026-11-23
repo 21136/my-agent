@@ -27,6 +27,7 @@ import {
   workInstructionChatStatusLabel,
 } from "./system-notice-copy";
 import { settledToolStatus } from "../tool-outcome";
+import { parseExternalHandoffReview, renderExternalHandoffPendingHtml, renderExternalHandoffReviewHtml, renderMalformedExternalHandoffReviewHtml, requiresExternalHandoffReview } from "./external-handoff-review";
 import { renderTopbar, type TopbarState } from "./topbar";
 import { renderProposals, currentProposal, nextProposalIndex, type ProposalsState } from "./proposals";
 import type { MemoryShelfState } from "./memory-shelf";
@@ -561,6 +562,9 @@ export function mountUnifiedShell(
   function refreshTopbar(): void {
     syncTopbarFromProject();
     topbarState.autoRecognition = { enabled: autoRecognition.enabled, pending: !!autoRecognition.pending, available: !!autoRecognition.sessionId && autoRecognition.sessionId === chat.model.sessionId, error: autoRecognition.error };
+    const pendingHandoffs = externalHandoffPendingSessionId === chat.model.sessionId ? externalHandoffPendingItems : [];
+    topbarState.externalHandoffPendingCount = pendingHandoffs.length;
+    topbarState.externalHandoffPendingTitle = pendingHandoffs[0]?.title || "";
     const mappedProjectChoices = projectState.projects.filter(project => Boolean(project.sessionId)
       && project.id !== projectState.projectId && project.sessionId !== chat.model.sessionId);
     const mappedProjectChoiceIds = new Set(mappedProjectChoices.map(project => project.id));
@@ -1041,6 +1045,11 @@ function refreshGlobalRoleModels(): void {
   let cancelledStatusTimer: number | null = null;
   let composerWhisperTimer: number | null = null;
   let destroyed = false;
+  let externalHandoffPendingSessionId = "";
+  let externalHandoffListRequestId = "";
+  const externalHandoffListRequestIds = new Set<string>();
+  let externalHandoffPendingItems: Array<{ commit: string; title: string }> = [];
+  const externalHandoffActions = new Map<string, { action: "resume" | "dismiss" | "defer"; commit: string }>();
   let renderThrottleTimer: number | null = null;
   let processToggleAnchor: { turnKey: string; top: number; focus: boolean } | null = null;
   let terminalPollTimerId: number | null = null;
@@ -2160,6 +2169,22 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     return { companionComposerPrimary, chatRendersOrdinaryConfirm, overlayRendersOrdinaryConfirm };
   }
 
+  function requestExternalHandoffPending(sessionId: string): void {
+    if (!sessionId || sessionId !== chat.model.sessionId) return;
+    const requestId = crypto.randomUUID();
+    externalHandoffPendingSessionId = sessionId;
+    externalHandoffListRequestId = requestId;
+    externalHandoffListRequestIds.add(requestId);
+    try { client.send({ type: "external_handoff.review.list", session_id: sessionId, request_id: requestId }); }
+    catch { setStatus("待处理交接暂时无法读取"); }
+  }
+
+  function scheduleExternalHandoffPendingRefresh(sessionId: string): void {
+    for (const delay of [180, 700]) {
+      window.setTimeout(() => requestExternalHandoffPending(sessionId), delay);
+    }
+  }
+
   function syncPendingConfirmComposerHint(): void {
     const hintSelector = "[data-pending-confirm-hint]";
     let hint = documentEl.querySelector<HTMLElement>(hintSelector) ?? composerDock.querySelector<HTMLElement>(hintSelector);
@@ -2177,9 +2202,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         companionComposerPrimary: confirmUi.companionComposerPrimary,
       })
       : false;
+    const externalReview = Boolean(requestId && requiresExternalHandoffReview(preview, pendingBlock?.kind === "confirm" ? pendingBlock.confirmKind : chat.model.confirmOverlay?.confirmKind));
     const hasComposerCopy = Boolean(preview.trim()) || pendingBlock?.kind === "confirm";
     const documentOwnsConfirmation = projectState.mainFocus === "document";
-    if ((!showComposerActions && !documentOwnsConfirmation) || !requestId || !hasComposerCopy) {
+    if (!requestId || !hasComposerCopy || (!showComposerActions && !documentOwnsConfirmation && !externalReview)) {
       documentEl.querySelector<HTMLElement>(hintSelector)?.remove();
       composerDock.querySelector<HTMLElement>(hintSelector)?.remove();
       return;
@@ -2187,7 +2213,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const canAct = confirmUi.companionComposerPrimary
       ? canSubmitCompanionComposerConfirm(chat.model, requestId)
       : canSubmitOrdinaryConfirm(chat.model, requestId);
-  if (!hint) {
+    if (!hint) {
       hint = document.createElement("section");
       hint.dataset.pendingConfirmHint = "1";
       hint.className = "unified-pending-confirm-hint";
@@ -2200,15 +2226,36 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       if (hintParent === documentEl) documentEl.prepend(hint);
       else composerDock.insertBefore(hint, composerMetaEl);
     }
-    const detail = pendingBlock?.kind === "confirm"
+    const parsedExternalReview = externalReview ? parseExternalHandoffReview(preview) : null;
+    const detail = externalReview
+      ? (parsedExternalReview
+        ? renderExternalHandoffReviewHtml(parsedExternalReview, { requestId: requestId!, disabled: !canAct })
+        : renderMalformedExternalHandoffReviewHtml(preview, requestId!))
+      : pendingBlock?.kind === "confirm"
         && (pendingBlock.confirmKind === "work_record_post_turn" || pendingBlock.confirmKind === "project_worker_requirement_verification")
-      ? renderComposerScopedConfirmDetailHtml(pendingBlock)
-      : renderComposerOrdinaryConfirmDetailHtml(preview);
+        ? renderComposerScopedConfirmDetailHtml(pendingBlock)
+        : renderComposerOrdinaryConfirmDetailHtml(preview);
     const disabled = canAct ? "" : " disabled";
-    const jump = confirmUi.companionComposerPrimary || documentOwnsConfirmation
+    const jump = externalReview || confirmUi.companionComposerPrimary || documentOwnsConfirmation
       ? ""
       : `<button type="button" class="unified-btn unified-btn-ghost" data-pending-confirm-jump>查看确认卡</button>`;
-    hint.innerHTML = `<div class="unified-pending-confirm-hint-head"><strong>等待你的确认</strong>${jump}</div>${detail}<div class="unified-pending-confirm-hint-actions"><button type="button" class="unified-btn unified-btn-accent" data-confirm="y" data-id="${escapeHtml(requestId)}"${disabled}>同意</button><button type="button" class="unified-btn" data-confirm="n" data-id="${escapeHtml(requestId)}"${disabled}>拒绝</button></div>`;
+    hint.innerHTML = externalReview
+      ? `<div class="unified-pending-confirm-hint-head"><strong>待确认外部交接</strong>${jump}</div>${detail}`
+      : `<div class="unified-pending-confirm-hint-head"><strong>等待你的确认</strong>${jump}</div>${detail}<div class="unified-pending-confirm-hint-actions"><button type="button" class="unified-btn unified-btn-accent" data-confirm="y" data-id="${escapeHtml(requestId)}"${disabled}>同意</button><button type="button" class="unified-btn" data-confirm="n" data-id="${escapeHtml(requestId)}"${disabled}>拒绝</button></div>`;
+  }
+
+  function sendExternalHandoffDefer(requestId: string): void {
+    const companion = companionHomeComposerOwnsOrdinaryConfirm({ mainFocus: projectState.mainFocus, perspective });
+    const activeId = pendingConfirmRequestId();
+    const preview = primaryPendingConfirmPreview(chat.model, { companionComposerPrimary: companion });
+    const block = chat.model.blocks.find((item) => item.kind === "confirm" && item.requestId === requestId);
+    const kind = block?.kind === "confirm" ? block.confirmKind : chat.model.confirmOverlay?.requestId === requestId ? chat.model.confirmOverlay.confirmKind : undefined;
+    if (!requestId || activeId !== requestId || !requiresExternalHandoffReview(preview, kind) || !chat.model.sessionId) return;
+    try {
+      client.send({ type: "external_handoff.review.defer", session_id: chat.model.sessionId, request_id: requestId });
+      externalHandoffActions.set(requestId, { action: "defer", commit: "" });
+      setStatus("已请求稍后处理外部交接");
+    } catch (error) { setStatus(`稍后处理请求失败：${error instanceof Error ? error.message : String(error)}`); }
   }
 
   const ORDINARY_CONFIRM_RECOVERY_MS = 45_000;
@@ -2248,6 +2295,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const preview = primaryPendingConfirmPreview(chat.model);
     const requestId = pendingConfirmRequestId();
     if (!preview.trim() || !requestId) return html;
+    const block = chat.model.blocks.find((item) => item.kind === "confirm" && item.requestId === requestId);
+    const confirmKind = block?.kind === "confirm" ? block.confirmKind : chat.model.confirmOverlay?.confirmKind;
+    if (requiresExternalHandoffReview(preview, confirmKind)) return html;
     const canAct = canSubmitOrdinaryConfirm(chat.model, requestId);
     const disabled = canAct ? "" : " disabled";
     const actions = `<button type="button" class="unified-btn unified-btn-accent" data-confirm="y" data-id="${escapeHtml(requestId)}"${disabled}>允许此次</button>`
@@ -3101,6 +3151,16 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   function renderProposalsPanel(): void {
     syncProposalsState();
     renderProposals(expandEl, proposalsState, client);
+    const pendingHandoffs = externalHandoffPendingSessionId === chat.model.sessionId ? externalHandoffPendingItems : [];
+    if (proposalsState.expandOpen && pendingHandoffs.length) {
+      if (proposalsState.proposals.length) {
+        expandEl.insertAdjacentHTML("beforeend", `<section class="unified-surface external-handoff-pending-panel"><h3>待处理外部交接</h3>${renderExternalHandoffPendingHtml(pendingHandoffs)}</section>`);
+      } else {
+        expandEl.classList.remove("hidden");
+        expandEl.innerHTML = `<section class="unified-surface external-handoff-pending-panel"><h3>待处理外部交接</h3>${renderExternalHandoffPendingHtml(pendingHandoffs)}<div class="unified-expand-actions"><button type="button" class="unified-btn" data-external-handoff-close>收起</button></div></section>`;
+      }
+    }
+    expandEl.querySelector<HTMLButtonElement>("[data-external-handoff-close]")?.addEventListener("click", () => { proposalsState.expandOpen = false; renderProposalsPanel(); });
 
     // Listen for custom events dispatched by proposals.ts buttons
     expandEl.addEventListener("proposals:next", () => {
@@ -5526,6 +5586,12 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         mainFocus: projectState.mainFocus,
         perspective,
       });
+      if (requiresExternalHandoffReview(block.preview, block.confirmKind)) {
+        // The composer/document hint is the only live review surface.
+        if (!block.resolved || isConfirmInProgressLabel(block.resolved)) return "";
+        const review = parseExternalHandoffReview(block.preview);
+        return renderConfirmCardHtml(review ? `外部交接：${review.title}` : "外部交接", "", { resolvedStatus: block.resolved });
+      }
       const ordinaryInline = block.confirmKind !== "work_record_post_turn"
         && block.confirmKind !== "project_worker_requirement_verification";
       const inlineScopedConfirm = block.confirmKind === "work_record_post_turn" || block.confirmKind === "project_worker_requirement_verification";
@@ -6212,7 +6278,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     }
 
     const confirm = chat.model.confirmOverlay;
-    if (!confirm) {
+    if (!confirm || requiresExternalHandoffReview(confirm.preview, confirm.confirmKind)) {
       confirmGlass.classList.add("hidden");
       confirmGlass.innerHTML = "";
       return;
@@ -6454,6 +6520,12 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const overlay = chat.model.confirmOverlay;
     const block = chat.model.blocks.find(b => b.kind === "confirm" && b.requestId === id && !b.resolved);
     const preview = overlay && overlay.requestId === id && !overlay.resolved ? overlay.preview : block?.kind === "confirm" ? block.preview : "";
+    const confirmKind = block?.kind === "confirm" ? block.confirmKind : overlay?.confirmKind;
+    const externalReviewConfirm = requiresExternalHandoffReview(preview, confirmKind);
+    if (choice === "a" && externalReviewConfirm) {
+      setStatus("外部交接仅支持同意合入、拒绝或稍后处理");
+      return;
+    }
     if (choice !== "n" && block?.kind === "confirm" && block.confirmSubtype === "work_record_reply_excerpt"
         && parseWorkRecordReplyExcerpt(block.preview, block.sessionId || "") === null) {
       setStatus("摘录或会话绑定无法核对，请拒绝该确认");
@@ -6487,7 +6559,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           setStatus(choice === "n" ? "已提交拒绝…" : "确认中…");
           renderChat();
           syncPendingConfirmComposerHint();
-          scheduleOrdinaryConfirmRecovery(id);
+          if (!externalReviewConfirm) scheduleOrdinaryConfirmRecovery(id);
           syncWorkingVisual();
           return;
         } catch (err) {
@@ -6509,7 +6581,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       client.sendConfirm(id, choice);
       setStatus(choice === "n" ? "已提交拒绝…" : "确认中…");
       syncPendingConfirmComposerHint();
-      scheduleOrdinaryConfirmRecovery(id);
+      if (!externalReviewConfirm) scheduleOrdinaryConfirmRecovery(id);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setStatus(`确认发送失败：${message}`);
@@ -6537,9 +6609,34 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     if (!id || !choice) return;
     submitConfirmById(id, choice);
   };
-  chatEl.addEventListener("click", handleConfirmButtonClick);
-  documentEl.addEventListener("click", handleConfirmButtonClick);
+  function handleExternalHandoffClick(ev: Event): boolean {
+    const target = ev.target as HTMLElement | null;
+    const defer = target?.closest<HTMLButtonElement>("[data-external-handoff-defer]");
+    if (defer) { ev.preventDefault(); ev.stopPropagation(); sendExternalHandoffDefer(defer.dataset.externalHandoffDefer || ""); return true; }
+    const resume = target?.closest<HTMLButtonElement>("[data-external-handoff-resume]");
+    const dismiss = target?.closest<HTMLButtonElement>("[data-external-handoff-dismiss]");
+    const button = resume || dismiss;
+    if (!button) return false;
+    ev.preventDefault(); ev.stopPropagation();
+    const sessionId = chat.model.sessionId;
+    const commit = resume?.dataset.externalHandoffResume || dismiss?.dataset.externalHandoffDismiss || "";
+    if (!sessionId || externalHandoffPendingSessionId !== sessionId || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)
+      || !externalHandoffPendingItems.some((item) => item.commit === commit)) return true;
+    const action = resume ? "resume" : "dismiss";
+    const requestId = crypto.randomUUID();
+    try {
+      client.send({ type: `external_handoff.review.${action}`, session_id: sessionId, request_id: requestId, commit });
+      externalHandoffActions.set(requestId, { action, commit });
+      setStatus(action === "resume" ? "正在继续外部交接审核…" : "正在关闭待处理交接…");
+    } catch (error) { setStatus(`外部交接请求失败：${error instanceof Error ? error.message : String(error)}`); }
+    return true;
+  }
+
+  expandEl.addEventListener("click", handleExternalHandoffClick);
+  chatEl.addEventListener("click", (ev) => { if (!handleExternalHandoffClick(ev)) handleConfirmButtonClick(ev); });
+  documentEl.addEventListener("click", (ev) => { if (!handleExternalHandoffClick(ev)) handleConfirmButtonClick(ev); });
   composerDock.addEventListener("click", (ev) => {
+    if (handleExternalHandoffClick(ev)) return;
     const jump = (ev.target as HTMLElement)?.closest<HTMLButtonElement>("[data-pending-confirm-jump]");
     if (jump) {
       ev.preventDefault();
@@ -6551,6 +6648,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
 
   // ---- confirm glass clicks (night perspective) ----
   confirmGlass.addEventListener("click", (ev) => {
+    if (handleExternalHandoffClick(ev)) return;
     const target = ev.target as HTMLElement | null;
     const btn = target?.closest<HTMLButtonElement>("[data-confirm]");
     if (!btn || btn.disabled) return;
@@ -7660,7 +7758,50 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           goalBudgetNoticeEl.classList.add("hidden");
         }
         break;
+      case "external_handoff.review.pending": {
+        const staleListResponse = Boolean(event.request_id && externalHandoffListRequestIds.has(event.request_id)
+          && event.request_id !== externalHandoffListRequestId);
+        if (event.session_id !== chat.model.sessionId || staleListResponse
+          || externalHandoffPendingSessionId !== event.session_id || !Array.isArray(event.items)) break;
+        externalHandoffPendingItems = event.items.filter((item) => item && typeof item.commit === "string"
+          && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(item.commit) && typeof item.title === "string" && !!item.title.trim())
+          .map((item) => ({ commit: item.commit, title: item.title }));
+        refreshTopbar();
+        renderProposalsPanel();
+        syncPendingConfirmComposerHint();
+        break;
+      }
+      case "external_handoff.review.result": {
+        if (event.session_id !== chat.model.sessionId) break;
+        const pending = externalHandoffActions.get(event.request_id);
+        if (!pending || pending.action !== event.action) break;
+        externalHandoffActions.delete(event.request_id);
+        if (event.status === "blocked") {
+          setStatus(event.message || "外部交接操作受阻");
+          break;
+        }
+        if (event.action === "defer") {
+          const block = chat.model.blocks.find((item) => item.kind === "confirm" && item.requestId === event.request_id);
+          if (block?.kind === "confirm") block.resolved = "已稍后处理；可从待处理交接继续审核";
+          if (chat.model.confirmOverlay?.requestId === event.request_id) chat.model.confirmOverlay = { ...chat.model.confirmOverlay, resolved: "已稍后处理；可从待处理交接继续审核" };
+          syncOrdinaryConfirmPending(chat.model);
+          setStatus(event.message || "已稍后处理外部交接");
+          renderChat(); renderConfirmGlass(); syncPendingConfirmComposerHint();
+          requestExternalHandoffPending(event.session_id);
+        } else {
+          setStatus(event.message || (event.action === "resume" ? "已请求继续审核" : "已关闭待处理交接"));
+          scheduleExternalHandoffPendingRefresh(event.session_id);
+        }
+        break;
+      }
       case "session.banner":
+        if (event.session_id !== chat.model.sessionId) {
+          externalHandoffPendingSessionId = "";
+          externalHandoffListRequestId = "";
+          externalHandoffListRequestIds.clear();
+          externalHandoffPendingItems = [];
+          externalHandoffActions.clear();
+        }
         if (incidentRepairSessionId !== event.session_id) {
           incidentRepair.reset();
           incidentRepairSessionId = event.session_id;
@@ -7692,6 +7833,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           projectState.turnEvidenceExpanded = false;
         }
         chat.handleEvent(event);
+        requestExternalHandoffPending(event.session_id);
         requestRememberedSelfEvolutionTask(event.session_id);
         projectState.currentSessionId = event.session_id;
         if (hydrationSessionId && event.session_id === hydrationSessionId) {
@@ -8938,6 +9080,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
 
       case "turn.end":
         if (!chat.handleEvent(event)) break;
+        scheduleExternalHandoffPendingRefresh(chat.model.sessionId);
         clearProjectWorkerProgressStatus();
         scheduleCurrentWorkOverviewRefresh();
         projectState.lastTurnFinishReason = event.finish_reason || "";
@@ -8964,7 +9107,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         break;
 
       case "confirm.request":
-      case "confirm.done":
+      case "confirm.done": {
+        const priorBlock = event.type === "confirm.done" ? chat.model.blocks.find((item) => item.kind === "confirm" && item.requestId === event.request_id) : undefined;
+        const priorOverlay = event.type === "confirm.done" && chat.model.confirmOverlay?.requestId === event.request_id ? chat.model.confirmOverlay : null;
+        const externalFinalization = event.type === "confirm.done" && (requiresExternalHandoffReview(priorBlock?.kind === "confirm" ? priorBlock.preview : priorOverlay?.preview || "", priorBlock?.kind === "confirm" ? priorBlock.confirmKind : priorOverlay?.confirmKind) || event.confirm_kind === "external_handoff_review");
         if (event.type === "confirm.request" && /当前会话绑定到 local_managed 演化范围/.test(event.preview)) {
           shellDevFeedback("请切回当前会话，在确认卡中核对 owned_paths 并授权。", "busy");
         }
@@ -8982,6 +9128,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         renderConfirmGlass();
         syncPendingConfirmComposerHint();
         syncWorkingVisual();
+        if (event.type === "confirm.done" && externalFinalization) scheduleExternalHandoffPendingRefresh(chat.model.sessionId);
         if (event.type === "confirm.done" && currentWorkOverviewOpen) {
           requestAnimationFrame(() => {
             requestAnimationFrame(() => sizeCurrentWorkPopover());
@@ -8993,6 +9140,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           });
         }
         break;
+      }
 
       case "error": {
         const rawMessage = String(event.message || "").trim();

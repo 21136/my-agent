@@ -130,3 +130,167 @@ def test_dedicated_session_resolves_title_and_executes_directly_under_shared_hos
     assert seen["commit"] == candidate.commit and seen["image"] == Auto.policy.test_image
     assert previews == ["External handoff: candidate\nExact projected diff follows: exact reviewed diff"]
     assert previews[0].count("External handoff:") == 1
+
+
+
+def test_external_review_list_and_dismiss_use_rpc_correlation_not_internal_request_id(tmp_path):
+    import threading
+    from pathlib import Path
+    from server import WsBridge
+    from session import Session, SessionMeta
+    from self_evolution_external_review_store import ExternalHandoffReviewStore
+
+    session = Session("same-session", tmp_path, "", SessionMeta(), [], None)
+    store = ExternalHandoffReviewStore(tmp_path / "reviews.sqlite3")
+    internal_id = "00000000-0000-4000-8000-000000000011"
+    rpc_id = "00000000-0000-4000-8000-000000000012"
+    commit = "a" * 40
+    store.save_pending(session.conversation_id, internal_id, commit, "Candidate")
+    store.mark_pending(session.conversation_id, internal_id, commit)
+
+    handler = object.__new__(__import__("server").WsSessionHandler)
+    handler._auto_stable_launcher = True
+    handler.self_evolution_auto_token = "b" * 64
+    handler._external_handoff_review_store = store
+    handler._uses_dedicated_evolution_chat = lambda: True
+    events = []
+    bridge = WsBridge(emit=events.append, paths=None)
+    bridge._session_provider = lambda: session
+
+    handler._dispatch_external_review_inline(
+        {"type": "external_handoff.review.list", "session_id": session.conversation_id, "request_id": rpc_id},
+        bridge,
+    )
+    pending = next(event for event in events if event["type"] == "external_handoff.review.pending")
+    assert pending == {"type": "external_handoff.review.pending", "session_id": session.conversation_id,
+                       "request_id": rpc_id, "items": [{"commit": commit, "title": "Candidate"}]}
+    assert internal_id not in repr(pending)
+
+    events.clear()
+    handler._dispatch_external_review_inline(
+        {"type": "external_handoff.review.dismiss", "session_id": session.conversation_id,
+         "request_id": rpc_id, "commit": commit}, bridge,
+    )
+    result = next(event for event in events if event["type"] == "external_handoff.review.result")
+    assert result["request_id"] == rpc_id and result["status"] == "ok"
+    assert store.list_pending(session.conversation_id) == ()
+
+
+def test_external_review_defer_is_bound_to_current_confirm_and_never_grants_y(tmp_path):
+    import threading
+    from server import WsBridge
+
+    session_id = "same-session"
+    confirm_id = "00000000-0000-4000-8000-000000000021"
+    bridge = WsBridge(emit=lambda _event: None, paths=None)
+    bridge._pending_confirm_id = confirm_id
+    bridge._external_handoff_review_confirmation = (session_id, confirm_id)
+
+    assert bridge.defer_external_handoff_review(session_id, confirm_id)
+    assert bridge._confirm_queue.get_nowait() == (confirm_id, "defer")
+    assert not bridge.defer_external_handoff_review(session_id, "00000000-0000-4000-8000-000000000022")
+
+
+
+def test_resume_uses_trusted_stable_root_not_distinct_sandbox(monkeypatch, tmp_path):
+    import asyncio
+    import server
+    from server import WsBridge
+    from session import Session, SessionMeta
+    from self_evolution_external_review_store import ExternalHandoffReviewStore
+
+    stable = tmp_path / "installed-stable"
+    sandbox = tmp_path / "registered-sandbox"
+    stable.mkdir()
+    sandbox.mkdir()
+    monkeypatch.setattr(server, "_AGENT_CORE", stable / "agent-core")
+    monkeypatch.setattr(server, "TURN_LOCK", asyncio.Lock())
+    session = Session("resume-session", tmp_path, "", SessionMeta(), [], None)
+    store = ExternalHandoffReviewStore(tmp_path / "reviews.sqlite3")
+    commit = "c" * 40
+    internal_id = "00000000-0000-4000-8000-000000000031"
+    rpc_id = "00000000-0000-4000-8000-000000000032"
+    store.save_pending(session.conversation_id, internal_id, commit, "Exact candidate")
+    store.mark_pending(session.conversation_id, internal_id, commit)
+
+    candidate = types.SimpleNamespace(commit=commit, title="Exact candidate")
+    roots = []
+    monkeypatch.setitem(sys.modules, "self_evolution_external_handoff", types.SimpleNamespace(
+        list_external_candidates=lambda root: roots.append(("list", root)) or (candidate,),
+        promote_external_candidate=lambda root, _commit, **_kwargs: (
+            roots.append(("promote", root)) or types.SimpleNamespace(
+                status="no_change", detail="already present", commit=None,
+            )
+        ),
+    ))
+    handler = server.WsSessionHandler.__new__(server.WsSessionHandler)
+    handler.paths = types.SimpleNamespace(agent_root=sandbox, data=tmp_path)
+    handler._auto_stable_launcher = True
+    handler.self_evolution_auto_token = "d" * 64
+    handler._external_handoff_review_store = store
+    handler._uses_dedicated_evolution_chat = lambda: True
+    handler._new_self_evolution_auto = lambda *_args, **_kwargs: types.SimpleNamespace(
+        policy=types.SimpleNamespace(test_image="sha256:" + "e" * 64),
+    )
+    monkeypatch.setattr(server, "session_history_event", lambda _session: {"type": "session.history"})
+    session.append_message_durable = lambda _message: None
+    events = []
+    bridge = WsBridge(emit=events.append, paths=None)
+    bridge._session_provider = lambda: session
+    repl = types.SimpleNamespace(session=session)
+
+    asyncio.run(handler._dispatch_external_review_resume(
+        {"type": "external_handoff.review.resume", "session_id": session.conversation_id,
+         "request_id": rpc_id, "commit": commit}, repl, bridge,
+    ))
+
+    assert roots == [("list", stable), ("promote", stable)]
+    result = next(event for event in events if event["type"] == "external_handoff.review.result")
+    assert result["request_id"] == rpc_id and result["status"] == "ok"
+    assert [row.commit for row in store.list_pending(session.conversation_id)] == [commit]
+
+
+
+def test_external_review_timeout_preserves_pending_row_and_uses_specific_notice(tmp_path):
+    import json
+    from server import WsBridge
+    from session import Session, SessionMeta
+    from self_evolution_external_handoff import EXTERNAL_HANDOFF_REVIEW_PREFIX
+    from self_evolution_external_review_store import ExternalHandoffReviewStore
+
+    session = Session("timeout-session", tmp_path, "", SessionMeta(), [], None)
+    events = []
+    bridge = WsBridge(emit=events.append, paths=None, confirm_timeout=0.02)
+    bridge._session_provider = lambda: session
+    bridge.lifecycle_conversation_id = session.conversation_id
+    assert bridge.begin_turn(mode="external_handoff_review")
+    commit = "f" * 40
+    preview = EXTERNAL_HANDOFF_REVIEW_PREFIX + json.dumps({
+        "commit": commit, "title": "Candidate", "check": "isolated_syntax_only",
+        "files": [{"path": "agent-core/a.py", "operation": "modified", "diff": "--- a\n+++ b\n"}],
+    })
+    store = ExternalHandoffReviewStore(tmp_path / "reviews.sqlite3")
+
+    assert not bridge.confirm_external_handoff_review(
+        preview, session=session, commit=commit, title="Candidate", store=store,
+    )
+    rows = store.list_pending(session.conversation_id)
+    assert len(rows) == 1 and rows[0].commit == commit
+    assert any("外部候选确认超时" in event.get("text", "") and "保留" in event.get("text", "")
+               for event in events if event.get("type") == "notice")
+    assert not any(event.get("type") == "confirm.request" and event.get("allow_approve_all")
+                   for event in events)
+
+
+def test_ordinary_confirmation_timeout_notice_remains_unchanged(tmp_path):
+    from server import WsBridge
+    from session import Session, SessionMeta
+
+    session = Session("ordinary-timeout", tmp_path, "", SessionMeta(), [], None)
+    events = []
+    bridge = WsBridge(emit=events.append, paths=None, confirm_timeout=0.02)
+    bridge._session_provider = lambda: session
+    bridge.lifecycle_conversation_id = session.conversation_id
+    assert bridge.begin_turn(mode="ordinary")
+    assert bridge.confirm_with_receipt("ordinary preview", False)[0] == "n"
+    assert any(event.get("text") == "确认超时，已跳过" for event in events if event.get("type") == "notice")

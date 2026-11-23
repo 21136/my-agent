@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import difflib
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -25,6 +26,7 @@ _MAX_TOTAL_BYTES = 4 * 1024 * 1024
 _MAX_APPROVAL_BYTES = 2 * 1024 * 1024
 _MAX_TITLE_BYTES = 240
 _MAX_DIAGNOSTIC_BYTES = 512
+EXTERNAL_HANDOFF_REVIEW_PREFIX = "MY_AGENT_EXTERNAL_HANDOFF_REVIEW_V1\n"
 _SHA_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 _SOURCE_PATH = re.compile(r"agent-core/[A-Za-z0-9_][A-Za-z0-9_.-]*\.py\Z")
 _TEST_PATH = re.compile(r"agent-core/tests/test_[A-Za-z0-9_][A-Za-z0-9_.-]*\.py\Z")
@@ -45,6 +47,7 @@ class ExternalHandoffResult:
     status: str
     detail: str
     commit: str | None = None
+    retain_review: bool = False
 
 
 def _promoter(root: Path) -> StablePromoter:
@@ -200,37 +203,58 @@ def _tree_entry(promoter: StablePromoter, root: Path, commit: str, path: str):
     return mode, data
 
 
-def _approval_text(title: str, commit: str, projected: Mapping[str, tuple[str, bytes]], baseline: Mapping[str, bytes], diagnostic: str) -> str:
-    lines = [
-        f"External handoff: {title}",
-        f"Candidate commit: {commit}",
-        "Verification scope: isolated syntax check only; candidate code and business tests were not executed.",
-        f"Verifier: {diagnostic}",
-        "Exact projected diff follows (complete, untruncated):",
-        "",
-    ]
-    diff_lines: list[str] = []
-    for path in sorted(projected):
-        before = baseline.get(path, b"").decode("utf-8", "strict").splitlines(keepends=True)
-        after = projected[path][1].decode("utf-8", "strict").splitlines(keepends=True)
-        file_diff = difflib.unified_diff(
-            before, after, fromfile=f"stable/{path}" if path in baseline else "/dev/null",
-            tofile=f"candidate/{path}", n=3, lineterm="\n",
-        )
-        for line in file_diff:
-            if not line.endswith("\n"):
-                diff_lines.append(line + "\n")
-                diff_lines.append("\\ No newline at end of file\n")
-            else:
-                diff_lines.append(line)
-    diff = "".join(diff_lines)
-    if not diff:
+def _file_diff(path: str, operation: str, before: bytes | None, after: bytes) -> str:
+    old_lines = (before or b"").decode("utf-8", "strict").splitlines(keepends=True)
+    new_lines = after.decode("utf-8", "strict").splitlines(keepends=True)
+    parts = difflib.unified_diff(
+        old_lines, new_lines,
+        fromfile="/dev/null" if operation == "added" else f"a/{path}",
+        tofile=f"b/{path}", n=3, lineterm="\n",
+    )
+    output: list[str] = []
+    for line in parts:
+        if line.endswith("\n"):
+            output.append(line)
+        else:
+            output.extend((line + "\n", "\\ No newline at end of file\n"))
+    result = "".join(output)
+    if not result:
         raise _Blocked("candidate projection has no displayable diff")
-    _reject_invisible(diff, allow_lines=True)
-    body = "\n".join(lines) + diff
-    if len(body.encode("utf-8")) > _MAX_APPROVAL_BYTES:
+    _reject_invisible(result, allow_lines=True)
+    return result
+
+
+def _review_document(
+    commit: str,
+    title: str,
+    files: Mapping[str, tuple[str, bytes | None, bytes]],
+) -> str:
+    _checked_title(title)
+    if not _SHA_RE.fullmatch(commit) or not files or len(files) > _MAX_FILES:
+        raise _Blocked("external review identity or file set is invalid")
+    rows = []
+    for path in sorted(files):
+        operation, before, after = files[path]
+        if not _valid_path(path) or operation not in {"added", "modified"}:
+            raise _Blocked("external review contains an unsupported file")
+        if (operation == "added") != (before is None):
+            raise _Blocked("external review operation does not match its trusted projection")
+        rows.append({"path": path, "operation": operation,
+                     "diff": _file_diff(path, operation, before, after)})
+    payload = {"commit": commit, "title": title, "check": "isolated_syntax_only", "files": rows}
+    document = EXTERNAL_HANDOFF_REVIEW_PREFIX + json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+    )
+    if len(document.encode("utf-8")) > _MAX_APPROVAL_BYTES:
         raise _Blocked("exact approval diff exceeds the display bound")
-    return body
+    return document
+
+
+def _review_files(projected: Mapping[str, tuple[str, bytes]], baseline: Mapping[str, bytes]):
+    return {
+        path: ("modified" if path in baseline else "added", baseline.get(path), content)
+        for path, (_mode, content) in projected.items()
+    }
 
 
 def _safe_diagnostic(value: object) -> str:
@@ -368,7 +392,7 @@ def promote_external_candidate(
         if cancelled():
             raise _Cancelled()
         verification_detail = _safe_diagnostic(getattr(verification, "summary", "isolated syntax check passed"))
-        approval_text = _approval_text(title, candidate.commit, projected, baseline, verification_detail)
+        approval_text = _review_document(candidate.commit, title, _review_files(projected, baseline))
         if not callable(approve):
             raise _Blocked("final approval callback is unavailable")
         try:
@@ -385,7 +409,9 @@ def promote_external_candidate(
         return ExternalHandoffResult("promoted", "verified external handoff promoted", stable_commit)
     except _Cancelled:
         return ExternalHandoffResult("blocked", "external handoff cancelled")
-    except (_Blocked, _Drift) as exc:
+    except _Drift as exc:
+        return ExternalHandoffResult("blocked", StablePromoter._safe_detail(exc), retain_review=True)
+    except _Blocked as exc:
         return ExternalHandoffResult("blocked", StablePromoter._safe_detail(exc))
     except Exception as exc:
         return ExternalHandoffResult("failed", StablePromoter._safe_detail(exc))

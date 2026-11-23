@@ -286,6 +286,8 @@ export type ServerEvent =
   | { type: "chat.error"; request_id: string; work_run_id: string; session_id: string; code: string; message: string }
   | { type: "chat.cancel.result"; request_id: string; accepted: boolean }
   | { type: "execution.stop.result"; run_id?: string; accepted: boolean }
+  | { type: "external_handoff.review.pending"; session_id: string; request_id?: string; items: Array<{ commit: string; title: string }> }
+  | { type: "external_handoff.review.result"; session_id: string; request_id: string; action: "resume" | "dismiss" | "defer"; status: "ok" | "blocked"; message: string }
   | { type: "work.instruction.state"; request_id: string; run_id: string; session_id: string; state: "queued" | "delivered" | "undelivered"; reason?: string; delivery_stage?: "next_model_request_context" }
   | { type: "companion.orchestration.state"; request_id: string; run_id: string; session_id: string; state: "dispatching" | "active" | "undelivered"; reason?: string }
   | WorkCardPresentEvent
@@ -402,8 +404,8 @@ export type ServerEvent =
   | { type: "notice"; text: string }
   | { type: "work-record.post-turn.result"; session_id: string; request_id: string; outcome: "recorded" | "already_recorded" | "not_recorded" | "append_not_allowed" | "uncertain"; message?: string }
   | { type: "error"; message: string }
-  | { type: "confirm.request"; request_id: string; preview: string; allow_approve_all: boolean; run_id?: string; confirm_kind?: "work_record_post_turn"; confirm_subtype?: "work_record_reply_excerpt" | "work_record_auto_candidate" | "project_worker_requirement_verification"; work_record_candidate?: unknown; project_worker_verification?: unknown; session_id?: string }
-  | { type: "confirm.done"; request_id: string; choice: string; run_id?: string; confirm_kind?: "work_record_post_turn"; confirm_subtype?: "work_record_reply_excerpt" | "work_record_auto_candidate" | "project_worker_requirement_verification"; work_record_candidate?: unknown; project_worker_verification?: unknown; session_id?: string }
+  | { type: "confirm.request"; request_id: string; preview: string; allow_approve_all: boolean; run_id?: string; confirm_kind?: "work_record_post_turn" | "external_handoff_review"; confirm_subtype?: "work_record_reply_excerpt" | "work_record_auto_candidate" | "project_worker_requirement_verification"; work_record_candidate?: unknown; project_worker_verification?: unknown; session_id?: string }
+  | { type: "confirm.done"; request_id: string; choice: string; run_id?: string; confirm_kind?: "work_record_post_turn" | "external_handoff_review"; confirm_subtype?: "work_record_reply_excerpt" | "work_record_auto_candidate" | "project_worker_requirement_verification"; work_record_candidate?: unknown; project_worker_verification?: unknown; session_id?: string }
   | { type: "activity.update"; text: string; run_id?: string }
   | { type: "tool.start"; tool: string; call_id: string; summary: string; run_id?: string }
   | {

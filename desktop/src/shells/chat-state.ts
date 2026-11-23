@@ -1,5 +1,6 @@
 import type { ExecutionStateName, ServerEvent } from "../api/ws";
 import { parseProjectWorkerVerification, parseWorkRecordAutoCandidate } from "./unified/confirm-preview";
+import { requiresExternalHandoffReview, parseExternalHandoffReview } from "./unified/external-handoff-review";
 import {
   isCompanionOrchestrationOnlyChatText,
   polishSystemNoticeText,
@@ -55,7 +56,7 @@ export type ChatBlock =
   | (ProcessActivityBlock & { kind: "process" })
   | {
       kind: "confirm";
-      confirmKind?: "work_record_post_turn" | "project_worker_requirement_verification";
+      confirmKind?: "work_record_post_turn" | "project_worker_requirement_verification" | "external_handoff_review";
       confirmSubtype?: "work_record_reply_excerpt" | "work_record_auto_candidate" | "project_worker_requirement_verification";
       workRecordCandidate?: unknown;
       projectWorkerVerification?: unknown;
@@ -81,6 +82,7 @@ export type ConfirmOverlay = {
   requestId: string;
   preview: string;
   allowApproveAll: boolean;
+  confirmKind?: "work_record_post_turn" | "external_handoff_review";
   resolved?: string;
 };
 
@@ -485,8 +487,13 @@ export function canSubmitOrdinaryConfirm(
 ): boolean {
   const activeId = resolveActiveOrdinaryConfirmRequestId(model);
   if (!activeId || requestId !== activeId) return false;
-  if (model.confirmOverlay?.requestId === activeId) {
-    return !model.confirmOverlay.resolved;
+  const overlay = model.confirmOverlay?.requestId === activeId ? model.confirmOverlay : null;
+  const activeBlock = model.blocks.find((item) => item.kind === "confirm" && item.requestId === activeId);
+  const activePreview = overlay?.preview ?? (activeBlock?.kind === "confirm" ? activeBlock.preview : "");
+  const activeKind = overlay?.confirmKind ?? (activeBlock?.kind === "confirm" ? activeBlock.confirmKind : undefined);
+  if (requiresExternalHandoffReview(activePreview, activeKind) && !parseExternalHandoffReview(activePreview)) return false;
+  if (overlay) {
+    return !overlay.resolved;
   }
   const block = model.blocks.find(
     (item) => item.kind === "confirm" && item.requestId === activeId,
@@ -521,6 +528,7 @@ function rehydrateOrdinaryConfirmOverlay(model: ChatSessionModel): void {
       requestId: block.requestId,
       preview: block.preview,
       allowApproveAll: block.allowApproveAll,
+      ...(block.confirmKind === "external_handoff_review" ? { confirmKind: block.confirmKind } : {}),
       ...(block.resolved ? { resolved: block.resolved } : {}),
     };
     break;
@@ -1019,6 +1027,17 @@ export function createChatSession(
   }
 
   function submitConfirm(requestId: string, choice: "y" | "n" | "a"): boolean {
+    if (choice !== "n") {
+      const candidate = model.confirmOverlay?.requestId === requestId
+        ? model.confirmOverlay.preview
+        : model.blocks.find((item) => item.kind === "confirm" && item.requestId === requestId)?.kind === "confirm"
+          ? (model.blocks.find((item) => item.kind === "confirm" && item.requestId === requestId) as Extract<ChatBlock, { kind: "confirm" }>).preview
+          : "";
+      const candidateBlock = model.blocks.find((item) => item.kind === "confirm" && item.requestId === requestId);
+      const candidateKind = model.confirmOverlay?.requestId === requestId ? model.confirmOverlay.confirmKind : candidateBlock?.kind === "confirm" ? candidateBlock.confirmKind : undefined;
+      if (requiresExternalHandoffReview(candidate, candidateKind)
+        && (choice === "a" || !parseExternalHandoffReview(candidate))) return false;
+    }
     const verification = requirementVerificationConfirmations.get(requestId);
     if (verification) {
       const block = model.blocks.find((item) => item.kind === "confirm" && item.requestId === requestId);
@@ -2094,6 +2113,7 @@ export function createChatSession(
           requestId: event.request_id,
           preview: event.preview,
           allowApproveAll: event.allow_approve_all,
+          ...(event.confirm_kind === "external_handoff_review" ? { confirmKind: event.confirm_kind } : {}),
         };
         model.confirmOverlay = overlay;
         syncOrdinaryConfirmPending(model);
@@ -2103,6 +2123,7 @@ export function createChatSession(
             requestId: overlay.requestId,
             preview: overlay.preview,
             allowApproveAll: overlay.allowApproveAll,
+            ...(overlay.confirmKind ? { confirmKind: overlay.confirmKind } : {}),
           });
         }
         hooks.onConfirmRequest?.(currentTurnIndex(), overlay);
@@ -2223,4 +2244,3 @@ export function createChatSession(
     handleEvent,
   };
 }
-

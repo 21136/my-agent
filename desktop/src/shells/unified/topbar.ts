@@ -18,6 +18,8 @@ export interface TopbarState {
   headerCtas: HeaderNextStepAction[];
   currentWorkOverview?: CurrentWorkOverviewPanel;
   autoRecognition?: { enabled: boolean; pending: boolean; available: boolean; error: boolean };
+  externalHandoffPendingCount?: number;
+  externalHandoffPendingTitle?: string;
 }
 
 export type TopbarHandlers = {
@@ -113,9 +115,10 @@ export function renderTopbarV2(container: HTMLElement, state: TopbarState, handl
     ? `<div class="unified-header-ctas">${state.headerCtas.map(item => `<button type="button" class="unified-btn${item.accent ? " unified-btn-accent" : ""} unified-header-cta" data-action="${escapeHtml(item.action)}">${escapeHtml(item.label)}</button>`).join("")}</div>`
     : "";
 
-  if (proposal) {
-    const proposalLabel = proposal.summary || proposal.proposal_id;
-    const context = `<span class="unified-topbar-context-text">${state.proposals.length} 条待处理 · ${escapeHtml(proposalLabel)}</span><button type="button" class="unified-btn unified-btn-accent unified-topbar-proposal-btn" id="unified-open-proposal">去处理</button>`;
+  if (proposal || (state.externalHandoffPendingCount ?? 0) > 0) {
+    const proposalLabel = proposal ? (proposal.summary || proposal.proposal_id) : `外部交接：${state.externalHandoffPendingTitle || "继续审核"}`;
+    const pendingCount = state.proposals.length + (state.externalHandoffPendingCount ?? 0);
+    const context = `<span class="unified-topbar-context-text">${pendingCount} 条待处理 · ${escapeHtml(proposalLabel)}</span><button type="button" class="unified-btn unified-btn-accent unified-topbar-proposal-btn" id="unified-open-proposal">去处理</button>`;
     container.innerHTML = `${leading}<div class="unified-topbar-context is-proposal">${context}</div>${trailing}`;
   } else {
     if (!state.projectLabel && !state.contextLabel && !state.headerCtas.length && !handlers.onSelectTool && !overview?.visible) {

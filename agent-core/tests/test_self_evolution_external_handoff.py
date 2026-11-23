@@ -119,8 +119,14 @@ def test_promote_verifies_then_requires_exact_approval_and_preserves_unrelated_d
     assert verifier_calls[0][0] == "python:verified"
     assert verifier_calls[0][1] == {"agent-core/existing.py": b"VALUE = 1\n"}
     assert verifier_calls[0][2] == {"agent-core/existing.py": b"VALUE = 2\n"}
-    assert "syntax only; no execution" in prompts[0]
-    assert "-VALUE = 1" in prompts[0] and "+VALUE = 2" in prompts[0]
+    from self_evolution_external_handoff import EXTERNAL_HANDOFF_REVIEW_PREFIX
+    import json
+    assert prompts[0].startswith(EXTERNAL_HANDOFF_REVIEW_PREFIX)
+    review = json.loads(prompts[0][len(EXTERNAL_HANDOFF_REVIEW_PREFIX):])
+    assert review["check"] == "isolated_syntax_only"
+    assert review["files"][0]["path"] == "agent-core/existing.py"
+    assert "-VALUE = 1" in review["files"][0]["diff"]
+    assert "+VALUE = 2" in review["files"][0]["diff"]
     assert git(repo, "show", ":agent-core/other.py") == "STAGED = True"
     assert (repo / "agent-core" / "existing.py").read_bytes() == b"VALUE = 2\n"
     assert (repo / "untracked.txt").read_text(encoding="utf-8") == "keep\n"
@@ -269,8 +275,14 @@ def test_exact_approval_marks_missing_final_newline(repo: Path):
     )
 
     assert result.status == "blocked"
-    assert "-VALUE = 1\n" in prompts[0]
-    assert "+VALUE = 2\n\\ No newline at end of file\n" in prompts[0]
+    from self_evolution_external_handoff import EXTERNAL_HANDOFF_REVIEW_PREFIX
+    import json
+    assert prompts[0].startswith(EXTERNAL_HANDOFF_REVIEW_PREFIX)
+    review = json.loads(prompts[0][len(EXTERNAL_HANDOFF_REVIEW_PREFIX):])
+    diff = review["files"][0]["diff"]
+    assert "-VALUE = 1\n" in diff
+    assert "+VALUE = 2\n" in diff
+    assert r"\ No newline at end of file" in diff
 
 
 def test_five_path_projection_includes_added_test_file(repo: Path):
