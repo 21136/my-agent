@@ -464,16 +464,20 @@ def run_project_worker_model_loop(
 
                     model_cycle_started = time.perf_counter()
                     try:
-                        response = client.chat_confirmed_tools(
-                            messages,
-                            model_id=MODEL_ID,
-                            session_id=spec.conversation_id,
-                            scope=request_scope,
-                            tools=TOOL_DEFINITIONS,
-                            confirm_fn=timed_outbound_confirm,
-                            before_each=before_confirmed_post,
-                            on_request_attempt=record_post_attempt,
-                        )
+                        from llm_request_trace import model_request_scope
+
+                        with model_request_scope("project_worker", run_id=spec.live_run_id or None,
+                                                 cancel_event=cancel):
+                            response = client.chat_confirmed_tools(
+                                messages,
+                                model_id=MODEL_ID,
+                                session_id=spec.conversation_id,
+                                scope=request_scope,
+                                tools=TOOL_DEFINITIONS,
+                                confirm_fn=timed_outbound_confirm,
+                                before_each=before_confirmed_post,
+                                on_request_attempt=record_post_attempt,
+                            )
                     except LLMOutboundConfirmationError:
                         return _failure(spec, "blocked", "outbound_request_denied",
                                         requests=requests, tool_calls=tool_calls, writes=writes)

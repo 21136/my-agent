@@ -5500,9 +5500,12 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       const responseHtml = block.responseText
         ? renderMarkdown(block.responseText)
         : block.deliveryState === "delivered" ? "<span class=\"text-muted\">正在回复…</span>" : "";
-      const assistantHtml = block.deliveryState === "delivered" || block.deliveryState === "done"
+      const interruptedLabel = block.deliveryState === "interrupted"
+        ? ` <small class="unified-message-persistence" role="status">回复未完整收到</small>`
+        : "";
+      const assistantHtml = block.deliveryState === "delivered" || block.deliveryState === "done" || block.deliveryState === "interrupted"
         ? `<article class="unified-turn unified-turn-assistant parallel-chat-response">
-            <div class="unified-turn-label">助手${block.deliveryState === "delivered" ? ` <button type="button" class="unified-inline-action" data-parallel-chat-cancel="${escapeHtml(block.requestId)}" ${block.cancelRequested ? "disabled" : ""}>${block.cancelRequested ? "取消中…" : "取消聊天"}</button>` : ""}</div>
+            <div class="unified-turn-label">助手${interruptedLabel}${block.deliveryState === "delivered" ? ` <button type="button" class="unified-inline-action" data-parallel-chat-cancel="${escapeHtml(block.requestId)}" ${block.cancelRequested ? "disabled" : ""}>${block.cancelRequested ? "取消中…" : "取消聊天"}</button>` : ""}</div>
             <div class="unified-turn-body unified-markdown">${responseHtml}</div>
           </article>`
         : "";
@@ -8912,7 +8915,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       case "chat.cancel.result":
         if (!chat.handleEvent(event)) break;
         if (event.type === "chat.start") setStatus("后台已判定为对话；回复仍在当前会话中");
-        else if (event.type === "chat.done") setStatus("对话回复完成；后台工作继续");
+        else if (event.type === "chat.done") setStatus(event.finish_reason === "stream_incomplete" ? "后台工作继续" : "对话回复完成；后台工作继续");
         else if (event.type === "chat.error") setStatus(`消息处理失败：${event.message}；后台工作状态不变`);
         else if (event.type === "chat.cancel.result" && !event.accepted) setStatus("对话取消未被接受；后台工作不受影响");
         break;
@@ -8974,7 +8977,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         if (!chat.handleEvent(event)) break;
         if (["settled", "paused", "failed"].includes(event.state)) {
           setComposerEnabled(!chat.model.confirmPending);
-          if (!chat.model.confirmPending && event.finish_reason) setTurnEndStatus(event.finish_reason);
+          if (!chat.model.confirmPending && event.finish_reason) setTurnEndStatus(chat.model.executionFinishReason || event.finish_reason);
         }
         if (event.state !== "running") clearProjectWorkerProgressStatus();
         if (event.run_id) {
@@ -9003,8 +9006,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           projectState.lastTurnFinishReason = "";
           setStatus("处理中…");
         } else if (event.finish_reason) {
-          projectState.lastTurnFinishReason = event.finish_reason;
-          setTurnEndStatus(event.finish_reason);
+          projectState.lastTurnFinishReason = chat.model.executionFinishReason || event.finish_reason;
+          setTurnEndStatus(projectState.lastTurnFinishReason);
         }
         syncWorkingVisual();
         if (perspective === "project") renderSidebar();
@@ -9077,7 +9080,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           client.refreshProject();
         }
         if (!chat.model.cancelRequested && !chat.model.confirmPending) {
-          setStatus(chat.isWorking() ? "处理中…" : "就绪");
+          if (event.finish_reason === "stream_incomplete") setTurnEndStatus(event.finish_reason);
+          else setStatus(chat.isWorking() ? "处理中…" : "就绪");
         }
         syncWorkingVisual();
         break;
@@ -9098,8 +9102,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         scheduleExternalHandoffPendingRefresh(chat.model.sessionId);
         clearProjectWorkerProgressStatus();
         scheduleCurrentWorkOverviewRefresh();
-        projectState.lastTurnFinishReason = event.finish_reason || "";
-        setTurnEndStatus(event.finish_reason);
+        const finishReason = chat.model.executionFinishReason || event.finish_reason;
+        projectState.lastTurnFinishReason = finishReason || "";
+        setTurnEndStatus(finishReason);
         syncWorkingVisual();
         // Refresh doc list / open doc so Agent writes are visible.
         if (projectState.projectId) {

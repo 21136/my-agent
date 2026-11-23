@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import queue
 import re
 import sys
 import threading
@@ -28,6 +29,7 @@ from llm_models import (
     get_registry,
     is_tokeness_gateway,
 )
+from llm_request_trace import scoped_model_cancelled, trace_model_submission
 from paths import AgentPaths
 from tools.http_client import make_httpx_client
 
@@ -119,6 +121,18 @@ class LLMCancelledError(LLMError):
 
 class LLMNetworkError(LLMError):
     """Transport-level HTTP failure."""
+
+
+class LLMIncompleteStreamError(LLMError):
+    """An SSE response ended before its selected choice completed."""
+
+    REASONS = frozenset({"timeout", "network", "eof", "protocol"})
+
+    def __init__(self, reason: str) -> None:
+        if reason not in self.REASONS:
+            raise ValueError("invalid incomplete-stream reason")
+        self.reason = reason
+        super().__init__(f"LLM stream ended before completion ({reason})")
 
 
 class LLMApiError(LLMError):
@@ -470,7 +484,7 @@ class LLMClient:
                 pass
 
     def _raise_if_cancelled(self) -> None:
-        if self._cancel_event is not None and self._cancel_event.is_set():
+        if scoped_model_cancelled() or (self._cancel_event is not None and self._cancel_event.is_set()):
             raise LLMCancelledError("LLM request cancelled")
 
     def chat(
@@ -543,14 +557,17 @@ class LLMClient:
                 with self._active_response_lock:
                     self._active_client = client
                 try:
-                    if stream is None:
-                        response = client.post(url, headers=headers, json=payload)
-                        self._raise_if_cancelled()
-                        return self._parse_http_response(
-                            response,
-                            fallback_model=entry.id,
-                        )
-                    return self._chat_stream(client, url, headers, payload, stream, entry.id)
+                    with trace_model_submission(client, entry, check_cancel=self._raise_if_cancelled,
+                                                payload=payload) as observe_response:
+                        if stream is None:
+                            response = client.post(url, headers=headers, json=payload)
+                            observe_response(response)
+                            self._raise_if_cancelled()
+                            return self._parse_http_response(
+                                response,
+                                fallback_model=entry.id,
+                            )
+                        return self._chat_stream(client, url, headers, payload, stream, entry.id)
                 finally:
                     with self._active_response_lock:
                         if self._active_client is client:
@@ -563,6 +580,10 @@ class LLMClient:
         except httpx.HTTPError as exc:
             self._raise_if_cancelled()
             raise LLMNetworkError(str(exc)) from exc
+        except RuntimeError:
+            # Closing HTTPX during connect/send may raise a closed-client RuntimeError.
+            self._raise_if_cancelled()
+            raise
 
     def chat_confirmed_json(
         self,
@@ -696,15 +717,20 @@ class LLMClient:
                             "confirmed request authorization changed; no request was sent"
                         )
                 self._raise_if_cancelled()
-                response = client.post(
-                    endpoint_text,
-                    headers=headers,
-                    content=body,
-                    follow_redirects=False,
-                )
-                with self._active_response_lock:
-                    self._active_response = response
-                self._raise_if_cancelled()
+                with trace_model_submission(
+                    client, initial_entry, check_cancel=self._raise_if_cancelled,
+                    route="confirmed_json", payload=current_payload,
+                ) as observe_response:
+                    response = client.post(
+                        endpoint_text,
+                        headers=headers,
+                        content=body,
+                        follow_redirects=False,
+                    )
+                    observe_response(response)
+                    with self._active_response_lock:
+                        self._active_response = response
+                    self._raise_if_cancelled()
                 if 300 <= response.status_code < 400:
                     raise LLMOutboundRequestError(
                         "confirmed endpoint returned a redirect; it was not followed",
@@ -828,12 +854,17 @@ class LLMClient:
                         self._active_client = client
                     with client:
                         self._raise_if_cancelled()
-                        attempted += 1
-                        response = client.post(endpoint, headers={"Authorization": f"Bearer {key}",
-                            "Content-Type": "application/json"}, content=body, follow_redirects=False)
-                        with self._active_response_lock:
-                            self._active_response = response
-                        self._raise_if_cancelled()
+                        with trace_model_submission(
+                            client, initial, check_cancel=self._raise_if_cancelled,
+                            route="confirmed_batch", payload=payloads[index],
+                        ) as observe_response:
+                            attempted += 1
+                            response = client.post(endpoint, headers={"Authorization": f"Bearer {key}",
+                                "Content-Type": "application/json"}, content=body, follow_redirects=False)
+                            observe_response(response)
+                            with self._active_response_lock:
+                                self._active_response = response
+                            self._raise_if_cancelled()
                         if not 200 <= response.status_code < 300:
                             raise ValueError('provider status')
                         data = response.json()
@@ -1002,16 +1033,21 @@ class LLMClient:
                 self._raise_if_cancelled()
                 if on_request_attempt is not None:
                     on_request_attempt()
-                response = client.post(
-                    endpoint_text,
-                    headers={"Authorization": f"Bearer {current_api_key}",
-                             "Content-Type": "application/json"},
-                    content=body,
-                    follow_redirects=False,
-                )
-                with self._active_response_lock:
-                    self._active_response = response
-                self._raise_if_cancelled()
+                with trace_model_submission(
+                    client, initial_entry, check_cancel=self._raise_if_cancelled,
+                    route="confirmed_tools", payload=provider_payload,
+                ) as observe_response:
+                    response = client.post(
+                        endpoint_text,
+                        headers={"Authorization": f"Bearer {current_api_key}",
+                                 "Content-Type": "application/json"},
+                        content=body,
+                        follow_redirects=False,
+                    )
+                    observe_response(response)
+                    with self._active_response_lock:
+                        self._active_response = response
+                    self._raise_if_cancelled()
                 if 300 <= response.status_code < 400:
                     raise LLMOutboundRequestError(
                         "confirmed tool endpoint returned a redirect; it was not followed",
@@ -1081,12 +1117,14 @@ class LLMClient:
                         _extract_http_error(response),
                         status_code=response.status_code,
                     )
-                return _consume_sse_stream(
+                result = _consume_sse_stream(
                     response,
                     handlers=handlers,
                     fallback_model=fallback_model,
                     cancel_event=self._cancel_event,
                 )
+                self._raise_if_cancelled()
+                return result
             finally:
                 with self._active_response_lock:
                     if self._active_response is response:
@@ -1186,6 +1224,16 @@ def _parse_completion(data: dict[str, Any], *, fallback_model: str) -> LLMRespon
     )
 
 
+_SSE_TERMINAL_FINISH_REASONS = frozenset({
+    "stop", "length", "tool_calls", "function_call", "content_filter",
+    "end_turn", "max_tokens", "stop_sequence", "tool_use", "safety",
+    "recitation", "malformed_function_call",
+})
+_SSE_TOOL_FINISH_REASONS = frozenset({"tool_calls", "function_call", "tool_use"})
+_SSE_READER_QUEUE_SIZE = 32
+_SSE_TAIL_TIMEOUT_SEC = 0.35
+
+
 def _consume_sse_stream(
     response: httpx.Response,
     *,
@@ -1197,73 +1245,302 @@ def _consume_sse_stream(
     reasoning_parts: list[str] = []
     tool_calls: dict[int, dict[str, Any]] = {}
     finish_reason: str | None = None
+    done_received = False
     model = fallback_model
     usage: dict[str, Any] | None = None
     last_raw: dict[str, Any] = {}
+    visible_output = False
+    tail_started = False
+    tail_deadline = 0.0
+    reader_stop = threading.Event()
+    line_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=_SSE_READER_QUEUE_SIZE)
 
-    for line in response.iter_lines():
-        if cancel_event is not None and cancel_event.is_set():
-            raise LLMCancelledError("LLM request cancelled")
-        if not line or not line.startswith("data:"):
-            continue
-        payload = line[5:].strip()
-        if payload == "[DONE]":
-            break
+    def enqueue(item: tuple[str, Any]) -> bool:
+        while not reader_stop.is_set():
+            try:
+                line_queue.put(item, timeout=0.05)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def read_lines() -> None:
         try:
-            chunk = json.loads(payload)
+            for streamed_line in response.iter_lines():
+                if not enqueue(("line", streamed_line)):
+                    return
+        except BaseException as exc:
+            enqueue(("error", exc))
+        finally:
+            enqueue(("end", None))
+
+    reader = threading.Thread(target=read_lines, name="llm-sse-reader", daemon=True)
+    reader.start()
+
+    def reject_inconsistent_tail_item(item: tuple[str, Any]) -> None:
+        kind, value = item
+        if kind != "line" or not isinstance(value, str) or not value.startswith("data:"):
+            return
+        payload = value[5:].strip()
+        if payload == "[DONE]":
+            return
+        try:
+            event = json.loads(payload)
         except json.JSONDecodeError:
-            continue
-        if not isinstance(chunk, dict):
-            continue
-        last_raw = chunk
-        chunk_model = chunk.get("model")
-        if isinstance(chunk_model, str) and chunk_model.strip():
-            model = chunk_model.strip()
-        chunk_usage = chunk.get("usage")
-        if isinstance(chunk_usage, dict):
-            usage = chunk_usage
+            return  # Malformed optional tail metadata does not undo completion.
+        if not isinstance(event, dict) or not isinstance(event.get("choices"), list):
+            return
+        for candidate in event["choices"]:
+            if (not isinstance(candidate, dict)
+                    or (candidate.get("index") is not None
+                        and not (type(candidate.get("index")) is int
+                                 and candidate.get("index") == 0))):
+                continue
+            delta = candidate.get("delta")
+            message = candidate.get("message")
+            delta_tools = delta.get("tool_calls") if isinstance(delta, dict) else None
+            message_tools = message.get("tool_calls") if isinstance(message, dict) else None
+            if (delta_tools or message_tools):
+                raise LLMIncompleteStreamError("protocol")
+            late_reason = candidate.get("finish_reason")
+            if (isinstance(late_reason, str) and late_reason.strip()
+                    and late_reason.strip().casefold() != finish_reason):
+                raise LLMIncompleteStreamError("protocol")
+            break
 
-        choices = chunk.get("choices")
-        if not isinstance(choices, list) or not choices:
-            continue
-        choice = choices[0]
-        if not isinstance(choice, dict):
-            continue
-        reason = choice.get("finish_reason")
-        if isinstance(reason, str) and reason:
-            finish_reason = reason
+    try:
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise LLMCancelledError("LLM request cancelled")
+            if tail_started:
+                remaining = tail_deadline - time.monotonic()
+                if remaining <= 0:
+                    reader_stop.set()
+                    for _ in range(_SSE_READER_QUEUE_SIZE):
+                        try:
+                            reject_inconsistent_tail_item(line_queue.get_nowait())
+                        except queue.Empty:
+                            break
+                    break
+                wait = min(remaining, 0.05)
+            else:
+                wait = 0.05
+            try:
+                item_kind, item_value = line_queue.get(timeout=wait)
+            except queue.Empty:
+                continue
+            if cancel_event is not None and cancel_event.is_set():
+                raise LLMCancelledError("LLM request cancelled")
+            if tail_started and time.monotonic() >= tail_deadline:
+                reader_stop.set()
+                reject_inconsistent_tail_item((item_kind, item_value))
+                for _ in range(_SSE_READER_QUEUE_SIZE):
+                    try:
+                        reject_inconsistent_tail_item(line_queue.get_nowait())
+                    except queue.Empty:
+                        break
+                break
+            if item_kind == "end":
+                break
+            if item_kind == "error":
+                raise item_value
+            line = item_value
+            if not line or not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                done_received = True
+                break
+            try:
+                chunk = json.loads(payload)
+            except json.JSONDecodeError as exc:
+                if tail_started:
+                    continue  # Invalid optional tail data cannot undo a completed choice.
+                raise LLMIncompleteStreamError("protocol") from exc
+            if not isinstance(chunk, dict):
+                if tail_started:
+                    continue
+                raise LLMIncompleteStreamError("protocol")
+            last_raw = chunk
+            chunk_model = chunk.get("model")
+            if isinstance(chunk_model, str) and chunk_model.strip():
+                model = chunk_model.strip()
+            chunk_usage = chunk.get("usage")
+            if isinstance(chunk_usage, dict):
+                usage = chunk_usage
 
-        delta = choice.get("delta")
-        if not isinstance(delta, dict):
-            delta = {}
+            choices = chunk.get("choices")
+            if not isinstance(choices, list) or not choices:
+                continue
+            selected = None
+            for candidate in choices:
+                if not isinstance(candidate, dict):
+                    continue
+                index = candidate.get("index")
+                if index is None or (type(index) is int and index == 0):
+                    selected = candidate
+                    break
+            if selected is None:
+                continue
+            choice = selected
+            delta = choice.get("delta")
+            if not isinstance(delta, dict):
+                delta = {}
+            raw_tool_calls = delta.get("tool_calls")
+            if tail_started:
+                message = choice.get("message")
+                message_tool_calls = message.get("tool_calls") if isinstance(message, dict) else None
+                if raw_tool_calls or message_tool_calls:
+                    raise LLMIncompleteStreamError("protocol")
+                late_reason = choice.get("finish_reason")
+                if isinstance(late_reason, str) and late_reason.strip():
+                    if late_reason.strip().casefold() != finish_reason:
+                        raise LLMIncompleteStreamError("protocol")
+                continue  # Ignore other late fields; the selected finish is immutable.
 
-        reasoning_delta = _extract_reasoning_text(delta)
-        if reasoning_delta:
-            _append_reasoning_stream(reasoning_parts, handlers, reasoning_delta)
+            reason = choice.get("finish_reason")
+            recognized_terminal = isinstance(reason, str) and reason.strip().casefold() in _SSE_TERMINAL_FINISH_REASONS
+            if isinstance(reason, str) and reason and not recognized_terminal:
+                raise LLMIncompleteStreamError("protocol")
 
-        message = choice.get("message")
-        if isinstance(message, dict):
-            reasoning_message = _extract_reasoning_text(message)
-            if reasoning_message:
-                _append_reasoning_full_if_new(reasoning_parts, handlers, reasoning_message)
+            reasoning_delta = _extract_reasoning_text(delta)
+            if reasoning_delta:
+                _append_reasoning_stream(reasoning_parts, handlers, reasoning_delta)
+                visible_output = True
 
-        content_delta = delta.get("content")
-        if isinstance(content_delta, str) and content_delta:
-            content_parts.append(content_delta)
-            if handlers.on_content_delta is not None:
-                handlers.on_content_delta(content_delta)
+            message = choice.get("message")
+            if isinstance(message, dict):
+                reasoning_message = _extract_reasoning_text(message)
+                if reasoning_message:
+                    _append_reasoning_full_if_new(reasoning_parts, handlers, reasoning_message)
+                    visible_output = True
 
-        raw_tool_calls = delta.get("tool_calls")
-        if isinstance(raw_tool_calls, list):
-            _merge_stream_tool_calls(tool_calls, raw_tool_calls)
+            content_delta = delta.get("content")
+            if isinstance(content_delta, str) and content_delta:
+                content_parts.append(content_delta)
+                visible_output = True
+                if handlers.on_content_delta is not None:
+                    handlers.on_content_delta(content_delta)
+
+            if raw_tool_calls is not None and not isinstance(raw_tool_calls, list):
+                raise LLMIncompleteStreamError("protocol")
+            if isinstance(raw_tool_calls, list):
+                seen_delta_indices: set[int] = set()
+                for call_delta in raw_tool_calls:
+                    if not isinstance(call_delta, dict):
+                        raise LLMIncompleteStreamError("protocol")
+                    index = call_delta.get("index", 0)
+                    if type(index) is not int or index < 0 or index in seen_delta_indices:
+                        raise LLMIncompleteStreamError("protocol")
+                    seen_delta_indices.add(index)
+                    if "id" in call_delta and not isinstance(call_delta["id"], str):
+                        raise LLMIncompleteStreamError("protocol")
+                    if "type" in call_delta and call_delta["type"] != "function":
+                        raise LLMIncompleteStreamError("protocol")
+                    function_delta = call_delta.get("function")
+                    if function_delta is not None:
+                        if not isinstance(function_delta, dict):
+                            raise LLMIncompleteStreamError("protocol")
+                        if ("name" in function_delta
+                                and not isinstance(function_delta["name"], str)):
+                            raise LLMIncompleteStreamError("protocol")
+                        if ("arguments" in function_delta
+                                and not isinstance(function_delta["arguments"], str)):
+                            raise LLMIncompleteStreamError("protocol")
+                _merge_stream_tool_calls(tool_calls, raw_tool_calls)
+
+            if isinstance(message, dict):
+                message_content = message.get("content")
+                if isinstance(message_content, str) and message_content:
+                    streamed_content = "".join(content_parts)
+                    if message_content.startswith(streamed_content):
+                        content_tail = message_content[len(streamed_content):]
+                        if content_tail:
+                            content_parts.append(content_tail)
+                            visible_output = True
+                            if handlers.on_content_delta is not None:
+                                handlers.on_content_delta(content_tail)
+
+                message_tool_calls = message.get("tool_calls")
+                if isinstance(message_tool_calls, list):
+                    _merge_full_stream_tool_calls(tool_calls, message_tool_calls)
+                elif tool_calls:
+                    raise LLMApiError(
+                        "full assistant message omits streamed tool calls",
+                        status_code=200,
+                    )
+
+            if recognized_terminal:
+                finish_reason = reason.strip().casefold()
+                tail_started = True
+                tail_deadline = time.monotonic() + _SSE_TAIL_TIMEOUT_SEC
+    except httpx.TimeoutException as exc:
+        if cancel_event is not None and cancel_event.is_set():
+            raise LLMCancelledError("LLM request cancelled") from exc
+        if tail_started:
+            pass
+        elif visible_output:
+            raise LLMIncompleteStreamError("timeout") from exc
+        else:
+            raise
+    except httpx.HTTPError as exc:
+        if cancel_event is not None and cancel_event.is_set():
+            raise LLMCancelledError("LLM request cancelled") from exc
+        if tail_started:
+            pass
+        elif visible_output:
+            raise LLMIncompleteStreamError("network") from exc
+        else:
+            raise
+    except LLMApiError as exc:
+        if visible_output:
+            raise LLMIncompleteStreamError("protocol") from exc
+        raise
+    finally:
+        reader_stop.set()
+        close = getattr(response, "close", None)
+        if callable(close):
+            try:
+                close()
+            except (httpx.HTTPError, RuntimeError):
+                pass
+        reader.join(timeout=0.1)
 
     if cancel_event is not None and cancel_event.is_set():
         raise LLMCancelledError("LLM request cancelled")
 
+    if finish_reason is None and not done_received:
+        raise LLMIncompleteStreamError("protocol" if tool_calls else "eof")
+
     assembled_tool_calls = [tool_calls[idx] for idx in sorted(tool_calls)]
+    if assembled_tool_calls:
+        legacy_done_only = finish_reason is None and done_received
+        if finish_reason not in _SSE_TOOL_FINISH_REASONS and not legacy_done_only:
+            raise LLMIncompleteStreamError("protocol")
+        for call in assembled_tool_calls:
+            function = call.get("function")
+            arguments = function.get("arguments") if isinstance(function, dict) else None
+            if (not isinstance(call.get("id"), str) or not call["id"].strip()
+                    or call.get("type") != "function"
+                    or not isinstance(function, dict)
+                    or not isinstance(function.get("name"), str)
+                    or not function["name"].strip()):
+                raise LLMIncompleteStreamError("protocol")
+            try:
+                parsed_arguments = json.loads(arguments) if isinstance(arguments, str) else None
+            except json.JSONDecodeError as exc:
+                raise LLMIncompleteStreamError("protocol") from exc
+            if not isinstance(parsed_arguments, dict):
+                raise LLMIncompleteStreamError("protocol")
+
     content = "".join(content_parts) or None
     reasoning_content = "".join(reasoning_parts) or None
-    _raise_if_provider_error_content(content)
+    try:
+        _raise_if_provider_error_content(content)
+    except LLMApiError as exc:
+        if visible_output:
+            raise LLMIncompleteStreamError("protocol") from exc
+        raise
     return LLMResponse(
         model=model,
         content=content,
@@ -1273,6 +1550,80 @@ def _consume_sse_stream(
         raw=last_raw,
         reasoning_content=reasoning_content,
     )
+
+
+def _merge_full_stream_tool_calls(
+    accumulator: dict[int, dict[str, Any]],
+    calls: list[Any],
+) -> None:
+    """Merge a complete message only when it agrees with streamed calls."""
+    seen_indices: set[int] = set()
+    for order, item in enumerate(calls):
+        if not isinstance(item, dict) or not isinstance(item.get("function"), dict):
+            raise LLMApiError("invalid full-message tool call", status_code=200)
+        raw_index = item.get("index", order)
+        try:
+            index = int(raw_index)
+        except (TypeError, ValueError) as exc:
+            raise LLMApiError("invalid full-message tool call index", status_code=200) from exc
+        if index < 0 or index in seen_indices:
+            raise LLMApiError("ambiguous full-message tool call index", status_code=200)
+        seen_indices.add(index)
+
+        function = item["function"]
+        name = function.get("name")
+        arguments = function.get("arguments")
+        if not isinstance(name, str) or not name or not isinstance(arguments, str):
+            raise LLMApiError("invalid full-message tool call function", status_code=200)
+        call_id = item.get("id")
+        call_type = item.get("type")
+        if call_id is not None and not isinstance(call_id, str):
+            raise LLMApiError("invalid full-message tool call id", status_code=200)
+        if call_type is not None and not isinstance(call_type, str):
+            raise LLMApiError("invalid full-message tool call type", status_code=200)
+
+        current = accumulator.get(index)
+        if current is None:
+            accumulator[index] = {
+                "id": call_id or "",
+                "type": call_type or "function",
+                "function": {"name": name, "arguments": arguments},
+            }
+            continue
+
+        current_fn = current.get("function")
+        if not isinstance(current_fn, dict):
+            raise LLMApiError("invalid streamed tool call", status_code=200)
+        current_id = current.get("id")
+        current_type = current.get("type")
+        current_name = current_fn.get("name")
+        current_arguments = current_fn.get("arguments")
+        if call_id and current_id and call_id != current_id:
+            raise LLMApiError("full-message tool call conflicts with streamed tool call id", status_code=200)
+        if call_type and current_type and call_type != current_type:
+            raise LLMApiError("full-message tool call conflicts with streamed tool call type", status_code=200)
+        if current_name and current_name != name:
+            raise LLMApiError("full-message tool call conflicts with streamed tool call name", status_code=200)
+        if not isinstance(current_arguments, str):
+            raise LLMApiError("invalid streamed tool call arguments", status_code=200)
+        if arguments.startswith(current_arguments):
+            current_fn["arguments"] = arguments
+        elif not current_arguments.startswith(arguments):
+            raise LLMApiError("full-message tool call conflicts with streamed tool call arguments", status_code=200)
+        if call_id and not current_id:
+            current["id"] = call_id
+        if call_type:
+            current["type"] = call_type
+        if not current_name:
+            current_fn["name"] = name
+
+    missing_indices = set(accumulator) - seen_indices
+    if missing_indices:
+        raise LLMApiError(
+            "full-message tool calls omit streamed tool call(s): "
+            + ", ".join(str(index) for index in sorted(missing_indices)),
+            status_code=200,
+        )
 
 
 def _merge_stream_tool_calls(

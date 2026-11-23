@@ -1522,6 +1522,8 @@ class ToolExecutor:
     evolve_log: EvolveLog | None = None
     on_registry_reloaded: Callable[[], None] | None = field(default=None, repr=False)
     cancel_event: threading.Event | None = field(default=None, repr=False)
+    _explore_transport_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _explore_transport: Any | None = field(default=None, init=False, repr=False)
     evolution_client: Any | None = field(default=None, repr=False)
     project_worker_host_dispatch: Callable[[dict[str, Any]], ToolResult] | None = field(default=None, repr=False)
     dialogue_recall_host_dispatch: Callable[[dict[str, Any]], ToolResult] | None = field(default=None, repr=False)
@@ -3160,6 +3162,12 @@ class ToolExecutor:
         self._log_tool_call(name, arguments, result, confirm="skipped", started=started)
         return result
 
+    def cancel_active_explore(self) -> None:
+        with self._explore_transport_lock:
+            client = self._explore_transport
+        if client is not None:
+            client.cancel_current_request()
+
     def _run_explore_builtin(
         self,
         arguments: dict[str, Any],
@@ -3167,7 +3175,7 @@ class ToolExecutor:
         started: float,
     ) -> ToolResult:
         """Parent-invoked read-only explore subagent (Phase 48 · T-4802)."""
-        from subagent import SubagentRunner, explore_builtin_max_per_turn, format_subagent_overlay
+        from subagent import SubagentRunner, explore_builtin_max_per_turn, format_subagent_overlay, subagent_explore_max
 
         name = "explore"
         task = str(arguments.get("task") or "").strip()
@@ -3247,16 +3255,29 @@ class ToolExecutor:
                 ),
                 scaffold_tool_turn=bool(getattr(session, "scaffold_tool_turn", False)),
             )
-            runner = SubagentRunner(paths=paths_agent, evolve_log=self.evolve_log)
-            sub_result, did_continue = runner.run_explore_with_continue(
-                scoped_task,
-                session=session,
-                llm=LLMClient(),
-                confirm_fn=self.confirm_fn,
-                cancel_event=self.cancel_event,
-                max_rounds=max_rounds,
-                continue_already_used=self.session.explore_continue_used,
+            runner = SubagentRunner(
+                paths=paths_agent, evolve_log=self.evolve_log,
+                on_event=self.on_event, activity_call_id=call_id,
             )
+            client = LLMClient(paths=paths_agent)
+            with self._explore_transport_lock:
+                self._explore_transport = client
+            self.session.explore_builtin_calls += 1
+            try:
+                sub_result, did_continue = runner.run_explore_with_continue(
+                    scoped_task,
+                    session=session,
+                    llm=client,
+                    confirm_fn=self.confirm_fn,
+                    cancel_event=self.cancel_event,
+                    max_rounds=max_rounds if max_rounds is not None else min(6, subagent_explore_max()),
+                    # Return control to the main agent rather than silently doubling the wait.
+                    allow_continue=False,
+                )
+            finally:
+                with self._explore_transport_lock:
+                    if self._explore_transport is client:
+                        self._explore_transport = None
             if did_continue:
                 self.session.explore_continue_used = True
             if sub_result.hit_cap:
@@ -3290,7 +3311,6 @@ class ToolExecutor:
             self._log_tool_call(name, arguments, result, confirm="skipped", started=started)
             return result
 
-        self.session.explore_builtin_calls += 1
         self.session.subagent_overlay_pending = format_subagent_overlay(sub_result)
         result = tool_ok(
             name,

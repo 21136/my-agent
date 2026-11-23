@@ -34,6 +34,7 @@ from llm_client import (
     LLMCancelledError,
     LLMClient,
     LLMError,
+    LLMIncompleteStreamError,
     LLMNetworkError,
     LLMResponse,
     LLMTimeoutError,
@@ -1280,6 +1281,8 @@ _BUILTIN_DESCRIPTIONS: dict[str, str] = {
     "explore": (
         "Spawn read-only explore subagent with an explicit task string (paths and "
         "checkpoints). Parent must write scope, e.g. 只读 workspace/huiyi/src. "
+        "For a few known files or symbols, use direct read/search tools instead; only delegate when "
+        "independent discovery is warranted or requested. Prefer a small max_rounds for narrow scope. "
         "Not for doc/code drift — use deliverable_review instead."
     ),
     "run_project_workers": (
@@ -1792,7 +1795,7 @@ _BUILTIN_PARAMETERS: dict[str, dict[str, Any]] = {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 32,
-                "description": "Optional tool-round budget for explore subagent (default SUBAGENT cap)",
+                "description": "Optional explore tool-round budget (default up to 6; reports partial findings at the cap)",
             },
         },
         "required": ["task"],
@@ -4000,6 +4003,12 @@ class Agent:
 
     def request_cancel(self) -> None:
         self.cancel_event.set()
+        cancel_explore = getattr(self.executor, "cancel_active_explore", None)
+        if callable(cancel_explore):
+            try:
+                cancel_explore()
+            except Exception:
+                pass  # Still close the main and recall clients below.
         controller = self.work_record_recall_controller
         matcher = getattr(controller, "_semantic_matcher", None)
         matcher_client = getattr(matcher, "_client", None)
@@ -4306,7 +4315,7 @@ class Agent:
         checker_verdict: str | None = None
         checker_tool_rounds = 0
 
-        if finish_reason in {"cancelled", "timeout", "context_switched"}:
+        if finish_reason in {"cancelled", "timeout", "stream_incomplete", "context_switched"}:
             return final_text, finish_reason, checker_used, checker_verdict, checker_tool_rounds
         if not self._should_auto_spawn_checker():
             return final_text, finish_reason, checker_used, checker_verdict, checker_tool_rounds
@@ -4342,7 +4351,7 @@ class Agent:
 
         if is_terminal_harness(self.session.meta):
             return final_text
-        if finish_reason in {"cancelled", "timeout", "context_switched"}:
+        if finish_reason in {"cancelled", "timeout", "stream_incomplete", "context_switched"}:
             return final_text
         if not final_text:
             return final_text
@@ -4839,6 +4848,21 @@ class Agent:
                         had_progress=segment_messages_show_progress(
                             self.session.messages,
                             segment_start_index,
+                        ),
+                        qa_soft_reminder_injected=reminder_injected,
+                    )
+                except LLMIncompleteStreamError:
+                    if generated_review_attached_this_request:
+                        generated_review_notices.append("图片回看回复中断；按未查看处理，不会自动重发图片。")
+                        self._emit_turn_event({"type": "turn.notice", "level": "warn",
+                                               "text": generated_review_notices[-1]})
+                    return ToolLoopSegmentResult(
+                        final_text="",
+                        tool_rounds=tool_rounds,
+                        finish_reason="stream_incomplete",
+                        exceeded=False,
+                        had_progress=segment_messages_show_progress(
+                            self.session.messages, segment_start_index,
                         ),
                         qa_soft_reminder_injected=reminder_injected,
                     )
@@ -5694,13 +5718,13 @@ class Agent:
                 event = goal_rt.status_event()
                 if event is not None:
                     self._emit_turn_event(event)
-            if loop_result.finish_reason in {"cancelled", "timeout"}:
+            if loop_result.finish_reason in {"cancelled", "timeout", "stream_incomplete"}:
                 finish_reason = loop_result.finish_reason
                 if loop_result.final_text:
                     final_text = loop_result.final_text
                 if goal_rt is not None:
                     goal_rt.request_stop(
-                        "user" if loop_result.finish_reason == "cancelled" else "timeout"
+                        "user" if loop_result.finish_reason == "cancelled" else loop_result.finish_reason
                     )
                 break
 
@@ -5770,7 +5794,7 @@ class Agent:
             break
 
         if (
-            finish_reason not in {"cancelled", "timeout"}
+            finish_reason not in {"cancelled", "timeout", "stream_incomplete"}
             and total_tool_rounds >= total_max
             and not final_text
         ):
@@ -5787,7 +5811,7 @@ class Agent:
         goal_allows_ci_repair_continue = goal_rt is None or goal_rt.should_auto_continue()
         if (ci_repair_line and total_tool_rounds < total_max and goal_allows_ci_repair_continue
                 and finish_reason not in {
-                    "cancelled", "timeout", "error", "provider_error", "context_switched",
+                    "cancelled", "timeout", "stream_incomplete", "error", "provider_error", "context_switched",
                     "segment_cap_pause", "tool_loop_exceeded", "total_cap_exceeded",
                 }):
             self._mark_ci_repair_continuation()
@@ -5836,12 +5860,12 @@ class Agent:
 
         if goal_rt is not None:
             if (goal_rt.state is not None and goal_rt.state.stop_requested
-                    and finish_reason not in {"cancelled", "timeout"}):
+                    and finish_reason not in {"cancelled", "timeout", "stream_incomplete"}):
                 finish_reason = "stopped"
             multi_project_unverified = bool(
                 goal_rt.state is not None and goal_rt.state.multi_project_unverified
             )
-            if finish_reason in {"cancelled", "timeout", "stopped"}:
+            if finish_reason in {"cancelled", "timeout", "stream_incomplete", "stopped"}:
                 if goal_rt.state is not None and not goal_rt.state.stop_requested:
                     goal_rt.request_stop(
                         "user" if finish_reason == "cancelled" else finish_reason or "user"
@@ -6310,7 +6334,7 @@ class Agent:
             self._set_terminal_plan_phase("")
             self.session.subagent_overlay = None
 
-        if loop_result.finish_reason in {"cancelled", "timeout", "error", "provider_error", "context_switched"}:
+        if loop_result.finish_reason in {"cancelled", "timeout", "stream_incomplete", "error", "provider_error", "context_switched"}:
             self.session.save()
             return TurnResult(
                 assistant_text=loop_result.final_text or "",
@@ -6630,7 +6654,7 @@ class Agent:
                 notices = []
                 if outcome.storage_error:
                     notices.append("\u5de5\u4f5c\u4e8b\u9879\u5df2\u6309\u539f\u6d41\u7a0b\u5904\u7406\uff0c\u4f46\u8bb0\u5f55\u4fdd\u5b58\u6216\u7ed3\u679c\u767b\u8bb0\u5931\u8d25\uff1b\u6267\u884c\u72b6\u6001\u4e0e\u8bb0\u5f55\u72b6\u6001\u9700\u5206\u522b\u6838\u5bf9\u3002")
-                if turn.finish_reason in {"cancelled", "stopped", "timeout", "context_switched"}:
+                if turn.finish_reason in {"cancelled", "stopped", "timeout", "stream_incomplete", "context_switched"}:
                     notices.append("\u672c\u56de\u5408\u5df2\u505c\u6b62\uff0c\u53ef\u80fd\u5df2\u4ea7\u751f\u90e8\u5206\u526f\u4f5c\u7528\uff1b\u672a\u786e\u8ba4\u56de\u6eda\uff0c\u7ed3\u679c\u4fdd\u6301\u672a\u77e5\u3002")
                 if notices:
                     turn.assistant_text = (turn.assistant_text.rstrip() + "\n\n" + "\n".join(notices)).strip()
@@ -7900,6 +7924,7 @@ class Agent:
                     llm=self.llm,
                     confirm_fn=self.executor.confirm_fn,
                     continue_already_used=self.executor.session.explore_continue_used,
+                    cancel_event=self.cancel_event,
                 )
             except LLMError as exc:
                 self._emit_turn_event(
@@ -8021,7 +8046,7 @@ class Agent:
         subagent_tool_rounds: int,
     ) -> TurnResult:
         """Complete ask/recall parent short loop (T-702 / T-905)."""
-        if loop_result.finish_reason in {"cancelled", "timeout", "error", "provider_error", "context_switched"}:
+        if loop_result.finish_reason in {"cancelled", "timeout", "stream_incomplete", "error", "provider_error", "context_switched"}:
             self.session.save()
             return TurnResult(
                 assistant_text=loop_result.final_text or "",

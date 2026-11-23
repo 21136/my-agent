@@ -15,7 +15,7 @@ from websockets.asyncio.server import serve
 
 import agent as agent_module
 import server
-from llm_client import LLMApiError, LLMCancelledError, LLMNetworkError, LLMResponse
+from llm_client import LLMApiError, LLMCancelledError, LLMIncompleteStreamError, LLMNetworkError, LLMResponse
 from paths import AgentPaths
 from server import WsSessionHandler
 from session import create_new, load_session_for_harness
@@ -53,6 +53,9 @@ class _FixtureChatClient:
             if not self.cancel_event.wait(8):
                 raise AssertionError("fixture stream was not cancelled")
             raise LLMCancelledError("fixture stream cancelled")
+        if self.mode == "incomplete_stream":
+            self._emit(stream, "unfinished response without terminal frame")
+            raise LLMIncompleteStreamError("eof")
         if self.mode == "retry_then_complete":
             if self.calls == 1:
                 self._emit(stream, "retry attempt exact raw text")
@@ -152,6 +155,13 @@ def test_real_loopback_persists_each_failed_attempt_and_marks_partial_history(tm
                 assert interrupted_deltas == ["assistant partial exact raw text"]
                 assert interrupted["finish_reason"] == "cancelled"
 
+                clients[-1].set_mode("incomplete_stream")
+                partial_deltas, partial_result = await send_turn("ordinary incomplete stream user raw text")
+                assert partial_deltas == ["unfinished response without terminal frame"]
+                assert partial_result["finish_reason"] == "stream_incomplete"
+                assert partial_result["ok"] is False
+                assert clients[-1].calls == 1
+
                 clients[-1].set_mode("retry_then_complete")
                 retry_deltas, retry_result = await send_turn("ordinary retry user raw text")
                 assert retry_result["finish_reason"] == "stop"
@@ -177,6 +187,12 @@ def test_real_loopback_persists_each_failed_attempt_and_marks_partial_history(tm
             problems.append(f"cancelled fragment missing or altered: {interrupted_rows!r}")
         elif not _is_interrupted_stream(interrupted_rows[0]):
             problems.append("cancelled stream lacks incomplete marker")
+
+        stream_rows = _after_user(rows, "ordinary incomplete stream user raw text")
+        assert len(stream_rows) == 1
+        assert stream_rows[0]["content"] == "unfinished response without terminal frame"
+        assert _is_interrupted_stream(stream_rows[0])
+        assert stream_rows[0]["_host_internal"]["stream_finish_reason"] == "stream_incomplete"
 
         retry_rows = _after_user(rows, "ordinary retry user raw text")
         retry_assistants = [row for row in retry_rows if row.get("role") == "assistant"]

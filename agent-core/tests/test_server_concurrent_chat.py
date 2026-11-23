@@ -1072,3 +1072,32 @@ def test_staged_instruction_stopped_before_model_handoff_is_not_reported_deliver
                     and event.get("request_id") == request_id][-1]
         assert terminal["state"] == "undelivered"
         assert terminal["reason"] == "run_stopped_before_model_request"
+
+
+def test_parallel_stream_failure_keeps_partial_and_does_not_stop_main_run(monkeypatch):
+    from llm_client import LLMIncompleteStreamError
+
+    class IncompleteClient(_ParallelClient):
+        def chat(self, messages, *, stream=None, **kwargs):
+            if stream is None:
+                return super().chat(messages, stream=stream, **kwargs)
+            stream.on_content_delta('parallel partial text')
+            raise LLMIncompleteStreamError('eof')
+
+    with temporary_agent_paths() as paths:
+        monkeypatch.setattr(llm_client, 'LLMClient', IncompleteClient)
+        session, events, bridge, repl, handler = _active_fixture(paths)
+        request_id = str(uuid.uuid4())
+        asyncio.run(handler._handle_incoming({
+            'type': 'user.message', 'request_id': request_id,
+            'session_id': session.conversation_id, 'text': 'parallel question?',
+        }, repl, bridge))
+        terminal = [event for event in events if event['type'] in {'chat.done', 'chat.error'}]
+        assert len(terminal) == 1
+        assert terminal[0]['type'] == 'chat.done'
+        assert terminal[0]['text'] == 'parallel partial text'
+        assert terminal[0]['finish_reason'] == 'stream_incomplete'
+        assistant = session.messages[-1]
+        assert assistant['content'] == 'parallel partial text'
+        assert assistant['_host_internal']['stream_incomplete'] is True
+        assert bridge.lifecycle.snapshot().state == 'running'

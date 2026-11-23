@@ -112,7 +112,7 @@ from evolve import (
 )
 from llm_client import (
     HOST_INTERNAL_METADATA_KEY, LLMApiError, LLMCancelledError, LLMError,
-    LLMNetworkError, LLMTimeoutError, resolve_model_entry,
+    LLMIncompleteStreamError, LLMNetworkError, LLMTimeoutError, resolve_model_entry,
 )  # noqa: F401
 from llm_client import StreamHandlers
 from context import session_memory_event, validate_llm_model_switch
@@ -129,6 +129,7 @@ from runtime_guards import TurnWatchdog, stall_watchdog_sec, turn_wall_sec
 from incident_repair import STARTUP_VERSION as INCIDENT_RUNTIME_VERSION
 from session import Session, SessionError, ExploreResultWriteConflict, HarnessMismatchError, create_new, create_sandbox_evolution_session, emit_corruption_notices, list_session_summaries, load_session_for_harness, normalize_turn_mode, resume_desktop_or_create, session_banner_event, session_history_event, turn_mode_label, user_facing_session_error_message
 from tools.executor import build_confirm_preview
+from llm_request_trace import log_model_stop_requested, model_request_scope
 from request_timing import is_valid_user_request_id, log_main_request_timing
 
 try:
@@ -3204,6 +3205,7 @@ class WsBridge:
             if self.turn_watchdog is not None and self._turn_busy.is_set():
                 self.turn_watchdog.request_user_cancel()
             self.cancel_event.set()
+            log_model_stop_requested(snapshot.run_id)
             if self._turn_busy.is_set() and self._awaiting_input.is_set():
                 self._input_queue.put("")
             if self._turn_busy.is_set() and self._cancel_turn is not None:
@@ -3236,6 +3238,8 @@ class WsBridge:
             if self.turn_watchdog is not None and turn_busy:
                 self.turn_watchdog.request_user_cancel()
             self.cancel_event.set()
+            if changed and snapshot is not None:
+                log_model_stop_requested(snapshot.run_id)
             if turn_busy and self._awaiting_input.is_set():
                 self._input_queue.put("")
             if turn_busy and self._cancel_turn is not None:
@@ -5058,8 +5062,9 @@ def _auto_recognition_prepare(candidate: Any, bridge: WsBridge, state: dict[str,
     service = WorkRecordCaptureService(session=candidate.session, client=client, confirm=confirm,
                  host_binding_is_valid=valid, commit_critical_section=lambda: bridge._result_view_write_lock,
                  write_policy='create_or_append')
-    result = service.recognize_candidate(candidate.text, request_id=candidate.request_id,
-                                         track_run=True, defer_commit_until_terminal=True)
+    with model_request_scope("work_record", candidate.request_id, run_id=candidate.run_id, cancel_event=state['cancel_event']):
+        result = service.recognize_candidate(candidate.text, request_id=candidate.request_id,
+                                             track_run=True, defer_commit_until_terminal=True)
     return service, result, client.failed or (result.status == 'not_recorded' and not client._started)
 
 
@@ -5398,8 +5403,9 @@ def _execute_post_turn_candidate(candidate: _FrozenPostTurnCandidate, bridge: Ws
             host_binding_is_valid=lambda: bridge.post_turn_binding_is_valid(ticket, candidate.session),
             commit_critical_section=lambda: bridge._result_view_write_lock, write_policy='create_only',
         )
-        result = service.capture(candidate.text, request_id=candidate.request_id,
-                                 track_run=True, defer_commit_until_terminal=True)
+        with model_request_scope("work_record", candidate.request_id, run_id=candidate.run_id):
+            result = service.capture(candidate.text, request_id=candidate.request_id,
+                                     track_run=True, defer_commit_until_terminal=True)
         if result.status != 'awaiting_host_run' or result.prepared_capture is None:
             return result
         receipt = WorkRecordTerminalRunReceipt(
@@ -5929,6 +5935,8 @@ async def _run_line(
                 except Exception as exc:
                     if isinstance(exc, LLMCancelledError):
                         reason = "cancelled"
+                    elif isinstance(exc, LLMIncompleteStreamError):
+                        reason = "stream_incomplete"
                     elif isinstance(exc, LLMTimeoutError):
                         reason = "timeout"
                     elif isinstance(exc, (LLMApiError, LLMNetworkError)):
@@ -5974,7 +5982,13 @@ async def _run_line(
             finish_reason = bridge.resolve_cancel_finish_reason() or "cancelled"
             ok = False
         else:
-            agent_worker = asyncio.create_task(asyncio.to_thread(repl.handle_line, line))
+            # to_thread inherits this role, correlation, and cancellation guard;
+            # child models can change role without losing the parent identity.
+            with model_request_scope(
+                "main", timing_request_id, run_id=run_snapshot.run_id if run_snapshot is not None else None,
+                cancel_event=bridge.cancel_event,
+            ):
+                agent_worker = asyncio.create_task(asyncio.to_thread(repl.handle_line, line))
             try:
                 outcome = await asyncio.shield(agent_worker)
             except asyncio.CancelledError:
@@ -6000,7 +6014,7 @@ async def _run_line(
             candidates = getattr(bound_agent, "_current_dialogue_project_card_candidates", None)
             if type(candidates) is list:
                 bound_agent._current_dialogue_project_card_candidates = []
-                if finish_reason not in {"cancelled", "timeout", "error"}:
+                if finish_reason not in {"cancelled", "timeout", "stream_incomplete", "error"}:
                     project_ids: set[str] = set()
                     for candidate in candidates:
                         if (type(candidate) is dict
@@ -6022,7 +6036,7 @@ async def _run_line(
                             project_ids=tuple(sorted(project_ids)),
                             chat_delivery=chat_delivery,
                         )
-            if finish_reason in {"cancelled", "timeout"}:
+            if finish_reason in {"cancelled", "timeout", "stream_incomplete"}:
                 ok = False
                 repl.session.save()
             elif outcome == "stop":
@@ -6034,7 +6048,7 @@ async def _run_line(
                 after_turn_project_hooks(repl.session, paths, bridge.emit)
                 repl.session.save()
                 # Only this still-live turn's confirmed copies may be offered here.
-                if run_snapshot is not None and finish_reason not in {"cancelled", "timeout", "error"}:
+                if run_snapshot is not None and finish_reason not in {"cancelled", "timeout", "stream_incomplete", "error"}:
                     try:
                         from work_records import WorkRecordStore
                         _resume_linked_item_copy_cards(
@@ -6102,7 +6116,7 @@ async def _run_line(
         except Exception as notify_exc:
             _log_notification_failure("turn error notification failed", notify_exc)
     finally:
-        if stream_capture_enabled and finish_reason in {"cancelled", "timeout", "error", "provider_error"}:
+        if stream_capture_enabled and finish_reason in {"cancelled", "timeout", "stream_incomplete", "error", "provider_error"}:
             # bound_session is the immutable owner captured for this turn. Its
             # append path locks and version-checks the old Session even after a rebind.
             persist_streamed_content(finish_reason)
@@ -9571,12 +9585,13 @@ class WsSessionHandler:
                 "If an irreversible, external, or otherwise high-impact side effect is requested unclearly, choose clarify. "
                 "Do not answer the user and do not call tools. The final user message is the one to classify."
             )
-            response = await asyncio.to_thread(
-                client.chat,
-                [{"role": "system", "content": router_prompt}, *history,
-                 {"role": "user", "content": text}],
-                model=model, tools=[],
-            )
+            with model_request_scope("active_work_router"):
+                response = await asyncio.to_thread(
+                    client.chat,
+                    [{"role": "system", "content": router_prompt}, *history,
+                     {"role": "user", "content": text}],
+                    model=model, tools=[],
+                )
             if response.tool_calls or type(response.content) is not str:
                 return "clarify", "router_invalid_response"
             decision = json.loads(response.content)
@@ -9652,7 +9667,8 @@ class WsSessionHandler:
                          "message": "\u672c\u8fde\u63a5\u7684\u8bf7\u6c42\u53bb\u91cd\u5bb9\u91cf\u5df2\u8fbe\u4e0a\u9650\uff1b\u672c\u6761\u672a\u5904\u7406\u3002"})
             return
         bridge._active_message_seen_requests.add(request_id)
-        route, reason = await self._classify_active_work_message(text, session)
+        with model_request_scope("active_work_router", request_id, run_id=work_snapshot.run_id):
+            route, reason = await self._classify_active_work_message(text, session)
         current = self._active_work_run_for_session(bridge, session)
         if (current is None or current.run_id != work_snapshot.run_id or current.state != "running"
                 or current.cancel_requested):
@@ -9750,6 +9766,7 @@ class WsSessionHandler:
                     if type(row) is dict and row.get("role") in {"user", "assistant"}
                     and type(row.get("content")) is str
                 ][-40:]
+            finish_reason = "clarification"
             if forced_response is not None:
                 # Deterministic clarifications must remain available when routing/model
                 # providers are unhealthy; they never claim the message was delivered to work.
@@ -9775,20 +9792,38 @@ class WsSessionHandler:
                     "This response call has no tools; any requested work change must be separately admitted at the active run's safety checkpoint."
                 )
                 messages = [{"role": "system", "content": base_prompt + "\n\n" + shared_context_guard}, *history]
-                stream = StreamHandlers(on_content_delta=lambda delta: bridge.emit({
-                    "type": "chat.delta", **fields, "text": delta,
-                }))
-                response = await asyncio.to_thread(
-                    client.chat, messages, model=model, tools=[], stream=stream,
-                )
+                content_parts: list[str] = []
+
+                def on_parallel_delta(delta: str) -> None:
+                    content_parts.append(delta)
+                    bridge.emit({"type": "chat.delta", **fields, "text": delta})
+
+                try:
+                    with model_request_scope("parallel_chat", request.request_id, run_id=request.work_run_id,
+                                             cancel_event=request.cancel_event):
+                        response = await asyncio.to_thread(
+                            client.chat, messages, model=model, tools=[],
+                            stream=StreamHandlers(on_content_delta=on_parallel_delta),
+                        )
+                except LLMIncompleteStreamError:
+                    finish_reason = "stream_incomplete"
+                    answer = "".join(content_parts)
+                else:
+                    if response.tool_calls:
+                        raise RuntimeError("parallel chat tool calls are forbidden")
+                    answer = response.content if type(response.content) is str else ""
+                    finish_reason = response.finish_reason or "unknown"
                 if request.cancel_event.is_set():
                     raise LLMCancelledError("parallel chat cancelled")
-                if response.tool_calls:
-                    raise RuntimeError("parallel chat tool calls are forbidden")
-                answer = response.content if type(response.content) is str else ""
-            session.append_message({"role": "assistant", "content": answer, **parallel_chat_meta})
-            bridge.emit({"type": "chat.done", **fields, "text": answer,
-                         "finish_reason": (response.finish_reason or "unknown") if forced_response is None else "clarification"})
+            if finish_reason == "stream_incomplete":
+                if answer:
+                    partial_meta = {**parallel_chat_meta[HOST_INTERNAL_METADATA_KEY],
+                                    "stream_incomplete": True, "stream_finish_reason": finish_reason}
+                    session.append_message_durable({"role": "assistant", "content": answer,
+                                                    HOST_INTERNAL_METADATA_KEY: partial_meta})
+            else:
+                session.append_message({"role": "assistant", "content": answer, **parallel_chat_meta})
+            bridge.emit({"type": "chat.done", **fields, "text": answer, "finish_reason": finish_reason})
         except LLMCancelledError:
             bridge.emit({"type": "chat.error", **fields, "code": "cancelled", "message": "聊天请求已取消；工作 run 未受影响。"})
         except Exception:

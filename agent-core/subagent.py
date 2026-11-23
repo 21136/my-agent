@@ -1168,16 +1168,29 @@ def _finalize_subagent_summary_on_cap(
     cancel_event: threading.Event | None,
     empty_label: str,
     reasoning_effort: str | None = None,
+    model_request_scope_name: str | None = None,
 ) -> str:
     _raise_if_cancelled(cancel_event)
     working.append({"role": "user", "content": close_prompt})
-    summary_response = llm.chat(
-        working,
-        model=model,
-        tools=None,
-        temperature=temperature,
-        reasoning_effort=reasoning_effort,
-    )
+    if model_request_scope_name:
+        from llm_request_trace import model_request_scope
+
+        with model_request_scope(model_request_scope_name):
+            summary_response = llm.chat(
+                working,
+                model=model,
+                tools=None,
+                temperature=temperature,
+                reasoning_effort=reasoning_effort,
+            )
+    else:
+        summary_response = llm.chat(
+            working,
+            model=model,
+            tools=None,
+            temperature=temperature,
+            reasoning_effort=reasoning_effort,
+        )
     final_text = (summary_response.content or "").strip()
     if final_text:
         working.append({"role": "assistant", "content": final_text})
@@ -1276,6 +1289,8 @@ class SubagentRunner:
 
     paths: AgentPaths
     evolve_log: EvolveLog | None = None
+    on_event: EventFn | None = None
+    activity_call_id: str = ""
 
     def run_explore(
         self,
@@ -1299,9 +1314,22 @@ class SubagentRunner:
             allowed_evolved=set(),
             confirm_fn=confirm_fn,
             evolve_log=self.evolve_log,
+            on_event=self.on_event,
         )
         executor.session.blocked_tools = frozenset({"run_evolved", "bind_project_dir", "propose_context_switch", "generate_image", "generate_video"})
         executor.cancel_event = cancel_event
+        current_round = 0
+
+        def forward_read_tool_event(event_type: str, payload: dict[str, Any]) -> None:
+            if self.on_event is None or event_type not in {"tool.start", "tool.progress", "tool.end"}:
+                return
+            if event_type == "tool.start":
+                self._emit_explore_activity("read_tool", current_round)
+            tagged = dict(payload)
+            tagged.update({"phase": "read_tool", "round": current_round})
+            self.on_event(event_type, tagged)
+
+        executor.on_event = forward_read_tool_event
         _bind_llm_cancel(llm, cancel_event)
 
         tools = build_explore_tools(registry=registry)
@@ -1326,14 +1354,19 @@ class SubagentRunner:
         hit_cap = False
 
         for round_index in range(cap):
+            current_round = round_index + 1
             _raise_if_cancelled(cancel_event)
             allowed_tools = _exposed_tool_names(tools)
-            response = llm.chat(
-                working,
-                model=model,
-                tools=tools,
-                temperature=0.2,
-            )
+            self._emit_explore_activity("model", round_index + 1)
+            from llm_request_trace import model_request_scope
+
+            with model_request_scope("explore"):
+                response = llm.chat(
+                    working,
+                    model=model,
+                    tools=tools,
+                    temperature=0.2,
+                )
 
             if not response.tool_calls:
                 final_text = (response.content or "").strip()
@@ -1366,6 +1399,7 @@ class SubagentRunner:
             hit_cap = True
 
         if hit_cap and not final_text:
+            self._emit_explore_activity("model", cap + 1)
             final_text = _finalize_subagent_summary_on_cap(
                 working=working,
                 llm=llm,
@@ -1377,6 +1411,7 @@ class SubagentRunner:
                 tool_rounds=tool_rounds,
                 cancel_event=cancel_event,
                 empty_label="（explore 未产出文字摘要）",
+                model_request_scope_name="explore",
             )
 
         if not final_text:
@@ -1410,6 +1445,18 @@ class SubagentRunner:
             )
 
         return result
+
+    def _emit_explore_activity(self, phase: str, round_number: int) -> None:
+        if self.on_event is None or not self.activity_call_id:
+            return
+        payload: dict[str, Any] = {
+            "call_id": self.activity_call_id,
+            "tool": "explore",
+            "phase": phase,
+            "round": round_number,
+            "text": f"Explore {phase.replace('_', ' ')} round {round_number}",
+        }
+        self.on_event("tool.progress", payload)
 
     def run_explore_with_continue(
         self,
@@ -1521,12 +1568,15 @@ class SubagentRunner:
         for round_index in range(cap):
             _raise_if_cancelled(cancel_event)
             allowed_tools = _exposed_tool_names(tools)
-            response = llm.chat(
-                working,
-                model=model,
-                tools=tools,
-                temperature=0.1,
-            )
+            from llm_request_trace import model_request_scope
+
+            with model_request_scope("checker"):
+                response = llm.chat(
+                    working,
+                    model=model,
+                    tools=tools,
+                    temperature=0.1,
+                )
 
             if not response.tool_calls:
                 final_text = (response.content or "").strip()
@@ -1571,6 +1621,7 @@ class SubagentRunner:
                 tool_rounds=tool_rounds,
                 cancel_event=cancel_event,
                 empty_label="（checker 未产出文字报告）",
+                model_request_scope_name="checker",
             )
 
         if not final_text:
@@ -1703,14 +1754,17 @@ class SubagentRunner:
                     else f"规划模型思考中… (第 {round_index + 1}/{cap} 轮)"
                 )
             allowed_tools = _exposed_tool_names(tools)
-            response = llm.chat(
-                working,
-                model=model,
-                tools=tools,
-                temperature=0.2,
-                reasoning_effort=effort,
-                stream=stream,
-            )
+            from llm_request_trace import model_request_scope
+
+            with model_request_scope("implement"):
+                response = llm.chat(
+                    working,
+                    model=model,
+                    tools=tools,
+                    temperature=0.2,
+                    reasoning_effort=effort,
+                    stream=stream,
+                )
 
             if not response.tool_calls:
                 final_text = (response.content or "").strip()
@@ -1755,6 +1809,7 @@ class SubagentRunner:
                 cancel_event=cancel_event,
                 empty_label="（terminal planner 未产出 JSON）",
                 reasoning_effort="max",
+                model_request_scope_name="implement",
             )
 
         paths_cited = _collect_paths_cited(working)
@@ -1858,12 +1913,15 @@ class SubagentRunner:
         for round_index in range(cap):
             _raise_if_cancelled(cancel_event)
             allowed_tools = _exposed_tool_names(tools)
-            response = llm.chat(
-                working,
-                model=model,
-                tools=tools,
-                temperature=0.2,
-            )
+            from llm_request_trace import model_request_scope
+
+            with model_request_scope("checker"):
+                response = llm.chat(
+                    working,
+                    model=model,
+                    tools=tools,
+                    temperature=0.2,
+                )
             if not response.tool_calls:
                 final_text = (response.content or "").strip()
                 if final_text:
@@ -1906,6 +1964,7 @@ class SubagentRunner:
                 tool_rounds=tool_rounds,
                 cancel_event=cancel_event,
                 empty_label="（交付审查未产出文字摘要）",
+                model_request_scope_name="checker",
             )
 
         if not final_text:

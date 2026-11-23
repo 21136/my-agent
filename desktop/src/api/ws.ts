@@ -399,7 +399,7 @@ export type ServerEvent =
   | { type: "evolution.state"; evolution_id: string; conversation_id: string; host_run_id: string; projection: EvolutionProjection }
   | { type: "evolution.stop.result"; conversation_id: string; host_run_id: string; result: Record<string, unknown> }
   | { type: "assistant.delta"; text: string; run_id?: string }
-  | { type: "assistant.done"; text: string; run_id?: string }
+  | { type: "assistant.done"; text: string; run_id?: string; finish_reason?: string }
   | { type: "reasoning.delta"; text: string; run_id?: string }
   | { type: "notice"; text: string }
   | { type: "work-record.post-turn.result"; session_id: string; request_id: string; outcome: "recorded" | "already_recorded" | "not_recorded" | "append_not_allowed" | "uncertain"; message?: string }
@@ -407,7 +407,7 @@ export type ServerEvent =
   | { type: "confirm.request"; request_id: string; preview: string; allow_approve_all: boolean; run_id?: string; confirm_kind?: "work_record_post_turn" | "external_handoff_review"; confirm_subtype?: "work_record_reply_excerpt" | "work_record_auto_candidate" | "project_worker_requirement_verification"; work_record_candidate?: unknown; project_worker_verification?: unknown; session_id?: string }
   | { type: "confirm.done"; request_id: string; choice: string; run_id?: string; confirm_kind?: "work_record_post_turn" | "external_handoff_review"; confirm_subtype?: "work_record_reply_excerpt" | "work_record_auto_candidate" | "project_worker_requirement_verification"; work_record_candidate?: unknown; project_worker_verification?: unknown; session_id?: string }
   | { type: "activity.update"; text: string; run_id?: string }
-  | { type: "tool.start"; tool: string; call_id: string; summary: string; run_id?: string }
+  | { type: "tool.start"; tool: string; call_id: string; summary: string; run_id?: string; phase?: string; round?: number }
   | {
       type: "tool.end";
       tool: string;
@@ -423,13 +423,17 @@ export type ServerEvent =
       logs_tail?: string;
       diff?: string;
       run_id?: string;
+      phase?: string;
+      round?: number;
     }
   | {
       type: "tool.progress";
       call_id: string;
+      tool?: string;
       text?: string;
       pct?: number;
       phase?: string;
+      round?: number;
       elapsed_sec?: number;
       run_id?: string;
     }

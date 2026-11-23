@@ -111,3 +111,58 @@ test("tool prompts correlate responses to the exact request, run, and session wi
   assert.equal(chat.model.pendingToolPrompt, null);
   assert.equal(chat.model.executionState, "running");
 });
+
+
+test("parallel chat keeps partial text and settles as interrupted without creating a notice", () => {
+  const chat = setup();
+  chat.addParallelChatRequest("请查一下", requestId, runId);
+  chat.handleEvent({ type: "chat.start", request_id: requestId, work_run_id: runId, session_id: sessionId });
+  chat.handleEvent({ type: "chat.delta", request_id: requestId, work_run_id: runId, session_id: sessionId, text: "已经收到的片段" });
+  const block = chat.model.blocks.find((item) => item.kind === "parallel-chat");
+
+  assert.equal(chat.handleEvent({ type: "chat.done", request_id: requestId, work_run_id: runId, session_id: sessionId, text: "最终可见部分", finish_reason: "stream_incomplete" }), true);
+  assert.equal(block.deliveryState, "interrupted");
+  assert.equal(block.responseText, "最终可见部分");
+  assert.equal(chat.model.blocks.some((item) => item.kind === "notice"), false);
+  assert.equal(chat.handleEvent({ type: "chat.done", request_id: requestId, work_run_id: runId, session_id: sessionId, text: "重复终态", finish_reason: "stream_incomplete" }), false);
+  assert.equal(chat.handleEvent({ type: "chat.error", request_id: requestId, work_run_id: runId, session_id: sessionId, code: "late_error", message: "不应覆盖已显示的部分回复" }), false);
+  assert.equal(block.responseText, "最终可见部分");
+});
+
+test("parallel chat falls back to accumulated deltas when interrupted done text is empty", () => {
+  const chat = setup();
+  chat.addParallelChatRequest("请继续", requestId, runId);
+  chat.handleEvent({ type: "chat.start", request_id: requestId, work_run_id: runId, session_id: sessionId });
+  chat.handleEvent({ type: "chat.delta", request_id: requestId, work_run_id: runId, session_id: sessionId, text: "累计片段" });
+  chat.handleEvent({ type: "chat.done", request_id: requestId, work_run_id: runId, session_id: sessionId, text: "", finish_reason: "stream_incomplete" });
+  const block = chat.model.blocks.find((item) => item.kind === "parallel-chat");
+  assert.equal(block.deliveryState, "interrupted");
+  assert.equal(block.responseText, "累计片段");
+});
+
+
+test("parallel interrupted reply renders its partial bubble with one inline interrupted label", () => {
+  const source = readFileSync(new URL("../src/shells/unified/index.ts", import.meta.url), "utf8");
+  const ast = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
+  let branch;
+  function visit(node) {
+    if (ts.isIfStatement(node) && node.expression.getText(ast) === 'block.kind === "parallel-chat"') branch = node;
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
+  assert.ok(branch, "parallel chat renderer branch exists");
+  const js = ts.transpileModule(`function renderBlock(block) { ${branch.getText(ast)} }; return renderBlock`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const { escapeHtml } = load(new URL("../src/shells/chat-state.ts", import.meta.url));
+  const { parallelChatDeliveryLabel, parallelChatUserFootnote } = load(new URL("../src/shells/unified/system-notice-copy.ts", import.meta.url));
+  const renderBlock = new Function("parallelChatDeliveryLabel", "parallelChatUserFootnote", "escapeHtml", "formatUserMessageHtml", "renderMarkdown", js)(
+    parallelChatDeliveryLabel, parallelChatUserFootnote, escapeHtml,
+    text => escapeHtml(text), text => `<p>${escapeHtml(text)}</p>`,
+  );
+  const html = renderBlock({ kind: "parallel-chat", requestId, sessionId, workRunId: runId, promptText: "请求", responseText: "部分回答", deliveryState: "interrupted" });
+  assert.match(html, /助手[^<]*<small[^>]*role="status"[^>]*>回复未完整收到<\/small>/);
+  assert.match(html, /部分回答/);
+  assert.doesNotMatch(html, /role="alert"|聊天失败/);
+  assert.equal((html.match(/回复未完整收到/g) || []).length, 1);
+});

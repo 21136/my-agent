@@ -45,7 +45,7 @@ export type ChatBlock =
   | { kind: "assistant"; text: string; turnIndex: number }
   | { kind: "assistant-streaming"; text: string; turnIndex: number; turnKey: string }
   | { kind: "work-instruction"; requestId: string; sessionId: string; workRunId: string; text: string; state: "sending" | "queued" | "orchestration_dispatching" | "orchestration_active" | "delivered" | "undelivered"; reason?: string; deliveryStage?: "next_model_request_context" }
-  | { kind: "parallel-chat"; requestId: string; sessionId: string; workRunId: string; promptText: string; responseText: string; deliveryState: "pending" | "delivered" | "done" | "error"; cancelRequested?: boolean; errorCode?: string; errorMessage?: string }
+  | { kind: "parallel-chat"; requestId: string; sessionId: string; workRunId: string; promptText: string; responseText: string; deliveryState: "pending" | "delivered" | "done" | "interrupted" | "error"; cancelRequested?: boolean; errorCode?: string; errorMessage?: string }
   | ToolPromptBlock
   | { kind: "review-subagent"; status: "running" | "done"; taskPreview?: string; summary?: string; verdict?: string; blockersCount?: number; turnIndex: number }
   | { kind: "notice"; text: string; plainText?: boolean }
@@ -323,6 +323,7 @@ export function turnEndStatusText(finishReason: string): string | null {
   if (finishReason === "cancelled") return "已停止";
   if (finishReason === "timeout") return "已超时";
   if (finishReason === "task_paused") return "本项已完成";
+  if (finishReason === "stream_incomplete") return "回复未完整收到";
   return null;
 }
 
@@ -1325,10 +1326,15 @@ export function createChatSession(
       block.responseText += event.text;
     } else if (event.type === "chat.done") {
       if (block.deliveryState !== "delivered" || typeof event.text !== "string") return false;
-      block.deliveryState = "done";
-      block.responseText = event.text;
+      if (event.finish_reason === "stream_incomplete") {
+        block.deliveryState = "interrupted";
+        block.responseText = event.text || block.responseText;
+      } else {
+        block.deliveryState = "done";
+        block.responseText = event.text;
+      }
     } else {
-      if (block.deliveryState === "done" || block.deliveryState === "error"
+      if (block.deliveryState === "done" || block.deliveryState === "interrupted" || block.deliveryState === "error"
         || typeof event.message !== "string" || typeof event.code !== "string") return false;
       block.deliveryState = "error";
       block.cancelRequested = false;
@@ -1703,10 +1709,14 @@ export function createChatSession(
             markConfirmResolved(requestId, event.state === "stopping" ? "已取消" : verification.runId === runId ? "执行已结束" : "已过期");
           }
         }
+        const sameExecutionRun = !runId || runId === normalizedRunId(model.executionRunId);
         if (runId) model.executionRunId = runId;
         model.executionState = event.state;
         model.executionSequence = event.sequence;
-        model.executionFinishReason = event.finish_reason ?? null;
+        const preserveStreamIncomplete = model.executionFinishReason === "stream_incomplete" && sameExecutionRun;
+        model.executionFinishReason = preserveStreamIncomplete
+          ? "stream_incomplete"
+          : event.finish_reason ?? null;
         if (event.state === "queued" || event.state === "running") {
           beginTurnActivity();
           model.cancelRequested = false;
@@ -1735,6 +1745,7 @@ export function createChatSession(
           beginTurnActivity();
         } else {
           currentTurnHadLlmTimeoutNotice = false;
+          model.executionFinishReason = null;
           if (runId) model.executionRunId = runId;
           beginServerProcessTurn();
         }
@@ -1758,9 +1769,24 @@ export function createChatSession(
           const runId = normalizedRunId(event.run_id);
           if (runId) model.executionRunId = runId;
         }
-        model.executionFinishReason = event.finish_reason;
+        const finishReason = model.executionFinishReason === "stream_incomplete" && event.finish_reason !== "stream_incomplete"
+          ? "stream_incomplete"
+          : event.finish_reason;
+        model.executionFinishReason = finishReason;
         const hadLlmTimeoutNotice = currentTurnHadLlmTimeoutNotice;
-        if (event.finish_reason === "cancelled" || event.finish_reason === "timeout") {
+        if (finishReason === "stream_incomplete") {
+          for (let i = model.blocks.length - 1; i >= 0; i--) {
+            const block = model.blocks[i];
+            if (block.kind !== "assistant-streaming" || block.turnKey !== model.currentTurnKey) continue;
+            if (block.text.trim()) {
+              model.blocks[i] = { kind: "assistant", text: block.text, turnIndex: block.turnIndex };
+            } else {
+              model.blocks.splice(i, 1);
+            }
+          }
+          model.assistantBuffer = "";
+        }
+        if (finishReason === "cancelled" || finishReason === "timeout") {
           model.blocks = model.blocks.filter(
             (block) =>
               !(
@@ -1770,7 +1796,7 @@ export function createChatSession(
           );
           model.assistantBuffer = "";
           const label =
-            event.finish_reason === "timeout"
+            finishReason === "timeout"
               ? hadLlmTimeoutNotice
                 ? "LLM 请求超时已停止"
                 : "回合超时已停止"
@@ -1780,9 +1806,9 @@ export function createChatSession(
         if (options.showProcess) {
           settleCurrentTurnProcesses();
         }
-        const confirmTerminalLabel = event.finish_reason === "cancelled"
+        const confirmTerminalLabel = finishReason === "cancelled"
           ? "已取消"
-          : event.finish_reason === "timeout"
+          : finishReason === "timeout"
             ? hadLlmTimeoutNotice ? "审批未完成（LLM 请求超时）" : "审批未完成（回合超时）"
             : "回合已结束，审批未完成";
         finalizeInProgressConfirms(confirmTerminalLabel);
@@ -1795,7 +1821,7 @@ export function createChatSession(
         if (pendingHistory) {
           applySessionHistory(pendingHistory);
         }
-        hooks.onTurnEnd?.(event.ok, event.finish_reason);
+        hooks.onTurnEnd?.(event.ok, finishReason);
         notify();
         break;
       case "turn.notice": {
@@ -1930,19 +1956,25 @@ export function createChatSession(
         break;
       case "tool.progress":
         if (options.showProcess) {
-          const proc = model.blocks.find(
-            (b): b is ChatBlock & { kind: "process" } =>
-              b.kind === "process" && b.turnKey === model.currentTurnKey && !b.collapsed,
-          );
-          const card =
-            proc?.kind === "process" ? findToolEntry(proc, event.call_id) : undefined;
-          if (card && card.status === "running") {
-            if (typeof event.text === "string" && event.text.trim()) {
+          const proc = findProcessByCallId(event.call_id);
+          const card = proc ? findToolEntry(proc, event.call_id) : undefined;
+          if (proc && card && card.status === "running") {
+            const validRound = Number.isSafeInteger(event.round) && (event.round ?? 0) > 0;
+            const explorePhase = card.tool === "explore" && validRound
+              ? event.phase === "model"
+                ? `正在调用探索模型 · 第 ${event.round} 轮`
+                : event.phase === "read_tool"
+                  ? `正在探索读取资料 · 第 ${event.round} 轮`
+                  : ""
+              : "";
+            if (explorePhase) {
+              card.progressText = explorePhase;
+            } else if (typeof event.text === "string" && event.text.trim()) {
               card.progressText = polishToolProgressText(event.text);
             } else if (typeof event.elapsed_sec === "number") {
               card.progressText = `仍在执行… ${event.elapsed_sec}s`;
             }
-            syncProcessLegacyFields(proc!);
+            syncProcessLegacyFields(proc);
             notify();
           }
         }
@@ -1980,6 +2012,7 @@ export function createChatSession(
         break;
       }
       case "assistant.done": {
+        if (event.finish_reason) model.executionFinishReason = event.finish_reason;
         if (options.showProcess) {
           const proc = findProcessBlock(model.currentTurnKey);
           if (proc && model.toolsRunning === 0 && !model.confirmPending) {
@@ -1987,8 +2020,12 @@ export function createChatSession(
             collapseCurrentProcess();
           }
         }
-        const finalText = stripCompanionOrchestrationProse(event.text.trim());
         const turnIndex = currentTurnIndex();
+        const streamingPartial = [...model.blocks].reverse().find(
+          (block) => block.kind === "assistant-streaming" && block.turnIndex === turnIndex,
+        );
+        const rawFinalText = event.text.trim() || (event.finish_reason === "stream_incomplete" && streamingPartial?.kind === "assistant-streaming" ? streamingPartial.text : "");
+        const finalText = stripCompanionOrchestrationProse(rawFinalText);
         // Drop every streaming bubble for this turn (key mismatch used to leave orphans).
         for (let i = model.blocks.length - 1; i >= 0; i--) {
           const b = model.blocks[i];
