@@ -93,6 +93,7 @@ import {
 import { renderProjectCompanionDockHtml } from "./sidebar-companion";
 import { bindChatFontControl, renderChatFontControl, syncChatFontControl } from "./chat-font-control";
 import { isSettingsSection, renderSettingsPane, renderSettingsSidebar, type SettingsSection } from "./settings-panel";
+import { McpSettingsController } from "./mcp-settings";
 import { writeTheme } from "../../settings";
 import { renderMusicPanel } from "./music-panel";
 import { bindSelfEvolutionAutoLaunch, renderShellDevPanel } from "./shell-dev-panel";
@@ -1715,6 +1716,8 @@ function refreshGlobalRoleModels(): void {
   let settingsRenderedModelState = "";
   let settingsNicknameDraft: string | null = null;
   let settingsFeedback = "";
+  let settingsRenderedMcpState = "";
+  const mcpSettings = new McpSettingsController(window.myAgentDesktop, () => { if (projectState.mainFocus === "settings" && (projectState.settingsSection || "appearance") === "runtime") renderSettingsStage(); });
   let hasBilibiliSearch = false;
   const musicViewResizeObserver = new ResizeObserver(syncMusicViewBounds);
   musicViewResizeObserver.observe(musicEl);
@@ -3657,7 +3660,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       projectState.docSaving = false;
       docLeavePrompt = false;
     }
+    const previousFocus = projectState.mainFocus;
     projectState.mainFocus = focus;
+    if (previousFocus === "settings" && focus !== "settings") mcpSettings.deactivate();
+    if (previousFocus !== "settings" && focus === "settings" && (projectState.settingsSection || "appearance") === "runtime") void mcpSettings.activate();
     if (focus !== "chat") {
       clearExpandedSurface();
     }
@@ -3828,7 +3834,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const counts = settingsRuntimeCounts();
     // Async sidebar/runtime events must not replace inputs or interrupt a drag.
     const modelStateKey = section === "models" ? JSON.stringify([globalRoleModels, autoRecognition.enabled, !!autoRecognition.pending, autoRecognition.error, autoRecognition.sessionId === chat.model.sessionId, approvalPreferences]) : "";
-    if (settingsRenderedSection !== section || settingsRenderedName !== name || (section === "models" && settingsRenderedModelState !== modelStateKey)) {
+    const mcpStateKey = section === "runtime" ? JSON.stringify(mcpSettings.state) : "";
+    if (settingsRenderedSection !== section || settingsRenderedName !== name || (section === "models" && settingsRenderedModelState !== modelStateKey) || (section === "runtime" && settingsRenderedMcpState !== mcpStateKey)) {
       settingsEl.innerHTML = renderSettingsSidebar(section) + renderSettingsPane({
         section, partnerName: name, nicknameDraft: settingsNicknameDraft ?? name,
         avatarSrc: petAvatarSrc("idle", true),
@@ -3839,11 +3846,13 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         roleModels: globalRoleModels,
         autoRecognition: { enabled: autoRecognition.enabled, pending: !!autoRecognition.pending, available: !!autoRecognition.sessionId && autoRecognition.sessionId === chat.model.sessionId, error: autoRecognition.error },
         approvalPolicy: approvalPreferences,
+        mcpSettings: mcpSettings.state,
       });
       if (settingsRenderedSection !== section) resetSettingsScroll();
       settingsRenderedSection = section;
       settingsRenderedName = name;
       settingsRenderedModelState = modelStateKey;
+      settingsRenderedMcpState = mcpStateKey;
       syncChatFontControl(settingsEl);
     }
     if (section === "runtime") {
@@ -3861,7 +3870,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   }
 
   function selectSettingsSection(section: SettingsSection): void {
+    const previousSection = projectState.settingsSection || "appearance";
     projectState.settingsSection = section;
+    if (previousSection === "runtime" && section !== "runtime") mcpSettings.deactivate();
+    if (previousSection !== "runtime" && section === "runtime" && projectState.mainFocus === "settings") void mcpSettings.activate();
     settingsFeedback = "";
     settingsRenderedSection = null;
     renderSidebar();
@@ -3887,6 +3899,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       case "settings-open-model-keys": document.querySelector<HTMLButtonElement>("#chrome-model-keys")?.click(); break;
       case "settings-open-host-scope": document.querySelector<HTMLButtonElement>("#chrome-settings")?.click(); break;
       case "settings-open-runtime-status": selectSingleChatTool("runtime"); break;
+      case "settings-mcp-reload": void mcpSettings.reload(); break;
+      case "settings-mcp-test": { const name = button.dataset.mcpServiceName; if (name) void mcpSettings.test(name); break; }
       case "settings-auto-recognition": setAutoRecognition(autoRecognition.enabled ? "revoke" : "enable"); break;
       case "settings-approval-reset": setApprovalPreference("manual"); break;
       case "settings-approval-apply-saved": setApprovalPreference(approvalPreferences.savedMode); break;

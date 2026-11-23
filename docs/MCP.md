@@ -5,14 +5,14 @@ MCP 默认关闭。启用后，普通桌面「动手」会话可列出已允许�
 ## 启用
 
 1. 在 Agent 根目录及工作区之外，创建一个由操作者控制的本地 JSON 文件。仅配置你信任的服务。不要把密钥放在 JSON、URL、命令参数或聊天消息里。
-2. 设置 `MY_AGENT_MCP_CONFIG_FILE` 为该文件的绝对路径，再从同一个 PowerShell 启动桌面，例如：
+2. Windows 只需一次把 `MY_AGENT_MCP_CONFIG_FILE` 保存为当前用户的环境变量，指向配置文件的绝对路径。之后按平时方式打开桌面即可，不用从设置过变量的特定终端启动。例如一次性配置：
 
    ```powershell
-   $env:MY_AGENT_MCP_CONFIG_FILE = 'C:\path\to\operator-config\my-agent-mcp.json'
-   .\start-desktop.bat
+   [Environment]::SetEnvironmentVariable('MY_AGENT_MCP_CONFIG_FILE', 'C:\path\to\operator-config\my-agent-mcp.json', 'User')
    ```
 
-   配置不存在、无效或没有启用的服务时不展示 MCP 工具。要停用，可从启动环境移除该变量并重启，或在配置中设 `"enabled": false`。
+   进程环境里的同名变量优先于 Windows 用户保存值；其他系统沿用进程环境。没有显式配置、配置无效或没有启用的服务时，不开放 MCP 工具。可在配置中设 `"enabled": false` 停用；也可以移除设置的环境变量后重新启动。
+3. 在普通本机桌面的「设置 → 运行环境 → 外部工具（MCP）」查看状态。**已配置不代表已连通**。点服务旁的「测试连接」，确认后才会启动约定的本地服务或连接网络，只列出允许的工具，不调用工具、不生成草稿。返回聊天后仍可用自然语言让助手使用该服务，实际工具操作仍单独确认。
 
 示例只展示结构，需换成自己的受信任服务、绝对路径和工具名：
 

@@ -191,3 +191,77 @@ test('runtime settings provides access to the existing terminal and service cont
   const shell = readFileSync(new URL('../src/shells/unified/index.ts', import.meta.url), 'utf8');
   assert.match(shell, /case "settings-open-runtime-status": selectSingleChatTool\("runtime"\)/);
 });
+test('runtime MCP settings renders status, escaped service aliases and per-service test controls', async () => {
+  const p = await panel();
+  const html = p.renderSettingsPane({...data,section:'runtime',mcpSettings:{
+    loading:false,status:'configured',services:[{name:'<img src=x onerror=bad>',transport:'stdio'}],results:{},testingNames:[],message:''
+  }});
+  assert.match(html, /MCP 外部工具/);
+  assert.match(html, /已配置/);
+  assert.match(html, /&lt;img src=x onerror=bad&gt;/);
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.match(html, /data-action="settings-mcp-test"/);
+  assert.match(html, /stdio/);
+  assert.match(html, /尚未测试/);
+  assert.match(html, /单独征求授权/);
+  assert.match(html, /不会发送聊天|不会发送对话/);
+});
+
+test('MCP settings controller reloads on activation and ignores stale results after leave or reattach', async () => {
+  const { McpSettingsController } = await import('../src/shells/unified/mcp-settings.ts');
+  let resolveStatus!: (value: any) => void;
+  const states: any[] = [];
+  let testCalls = 0;
+  const bridge = {
+    getMcpSettingsStatus: () => new Promise(resolve => { resolveStatus = resolve; }),
+    testMcpSettingsService: async () => { testCalls++; return {status:'connected' as const, tool_count:2}; },
+  };
+  const controller = new McpSettingsController(bridge, state => states.push(state));
+  const opening = controller.activate();
+  assert.equal(states.at(-1).loading, true);
+  controller.deactivate();
+  resolveStatus({status:'configured',services:[{name:'old',transport:'stdio'}]});
+  await opening;
+  assert.equal(states.at(-1).status, 'unsupported');
+  assert.equal(states.at(-1).services.length, 0);
+
+  let resolveFresh!: (value: any) => void;
+  bridge.getMcpSettingsStatus = () => new Promise(resolve => { resolveFresh = resolve; });
+  const reattached = controller.activate();
+  resolveFresh({status:'configured',services:[{name:'fresh',transport:'streamable-http'}]});
+  await reattached;
+  assert.equal(states.at(-1).services[0].name, 'fresh');
+  assert.equal(testCalls, 0, 'opening/reloading settings must not connect to MCP');
+});
+
+test('MCP settings controller deduplicates testing and preserves connected tool count', async () => {
+  const { McpSettingsController } = await import('../src/shells/unified/mcp-settings.ts');
+  let finish!: (value: any) => void;
+  const controller = new McpSettingsController({
+    getMcpSettingsStatus: async () => ({status:'configured' as const,services:[{name:'daily',transport:'streamable-http' as const}]}),
+    testMcpSettingsService: () => new Promise(resolve => { finish = resolve; }),
+  }, () => {});
+  await controller.activate();
+  const first = controller.test('daily');
+  const duplicate = await controller.test('daily');
+  assert.equal(duplicate.status, 'busy');
+  finish({status:'connected',tool_count:3});
+  await first;
+  assert.equal(controller.state.results.daily.status, 'connected');
+  assert.equal(controller.state.results.daily.tool_count, 3);
+});
+test('MCP settings displays every native test outcome without leaking untrusted text', async () => {
+  const p = await panel();
+  const outcomes = ['connected','failed','changed','cancelled','unsupported','busy'] as const;
+  for (const status of outcomes) {
+    const html = p.renderSettingsPane({...data,section:'runtime',mcpSettings:{
+      loading:false,status:'configured',services:[{name:'daily',transport:'streamable-http'}],results:{daily:{status,tool_count:2}},testingNames:[],message:''
+    }});
+    const labels = {connected:'已连接（2 个已授权工具）',failed:'连接失败',changed:'配置已变化',cancelled:'已取消',unsupported:'当前运行环境不支持测试',busy:'正在处理中'};
+    assert.ok(html.includes(labels[status]), `missing label for ${status}`);
+  }
+  const disabled = p.renderSettingsPane({...data,section:'runtime',mcpSettings:{
+    loading:false,status:'disabled',services:[{name:'daily',transport:'stdio'}],results:{},testingNames:[],message:''
+  }});
+  assert.match(disabled, /data-action="settings-mcp-test"[^>]*disabled/);
+});

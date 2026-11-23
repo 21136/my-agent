@@ -82,7 +82,8 @@ class McpClientTests(unittest.TestCase):
         self.assertEqual(requests[1].headers["content-type"], "application/json")
 
     def test_default_disabled_and_operator_config_is_opt_in(self):
-        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as external:
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as external, \
+                patch.dict("os.environ", {"MY_AGENT_MCP_CONFIG_FILE": ""}):
             self.assertEqual(mcp_client.load_mcp_config(root), {"enabled": False, "servers": []})
             target = Path(external) / "mcp.json"
             target.write_text('{"enabled":true,"servers":[]}', encoding="utf-8")
@@ -97,12 +98,11 @@ class McpClientTests(unittest.TestCase):
         self.assertFalse(mcp_client.mcp_operation(bad, "list_tools", "x")["ok"])
 
     def test_operator_config_requires_absolute_external_opt_in_and_rejects_duplicate_keys(self):
+        import os
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as external:
             target = Path(external) / "operator.json"
             target.write_text('{"enabled":true,"servers":[]}', encoding="utf-8")
-            with patch.dict("os.environ", {}, clear=False):
-                import os
-                os.environ.pop("MY_AGENT_MCP_CONFIG_FILE", None)
+            with patch.dict("os.environ", {"MY_AGENT_MCP_CONFIG_FILE": ""}):
                 self.assertEqual(mcp_client.load_mcp_config(root), {"enabled": False, "servers": []})
             with patch.dict("os.environ", {"MY_AGENT_MCP_CONFIG_FILE": str(target)}):
                 self.assertTrue(mcp_client.load_mcp_config(root)["enabled"])

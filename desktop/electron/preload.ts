@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { EvolutionHostRequest } from "./evolution/main-bridge";
 import { isEvolutionConversationId } from "./evolution/conversation-id";
 import type { SelfEvolutionNativeConfirmationRequest } from "./self-evolution-confirmation";
+import type { McpSettingsPublicStatus, McpSettingsProbeResponse } from "./mcp-settings-ipc";
 
 type SessionControlAction = "suspend" | "resume";
 type EvolutionRequestResult = { status: "queued" | "disabled"; message?: string };
@@ -16,6 +17,8 @@ function isEvolutionHostRequest(value: unknown): value is EvolutionHostRequest {
 }
 
 contextBridge.exposeInMainWorld("myAgentDesktop", {
+  getMcpSettingsStatus: () => ipcRenderer.invoke("mcp-settings:get-status") as Promise<McpSettingsPublicStatus>,
+  testMcpSettingsService: (name: string) => ipcRenderer.invoke("mcp-settings:test-service", name) as Promise<McpSettingsProbeResponse>,
   reportSelfEvolutionRendererStatus: (status: "ready" | "failed") => ipcRenderer.send("self-evolution-auto:renderer-status", status),
   launchSelfEvolutionAuto: () => ipcRenderer.invoke("self-evolution-auto:launch") as Promise<{ ok: true; reused: boolean } | { ok: false; message: string }>,
   launchSelfEvolutionAutoAvailable: () => ipcRenderer.invoke("self-evolution-auto:available") as Promise<boolean>,
@@ -115,6 +118,8 @@ contextBridge.exposeInMainWorld("myAgentDesktop", {
 });
 
 export type MyAgentDesktopApi = {
+  getMcpSettingsStatus: () => Promise<McpSettingsPublicStatus>;
+  testMcpSettingsService: (name: string) => Promise<McpSettingsProbeResponse>;
   getEvolutionState: () => Promise<EvolutionRequestResult>;
   beginEvolution: () => Promise<EvolutionRequestResult>;
   stopEvolution: () => Promise<EvolutionRequestResult>;

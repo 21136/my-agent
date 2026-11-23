@@ -13,7 +13,9 @@ import json
 import math
 import os
 import re
+import hashlib
 import stat
+import sys
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -215,11 +217,41 @@ def _is_local_absolute_config_path(value: str | os.PathLike[str]) -> bool:
         return False
 
 
-def load_mcp_config(root: str | os.PathLike[str]) -> dict[str, Any]:
-    """Load only an operator-opted-in, external, regular local JSON file."""
-    env_path = os.environ.get("MY_AGENT_MCP_CONFIG_FILE")
-    if not env_path:
-        return {"enabled": False, "servers": []}
+def _registry_mcp_config_path() -> str | None:
+    """Read only the explicitly stored per-user setting; never search or write registry."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+        try:
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ)
+        except FileNotFoundError:
+            return None
+        try:
+            try:
+                value, kind = winreg.QueryValueEx(key, "MY_AGENT_MCP_CONFIG_FILE")
+            except FileNotFoundError:
+                return None
+        finally:
+            winreg.CloseKey(key)
+        if kind not in {winreg.REG_SZ, winreg.REG_EXPAND_SZ} or not isinstance(value, str):
+            raise McpClientError("invalid MCP configuration setting")
+        if kind == winreg.REG_EXPAND_SZ:
+            value = os.path.expandvars(value)
+            if re.search(r"%[^%]+%", value):
+                raise McpClientError("invalid MCP configuration setting")
+        return value
+    except McpClientError:
+        raise
+    except (ImportError, OSError, AttributeError, TypeError, ValueError) as exc:
+        raise McpClientError("could not read MCP configuration setting") from exc
+
+
+def load_mcp_config_snapshot(root: str | os.PathLike[str]) -> tuple[dict[str, Any], str | None]:
+    """Load validated config and its content revision, if an explicit path exists."""
+    env_path = os.environ["MY_AGENT_MCP_CONFIG_FILE"] if "MY_AGENT_MCP_CONFIG_FILE" in os.environ else _registry_mcp_config_path()
+    if env_path is None or env_path == "":
+        return {"enabled": False, "servers": []}, None
     try:
         supplied = Path(env_path)
         if not _is_local_absolute_config_path(supplied):
@@ -246,11 +278,16 @@ def load_mcp_config(root: str | os.PathLike[str]) -> dict[str, Any]:
         if len(raw) > MAX_CONFIG_BYTES:
             raise McpClientError("MCP configuration exceeds size limit")
         value = _loads_strict(raw.decode("utf-8", "strict"))
-        return _validate_config(value)
+        return _validate_config(value), hashlib.sha256(raw).hexdigest()
     except McpClientError:
         raise
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError, RecursionError) as exc:
         raise McpClientError("could not load MCP configuration") from exc
+
+
+def load_mcp_config(root: str | os.PathLike[str]) -> dict[str, Any]:
+    """Load only an operator-opted-in, external, regular local JSON file."""
+    return load_mcp_config_snapshot(root)[0]
 
 
 def _rpc_result(message: Any, expected_id: int) -> Any:

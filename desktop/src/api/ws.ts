@@ -2918,6 +2918,8 @@ declare global {
       onEvolutionRequest?: (handler: (request: EvolutionHostRequest) => void) => () => void;
       getSidecar: () => Promise<SidecarConnectionInfo | null>;
       getApprovalPreferences?: () => Promise<ApprovalPreferencesEvent & { type: "approval_preferences.state" }>;
+      getMcpSettingsStatus?: () => Promise<{ status: "not_configured" | "disabled" | "invalid" | "configured" | "unsupported"; services: Array<{ name: string; transport: "stdio" | "streamable-http" }> }>;
+      testMcpSettingsService?: (name: string) => Promise<{ status: "connected" | "failed" | "changed" | "cancelled" | "unsupported" | "busy"; tool_count?: number }>;
       setApprovalMode?: (mode: ApprovalPreferenceMode) => Promise<ApprovalPreferencesEvent & { type: "approval_preferences.done" }>;
       getSessionLaneCapabilities?: () => Promise<SessionLaneCapabilities>;
       ensureSandboxSidecar?: () => Promise<{ ok: boolean; host?: string; port?: number; message?: string }>;

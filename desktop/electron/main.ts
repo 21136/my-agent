@@ -54,6 +54,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 import { clampMusicViewBounds, type MusicViewBounds } from "./music-view-bounds";
 import { bindMusicPageZoom, musicPageZoomFactor } from "./music-view-zoom";
+import { buildMcpDiscoveryConfirmation, createMcpSettingsIpcService, runMcpSettingsProbe, type McpSettingsRuntime } from "./mcp-settings-ipc";
 import {
   configuredShellDevPreviewBase,
   defaultShellDevPreviewBase,
@@ -420,6 +421,9 @@ let autoEvolutionQuitAttempted = false;
 
 let sidecarRestarting = false;
 let sidecarOwned = false;
+ let sidecarProcessRoot: string | null = null;
+let sidecarEnvironment: NodeJS.ProcessEnv | null = null;
+let sidecarCandidateSwitching = false;
 let activeSidecarRoot = AGENT_ROOT;
 const sidecarSupervisor = new SidecarSupervisor();
 const evolutionSidecarBootstraps = new SidecarBootstrapRegistry();
@@ -720,18 +724,22 @@ function startSidecar(root: string = activeSidecarRoot, evolutionBootstrap?: Evo
     }
     try {
       if (quitting) throw new Error("sidecar launch cancelled during desktop shutdown");
+      const childEnv = fixedHostContext
+        ? {...cleanHostEnvironment(),TEMP:path.join(fixedHostContext.profileRoot,"tmp"),TMP:path.join(fixedHostContext.profileRoot,"tmp")}
+        : sidecarSpawnEnv(root, nativeApproval, experimentProfileOptIn);
       sidecar = spawn(pythonCommand(root, privateLaunch.privateInput !== null), args, {
         cwd: sealedChatH1Fixture ? evolutionTestHostContext!.app_root : fixedHostContext?.binding.instance_root ?? root,
         stdio: [oneClickChildRoot || fixedHostContext ? "pipe" : privateLaunch.stdin, "pipe", "pipe"],
-        env: fixedHostContext
-          ? {...cleanHostEnvironment(),TEMP:path.join(fixedHostContext.profileRoot,"tmp"),TMP:path.join(fixedHostContext.profileRoot,"tmp")}
-          : sidecarSpawnEnv(root, nativeApproval, experimentProfileOptIn),
+        env: childEnv,
         windowsHide:true, shell:false,
       });
+      sidecarEnvironment = childEnv;
     } catch (error) {
       closeSidecarNativeApplyTransport();
       throw error;
     }
+
+    sidecarProcessRoot = root;
     const proc = sidecar;
     if (sidecarNativeApplyTransport) sidecarNativeApplyOwner = proc;
     const settledRef = { value: false };
@@ -741,7 +749,7 @@ function startSidecar(root: string = activeSidecarRoot, evolutionBootstrap?: Evo
       if (!settled) {
         settled = true;
         settledRef.value = true;
-        if (sidecar === proc && !oneClickChildRoot) sidecar = null;
+        if (sidecar === proc && !oneClickChildRoot) { sidecar = null; sidecarProcessRoot = null; sidecarEnvironment = null; }
         closeSidecarNativeApplyTransport(proc);
         if (oneClickChildRoot) void stopOneClickSidecarProcess(proc);
         else { try { proc.kill(); } catch { /* best effort after startup timeout */ } }
@@ -803,7 +811,7 @@ function startSidecar(root: string = activeSidecarRoot, evolutionBootstrap?: Evo
     });
 
     proc.on("error", (err) => {
-      if (sidecar === proc) sidecar = null;
+      if (sidecar === proc) { sidecar = null; sidecarProcessRoot = null; sidecarEnvironment = null; }
       closeSidecarNativeApplyTransport(proc);
       if (!settled) {
         settled = true;
@@ -817,6 +825,7 @@ function startSidecar(root: string = activeSidecarRoot, evolutionBootstrap?: Evo
       const wasReady = sidecarInfo !== null && sidecar === proc;
       if (sidecar === proc) {
         sidecar = null;
+        sidecarProcessRoot = null; sidecarEnvironment = null;
         sidecarInfo = null;
         sidecarAutoToken = undefined;
         approvalControl = null;
@@ -968,7 +977,9 @@ async function switchSidecarCandidate(rawRoot: unknown): Promise<Record<string, 
     return { ok: false, state: "blocked", recovered: false, error: "current Electron sidecar is not owned" };
   }
   let candidate: CandidateSidecar | null = null;
-  const result = await sidecarSupervisor.switchCandidate({
+  sidecarCandidateSwitching = true;
+  try {
+    const result = await sidecarSupervisor.switchCandidate({
     startCandidate: async () => {
       candidate = await startCandidateSidecar(candidateRoot, 0);
       return { ok: true, ...candidate.info };
@@ -1007,7 +1018,10 @@ async function switchSidecarCandidate(rawRoot: unknown): Promise<Record<string, 
       return await startSidecar(AGENT_ROOT);
     },
   });
-  return { ...result, candidateRoot };
+    return { ...result, candidateRoot };
+  } finally {
+    sidecarCandidateSwitching = false;
+  }
 }
 
 async function ensureSidecar(): Promise<void> {
@@ -1060,6 +1074,7 @@ async function stopOneClickSidecarGracefully(): Promise<SidecarShutdownOutcome |
   const outcome = await stopOneClickSidecarProcess(child);
   if (sidecar === child) {
     sidecar = null;
+    sidecarProcessRoot = null; sidecarEnvironment = null;
     sidecarInfo = null;
     sidecarAutoToken = undefined;
     sidecarOwned = false;
@@ -1090,6 +1105,7 @@ function stopSidecar(): void {
     }
   }
   sidecar = null;
+  sidecarProcessRoot = null; sidecarEnvironment = null;
   sidecarInfo = null;
   sidecarAutoToken = undefined;
   sidecarOwned = false;
@@ -1821,6 +1837,48 @@ function assertShellDevWorkbenchSender(event: IpcMainInvokeEvent, pinnedOrigin?:
   });
 }
 
+function captureMcpSettingsRuntime(event: IpcMainInvokeEvent): McpSettingsRuntime | null {
+  if (!assertShellDevWorkbenchSender(event) || fixedHostContext || evolutionTestHostContext
+      || evolutionTestHostContextError || sealedChatH1Fixture || oneClickChildRoot
+      || adoptionInProgress || quitting || sidecarRestarting || sidecarCandidateSwitching || legacySandboxLane.active) return null;
+  const child = sidecar;
+  const root = activeSidecarRoot;
+  const parent = workbenchWindow;
+  if (!child || !sidecarOwned || !sidecarInfo || child.killed || child.exitCode !== null
+      || !root || !samePath(root, AGENT_ROOT) || sidecarProcessRoot !== root || !sidecarEnvironment || !parent || parent.isDestroyed()) return null;
+  try {
+    return { root, python: pythonCommand(root), env: sidecarEnvironment, child, window: parent };
+  } catch { return null; }
+}
+
+function isMcpSettingsRuntimeCurrent(event: IpcMainInvokeEvent, runtime: McpSettingsRuntime): boolean {
+  return assertShellDevWorkbenchSender(event) && !fixedHostContext && !evolutionTestHostContext
+    && !evolutionTestHostContextError && !sealedChatH1Fixture && !oneClickChildRoot
+    && !adoptionInProgress && !quitting && !sidecarRestarting && !sidecarCandidateSwitching && !legacySandboxLane.active
+    && sidecar === runtime.child && sidecarOwned && sidecarInfo !== null && sidecarProcessRoot === runtime.root
+    && samePath(activeSidecarRoot, AGENT_ROOT) && activeSidecarRoot === runtime.root && workbenchWindow === runtime.window && !workbenchWindow.isDestroyed()
+    && !(runtime.child as ChildProcess).killed && (runtime.child as ChildProcess).exitCode === null;
+}
+
+const mcpSettingsIpc = createMcpSettingsIpcService<IpcMainInvokeEvent>({
+  isTrusted: (event) => assertShellDevWorkbenchSender(event),
+  captureRuntime: captureMcpSettingsRuntime,
+  isCurrent: isMcpSettingsRuntimeCurrent,
+  runProbe: (runtime, args) => runMcpSettingsProbe({ python: runtime.python, root: runtime.root, env: runtime.env, args }),
+  requestDiscoveryConsent: async (event, service) => {
+    const runtime = captureMcpSettingsRuntime(event);
+    if (!runtime || !isMcpSettingsRuntimeCurrent(event, runtime)) return false;
+    const parent = runtime.window as BrowserWindow;
+    const answer = await dialog.showMessageBox(parent, {
+      type: "warning",
+      ...buildMcpDiscoveryConfirmation(service),
+    });
+    return answer.response === 0 && isMcpSettingsRuntimeCurrent(event, runtime);
+  },
+});
+
+ipcMain.handle("mcp-settings:get-status", (event) => mcpSettingsIpc.getStatus(event));
+ipcMain.handle("mcp-settings:test-service", (event, name: unknown) => mcpSettingsIpc.testService(event, name));
 
 const selfEvolutionConfirmation = createSelfEvolutionConfirmationService<IpcMainInvokeEvent>({
   isTrustedSender: (event) => assertShellDevWorkbenchSender(event),
@@ -2859,3 +2917,6 @@ app.on("will-quit", () => {
   h1ShutdownStage("will_quit");
   globalShortcut.unregisterAll();
 });
+
+
+
