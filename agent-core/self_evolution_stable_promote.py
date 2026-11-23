@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import difflib
 import hashlib
 from contextlib import ExitStack
 import os
@@ -312,6 +313,66 @@ class StablePromoter:
             raise _Blocked(f"stable file is not UTF-8 text: {path}") from exc
         return mode, data
 
+    _MAX_MIXED_EOL_ALIGNMENT_CELLS = 2_000_000
+
+    @staticmethod
+    def _restore_mixed_line_endings(target: bytes, source: bytes, merged: bytes) -> bytes:
+        target_lines = target.splitlines(keepends=True)
+        source_lines = source.splitlines(keepends=True)
+        merged_lines = merged.splitlines(keepends=True)
+        normalized_target = [line.replace(b"\r\n", b"\n") for line in target_lines]
+        normalized_source = [line.replace(b"\r\n", b"\n") for line in source_lines]
+        if (len(normalized_target) * len(merged_lines)
+                + len(normalized_source) * len(merged_lines) > StablePromoter._MAX_MIXED_EOL_ALIGNMENT_CELLS):
+            raise _Blocked("mixed-line-ending merge exceeds the bounded line-alignment limit")
+
+        def ending(line: bytes) -> bytes:
+            if line.endswith(b"\r\n"):
+                return b"\r\n"
+            if line.endswith(b"\n"):
+                return b"\n"
+            return b""
+
+        paired_target: dict[int, int] = {}
+        unchanged_target: dict[int, bytes] = {}
+        target_matcher = difflib.SequenceMatcher(None, normalized_target, merged_lines)
+        for tag, target_start, target_end, merged_start, merged_end in target_matcher.get_opcodes():
+            if tag == "equal":
+                for target_index, merged_index in zip(range(target_start, target_end), range(merged_start, merged_end)):
+                    paired_target[merged_index] = target_index
+                    unchanged_target[merged_index] = target_lines[target_index]
+            elif tag == "replace":
+                for offset in range(min(target_end - target_start, merged_end - merged_start)):
+                    paired_target[merged_start + offset] = target_start + offset
+
+        source_ending: dict[int, bytes] = {}
+        source_matcher = difflib.SequenceMatcher(None, normalized_source, merged_lines)
+        for source_start, merged_start, length in source_matcher.get_matching_blocks():
+            for offset in range(length):
+                source_ending[merged_start + offset] = ending(source_lines[source_start + offset])
+
+        preserved = []
+        for merged_index, line in enumerate(merged_lines):
+            if merged_index in unchanged_target:
+                preserved.append(unchanged_target[merged_index])
+                continue
+            if merged_index in paired_target:
+                line_ending = ending(target_lines[paired_target[merged_index]])
+            elif merged_index in source_ending:
+                line_ending = source_ending[merged_index]
+            elif paired_target:
+                nearest = min(paired_target, key=lambda index: (abs(index - merged_index), index))
+                line_ending = ending(target_lines[paired_target[nearest]])
+            elif target_lines:
+                line_ending = ending(target_lines[min(merged_index, len(target_lines) - 1)])
+            else:
+                line_ending = b"\n"
+            if line.endswith(b"\n"):
+                preserved.append(line[:-1] + line_ending)
+            else:
+                preserved.append(line)
+        return b"".join(preserved)
+
     def _merge(self, root: Path, path: str, base: bytes, ours: bytes, theirs: bytes, *, allow_resolve: bool = False) -> bytes:
         if ours == base:
             return theirs
@@ -348,6 +409,10 @@ class StablePromoter:
                 except UnicodeDecodeError as exc:
                     raise _Blocked(f"resolved file is not UTF-8 text: {path}") from exc
                 return resolved
+            has_crlf = b"\r\n" in ours
+            has_lf = b"\n" in ours.replace(b"\r\n", b"")
+            if has_crlf and has_lf:
+                return self._restore_mixed_line_endings(ours, theirs, result.stdout)
             return result.stdout.replace(b"\n", b"\r\n") if crlf else result.stdout
 
     def _project(self, root: Path, head: str, delta: dict[str, tuple[bytes, bytes, str]]) -> dict[str, tuple[str, bytes]]:

@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 _ACTIONS = frozenset({
     "discuss", "inspect", "preview", "revise", "promote", "sync",
-    "evolve", "rebuild", "commit", "recover", "publish", "handoff", "clarify",
+    "evolve", "rebuild", "commit", "recover", "publish", "revert", "handoff", "clarify",
 })
 _SYNC_KINDS = frozenset({"committed", "adopted"})
 _MAX_LATEST_BYTES = 8192
@@ -47,11 +47,12 @@ Only use "evolve" when the user specifically wants the separate, fixed-policy ve
 candidate rather than a usable edit on the experiment's preview. Merely requesting an implemented
 or working feature is not that request. A stable release/adoption of the bound preview is "promote".
 For sync_kind, "adopted" means syncing the exact host receipt for a preview that was just promoted/adopted into stable; provide that receipt ID. "committed" means syncing an independently named stable Git commit/change that is not the promoted preview receipt. Do not relabel a separately named external change as an adopted receipt.
+A "revert" means a full reversal/removal of a named feature or change already adopted into the stable release. It is distinct from source repair, bug fixing, or adjusting the published implementation. Require a uniquely identified adopted host receipt; select its exact ID, and clarify if the named item is broad, ambiguous, absent, or not adopted. Quoted, negated, hypothetical, or interrogative mentions are not requests to revert. Never infer this action from keywords. After a revert, if the user follows up by asking to promote/merge an item into stable (including "合入到稳定版"), use the most recent dialogue to match the intended unadopted receipt; do not reuse the reverted adopted receipt or silently choose among multiple plausible items.
 When the latest turn clearly asks to sync the just-promoted change back to the sandbox, classify it as sync/adopted and select its unique adopted receipt, even if an earlier assistant turn said the delta was already present. That earlier already-present check does not invalidate the receipt or a later explicit retry; the host decides whether the sync is a no-op. Examples: "把刚合进去的改动同步回实验版" and "Sync the change I just promoted back to the sandbox." By contrast, a quoted, negated, interrogative, compound, or separately named change is not this follow-up.
 Use inspect for read-only checks. Clarify if the latest turn actually refers to an unbound change.
 
 Return exactly one strict JSON object with exactly these keys:
-- action: one of discuss, inspect, preview, revise, promote, sync, evolve, rebuild, commit, recover, publish, handoff, clarify
+- action: one of discuss, inspect, preview, revise, promote, sync, evolve, rebuild, commit, recover, publish, revert, handoff, clarify
 - question: empty unless action is clarify; then one short question ending in ? or the locale's question mark
 - sync_kind: committed or adopted only for sync; otherwise null
 - target_id: an exact ID from the supplied host receipt candidates; empty only for an explicitly named
@@ -288,6 +289,11 @@ def _parse(content: Any, candidates: list[dict[str, Any]], external_candidates: 
     # When candidate receipts are supplied, promotion must identify one exactly.
     if action in {"promote", "publish"} and candidates and not target_id:
         return _FALLBACK
+    # Reversal is limited to an exact, host-supplied receipt already adopted into stable.
+    if action == "revert":
+        selected = next((item for item in candidates if item["id"] == target_id), None)
+        if selected is None or not selected["adopted"]:
+            return _FALLBACK
     return EvolutionIntent(action, question, sync_kind, target_id)
 
 

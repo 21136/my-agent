@@ -11822,6 +11822,15 @@ class WsSessionHandler:
                 except Exception:
                     return f"已合入稳定版（{commit[:12]}），但合入回执没能保存，不能自动同步回实验版。未推送远端。"
                 return f"这批改动已验证并合入稳定版（{commit[:12]}）。未推送远端；没有顺带覆盖实验版。"
+        elif action == "revert_preview" and receipt.stable_commit:
+            from self_evolution_preview_sync import prepare_reverted_preview
+            result = prepare_reverted_preview(stable_root, self.paths.agent_root, receipt,
+                                              store=store, cancelled=cancelled)
+            if result.get("status") == "applied":
+                return (f"已在实验版准备好「{receipt.title}」的撤回预览，稳定版没有改动。"
+                        "请先在实验版试一下；确认没问题后，再说‘合入到稳定版’。")
+            if result.get("status") == "no_change":
+                return "稳定版已经没有这笔改动，无需再撤回。两边都没有写入。"
         elif action == "sync_preview" and receipt.stable_commit:
             from self_evolution_preview_sync import sync_promoted_preview
             result = sync_promoted_preview(stable_root, self.paths.agent_root, receipt.stable_commit,

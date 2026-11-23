@@ -17,6 +17,8 @@ import stat
 import uuid
 
 import self_evolution_selected_sync_git as _sync_git
+from self_evolution_preview_receipts import PreviewReceipt, PreviewReceiptError, PreviewReceiptStore
+from self_evolution_stable_promote import StablePromoter, _Blocked
 
 _MAX_FILES = 40
 _MAX_TOTAL_BYTES = 4 * 1024 * 1024
@@ -141,6 +143,33 @@ def sync_promoted_preview(
     It never stages or commits. Only changed paths supplied by the receipt are
     considered, and every mapped path must exactly match that commit's parent diff.
     """
+    return _apply_promoted_preview(stable_root, sandbox, stable_commit, changes, cancelled=cancelled)
+
+
+def prepare_reverted_preview(
+    stable_root: Path, sandbox: Path, receipt: PreviewReceipt, *,
+    store: PreviewReceiptStore, cancelled: Callable[[], bool],
+) -> dict:
+    """Stage the inverse of an adopted receipt as a NEW sandbox-only preview."""
+    try:
+        if not isinstance(store, PreviewReceiptStore) or store.sandbox != Path(sandbox).resolve(strict=True):
+            raise _Refused("withdrawal store is not bound to this sandbox")
+        store.validate_reversal_source(receipt)
+    except (OSError, RuntimeError, ValueError, _Refused) as exc:
+        return _result("refused", str(exc))
+
+    def remember(reversal):
+        return store.record(receipt.session_id, f"撤回：{receipt.title}"[:512], reversal,
+                            receipt_id=str(uuid.uuid4()), reversal_of=receipt)
+
+    return _apply_promoted_preview(stable_root, sandbox, receipt.stable_commit, receipt.changes,
+                                   cancelled=cancelled, remember=remember,
+                                   check_scope=lambda paths: store.validate_reversal_source(receipt, paths))
+
+
+def _apply_promoted_preview(stable_root, sandbox, stable_commit, changes, *, cancelled,
+                            remember=None, check_scope=None) -> dict:
+    reversing = remember is not None
     try:
         if not callable(cancelled):
             raise _Refused("cancellation callback is required")
@@ -160,6 +189,8 @@ def sync_promoted_preview(
         if not isinstance(changes, dict) or not changes or len(changes) > _MAX_FILES:
             raise _Refused("receipt change mapping is empty or exceeds its path limit")
 
+        if _cancelled(cancelled):
+            return _result("cancelled", "cancelled before writes")
         stable_head = _git_text(stable, "rev-parse", "HEAD")
         commit = _git_text(stable, "rev-parse", "--verify", f"{stable_commit}^{{commit}}")
         if commit != stable_commit:
@@ -182,6 +213,36 @@ def sync_promoted_preview(
         if len(normalized) != len(changes) or not set(normalized).intersection(committed_paths):
             raise _Refused("no allowlisted receipt path intersects the promoted commit delta")
 
+        if reversing and not committed_paths.issubset(normalized):
+            raise _Refused("the exact stable release contains paths outside its receipt")
+        reversal: dict[str, tuple[bytes | None, bytes | None]] = {}
+        promoter = StablePromoter(stable, policy=None)
+
+        def merge_exact(rel, base, current, desired):
+            if current == desired or desired == base:
+                return current
+            if current == base:
+                return desired
+            if base is None or current is None or desired is None:
+                return _CONFLICT
+            try:
+                return promoter._merge(stable, rel, base, current, desired)
+            except _Blocked:
+                return _CONFLICT
+
+        def projection_matches(rel, preview_before, preview_after, base, adopted):
+            # Accept receipts issued before mixed-ending preservation as well as
+            # new receipts; the result must still match the exact stable blob.
+            return (_merge(preview_before, base, preview_after) == adopted
+                    or merge_exact(rel, preview_before, base, preview_after) == adopted)
+
+        def ensure_no_staging(selected):
+            if reversing:
+                raw = _sync_git._git(target, "diff", "--cached", "--name-only", "--no-renames", "-z")
+                staged = {p.decode("utf-8", "strict").casefold() for p in raw.split(b"\0") if p}
+                if any(p.casefold() in staged for p in selected):
+                    raise _Refused("实验区有待撤回路径已暂存；没有修改这些文件")
+
         plans: dict[str, tuple[bytes | None, bytes | None, bytes | None, bytes | None, int | None]] = {}
         total = 0
         for rel, pair in normalized.items():
@@ -194,7 +255,7 @@ def sync_promoted_preview(
             # The preview's before/after images may both contain unrelated
             # sandbox dirt. Reproject its owned delta, then sync the verified
             # actual stable parent→commit bytes, not those preview images.
-            if _merge(preview_before, base_data, preview_after) != promoted_data:
+            if not projection_matches(rel, preview_before, preview_after, base_data, promoted_data):
                 raise _Refused(f"receipt delta does not match the actual commit parent/tree: {rel}")
             if rel not in committed_paths:
                 continue  # already on stable when this receipt was promoted
@@ -208,7 +269,42 @@ def sync_promoted_preview(
             # Projection above proves this exact preview image's owned delta
             # is the promoted commit delta. Preserve it byte-for-byte when it
             # is already present; merge-file normalizes mixed line endings.
-            merged = working if working == preview_after else _merge(base_data, working, promoted_data)
+            if reversing:
+                if ((base_mode is not None and promoted_mode is not None and base_mode != promoted_mode)
+                        or any(mode == 0o100755 for mode in (base_mode, promoted_mode))):
+                    raise _Refused(f"withdrawal does not support executable or mode-changing edits: {rel}")
+                current_stable, current_mode = _sync_git._tree_blob(stable, stable_head, rel)
+                if current_mode not in (None, 0o100644):
+                    raise _Refused(f"stable file mode changed since release: {rel}")
+                reverted_stable = merge_exact(rel, promoted_data, current_stable, base_data)
+                if reverted_stable is _CONFLICT:
+                    return _result("conflict", f"稳定版后来改过同一处，不能安全撤回：{rel}", (rel,))
+                if reverted_stable == current_stable:
+                    continue
+                if base_data is None:
+                    # The stable writer does not support deleting a whole file.
+                    # Do not create a misleading preview that cannot be adopted.
+                    return _result("refused", f"撤回需要删除整个文件，目前不支持：{rel}。两区均未改动。", (rel,))
+                check_scope((rel,))
+                merged = merge_exact(rel, promoted_data, working, base_data)
+                if (working == preview_after and preview_before != preview_after
+                        and merge_exact(rel, preview_after, current_stable, preview_before) == reverted_stable):
+                    # The exact original before-image retains its sandbox-specific
+                    # bytes, but only if it represents the same stable inverse.
+                    merged = preview_before
+                if merged is _CONFLICT:
+                    return _result("conflict", f"实验版有重叠改动，不能安全撤回：{rel}", (rel,))
+                image_before = working
+                if working == merged:
+                    # Sandbox already shows the requested state. Materialize a
+                    # logical before-image so the exact inverse remains usable.
+                    image_before = merge_exact(rel, base_data, working, promoted_data)
+                if (image_before is _CONFLICT or image_before == merged
+                        or merge_exact(rel, image_before, current_stable, merged) != reverted_stable):
+                    return _result("conflict", f"无法从实验版精确表示此次撤回：{rel}", (rel,))
+                reversal[rel] = (image_before, merged)
+            else:
+                merged = working if working == preview_after else _merge(base_data, working, promoted_data)
             if merged is _CONFLICT:
                 return _result("conflict", f"overlapping or non-text change needs operator resolution: {rel}", (rel,))
             mode = promoted_mode if identity is None else identity[-1]
@@ -218,7 +314,12 @@ def sync_promoted_preview(
                 raise _Refused("receipt and merge exceed the aggregate size limit")
 
         updates = {p: item for p, item in plans.items() if item[0] != item[1]}
-        if not updates:
+        if reversing:
+            if not reversal:
+                return _result("no_change", "稳定版已没有这笔改动，无需再撤回")
+            check_scope(reversal)
+            ensure_no_staging(reversal)
+        elif not updates:
             return _result("no_change", "sandbox already contains the promoted preview result", ())
         if _cancelled(cancelled):
             return _result("cancelled", "synchronization cancelled before writes", ())
@@ -232,6 +333,8 @@ def sync_promoted_preview(
         recovery_required = False
         manifest = {"version": 1, "stable_commit": commit, "stable_head": stable_head,
                     "sandbox_head": target_head, "files": {}}
+        if reversing:
+            manifest["operation"] = "withdrawal_preview"
         try:
             journal.mkdir()
             for index, (rel, (before, after, _, _, mode)) in enumerate(updates.items()):
@@ -271,6 +374,9 @@ def sync_promoted_preview(
             _stable_head_guard(stable, stable_head)
             if _git_text(target, "rev-parse", "HEAD") != target_head:
                 raise _Refused("sandbox HEAD changed before writes")
+            if reversing:
+                check_scope(reversal)
+                ensure_no_staging(reversal)
             for rel, (before, after, _, _, _) in updates.items():
                 if _cancelled(cancelled):
                     raise _Refused("synchronization cancelled before writes")
@@ -308,6 +414,13 @@ def sync_promoted_preview(
             _stable_head_guard(stable, stable_head)
             if _git_text(target, "rev-parse", "HEAD") != target_head:
                 raise _Refused("sandbox HEAD changed during writes")
+            if reversing:
+                ensure_no_staging(reversal)
+                if _cancelled(cancelled):
+                    raise _Refused("withdrawal cancelled before recording preview")
+                item = remember(reversal)
+                return _result("applied", "撤回已作为新预览写入实验版，未改稳定版", tuple(reversal),
+                               receipt_id=item.receipt_id)
             return _result("applied", "promoted preview changes applied without staging or commit", tuple(updates))
         except Exception as exc:
             notes = []
@@ -361,7 +474,7 @@ def sync_promoted_preview(
                     lock.unlink()
             except OSError:
                 pass
-    except _Refused as exc:
+    except (_Refused, PreviewReceiptError) as exc:
         return _result("refused", str(exc))
     except Exception as exc:
         return _result("refused", f"synchronization preflight failed closed: {type(exc).__name__}")

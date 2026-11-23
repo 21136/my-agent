@@ -526,7 +526,8 @@ class PreviewReceiptStore:
 
     def record(self, session_id: str, title: str,
                changes: dict[str, tuple[bytes | None, bytes | None]], *,
-               receipt_id: str | None = None) -> PreviewReceipt:
+               receipt_id: str | None = None,
+               reversal_of: PreviewReceipt | None = None) -> PreviewReceipt:
         self._validate_session(session_id)
         if not isinstance(title, str) or not title or len(title) > 512:
             raise PreviewReceiptError("invalid receipt title")
@@ -551,6 +552,11 @@ class PreviewReceiptStore:
             raise PreviewReceiptError("receipt exceeds byte bound")
         with self._locked():
             receipts = self._load()
+            if reversal_of is not None:
+                if (not isinstance(reversal_of, PreviewReceipt) or reversal_of.session_id != session_id
+                        or receipt_id is None or not normalized):
+                    raise PreviewReceiptError("withdrawal must be a new, non-empty preview in the same session")
+                self._validate_reversal_locked(receipts, reversal_of, normalized)
             if receipt_id is None:
                 active = self._active(receipts, session_id)
                 if len(active) > 1:
@@ -596,6 +602,22 @@ class PreviewReceiptStore:
             receipts.append(result)
             self._save(receipts)
             return result
+
+    @staticmethod
+    def _validate_reversal_locked(receipts, receipt, paths) -> None:
+        if not isinstance(receipt, PreviewReceipt) or not receipt.stable_commit or receipt not in receipts:
+            raise PreviewReceiptError("withdrawal source is not an authoritative promoted receipt")
+        allowed = {path.casefold() for path in receipt.changes}
+        targets = {path.casefold() for path in paths}
+        if not targets.issubset(allowed):
+            raise PreviewReceiptError("withdrawal is outside the original release scope")
+        for item in receipts:
+            if item.stable_commit is None and targets.intersection(path.casefold() for path in item.changes):
+                raise PreviewReceiptError("已有待验收改动涉及同一文件；请先处理那笔预览")
+
+    def validate_reversal_source(self, receipt: PreviewReceipt, paths=()) -> None:
+        with self._locked():
+            self._validate_reversal_locked(self._load(), receipt, paths)
 
     def validate_current(self, receipt: PreviewReceipt) -> None:
         if not isinstance(receipt, PreviewReceipt):

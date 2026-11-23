@@ -61,6 +61,14 @@ def select_workflow(intent, receipt, *, legacy_candidate: bool = False, external
         if len(matches) != 1:
             return Workflow('clarify', '我没有找到唯一匹配的外部候选。请说出候选标题；两区都没有修改。')
         return Workflow('handoff', direct='handoff_external')
+    if action == 'revert':
+        target_id = getattr(intent, 'target_id', '')
+        receipt_id = getattr(receipt, 'receipt_id', None) if receipt is not None else None
+        stable_commit = getattr(receipt, 'stable_commit', None) if receipt is not None else None
+        if (not isinstance(target_id, str) or not target_id or target_id != receipt_id
+                or not isinstance(stable_commit, str) or not stable_commit):
+            return Workflow('clarify', '你要撤回哪一项已经合入稳定版的改动？我没有找到匹配的已合入回执。')
+        return Workflow('revert', direct='revert_preview')
     if action == 'revise' and (receipt is None or receipt.stable_commit):
         return Workflow('clarify', '你想接着改哪一项？说一下功能名就可以。')
     if action in {'promote', 'publish'}:
@@ -88,6 +96,7 @@ def select_workflow(intent, receipt, *, legacy_candidate: bool = False, external
 _GUIDANCE = {
     'preview': '本轮只做实验预览。先在相关源码范围搜索界面上的词。用搜索命中的 offset_bytes 精确读取，不要猜偏移；如果大文件定位不到，用 path_prefix 缩小范围或换词。要在默认用户看得见的主界面修改，不能只改隐藏、兼容或非默认的控件。优先核对渲染实际调用的顶栏/主导航组件，再看兼容侧栏。找到紧邻的控件后同时定位事件绑定，勿只写样子；可以建立同一功能需要的少量文件。在还有可用工具时不要以“下一步我再读/再写”结束；这轮就完成可用实现，遇到硬阻塞才说明。不要建议用户补工具名。',
     'revise': '本轮只调整宿主绑定的上一个预览，不得扩大到其他任务。先定位现在的实现，保留无关代码。',
+    'revert': '本轮只为宿主精确绑定的已合入回执准备完整撤回预览。不要直接改稳定区，不要触碰无关功能；如果回执、目标或撤回范围不清楚就停止并澄清。',
     'inspect': '本轮只检查，不写入。',
     'handoff': '本轮只处理本轮唯一匹配的外部候选；宿主会展示服务提供的完整验证说明与精确差异，并在单独确认后执行。不要要求用户提供提交号，也不要改走实验预览或其他操作。',
     'evolve': '本轮明确要求独立候选及验证；不合入稳定区。',
