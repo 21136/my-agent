@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import threading
 import time
@@ -36,7 +37,7 @@ class FakeStdio:
 
 class McpClientTests(unittest.TestCase):
     def setUp(self):
-        self.server = {"name": "demo", "enabled": True, "transport": "stdio", "executable": "C:/python.exe",
+        self.server = {"name": "demo", "enabled": True, "transport": "stdio", "executable": str(Path(sys.executable).resolve()),
                        "argv": [], "environment": {}, "environment_allowlist": [], "tools": ["echo"]}
         self.config = {"enabled": True, "servers": [self.server]}
 
@@ -59,6 +60,17 @@ class McpClientTests(unittest.TestCase):
             called = mcp_client.mcp_operation(self.config, "call_tool", "demo", "echo", {"x": 1})
         self.assertTrue(called["ok"])
         self.assertEqual(FakeStdio.instances[-1].sent[-1]["params"], {"name": "echo", "arguments": {"x": 1}})
+
+    def test_stdio_ignores_server_log_notification_before_matching_tool_result(self):
+        FakeStdio.replies = [
+            {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "server log"}},
+            {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "剪映工具结果"}], "isError": False}},
+        ]
+        with patch.object(mcp_client, "JsonRpcStdioTransport", FakeStdio):
+            result = mcp_client.mcp_operation(self.config, "call_tool", "demo", "echo", {})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["data"]["content"][0]["text"], "剪映工具结果")
 
     def test_http_mock_transport_negotiates_protocol_and_session(self):
         requests = []
@@ -195,9 +207,14 @@ class McpClientTests(unittest.TestCase):
         cancel = threading.Event(); result = {}
         entry = {"name": "stall", "transport": "streamable-http", "url": f"http://127.0.0.1:{server.server_port}/mcp", "tools": ["echo"], "timeout_seconds": 10}
         worker = threading.Thread(target=lambda: result.setdefault("value", mcp_client.mcp_operation({"enabled": True, "servers": [entry]}, "list_tools", "stall", cancel=cancel)))
-        start = time.monotonic()
         try:
-            worker.start(); self.assertTrue(entered.wait(1)); cancel.set(); worker.join(timeout=0.8)
+            worker.start()
+            # The cancellation deadline starts only once the HTTP exchange is active.
+            # On Windows, cold initialization of the certificate store can take >1s.
+            self.assertTrue(entered.wait(5), "loopback server did not receive the request")
+            start = time.monotonic()
+            cancel.set()
+            worker.join(timeout=0.8)
             self.assertFalse(worker.is_alive(), "cancellation should close an active HTTP exchange")
             self.assertFalse(result["value"]["ok"])
             self.assertEqual(result["value"]["error"], "MCP operation cancelled")

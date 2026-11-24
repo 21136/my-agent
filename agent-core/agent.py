@@ -2087,6 +2087,7 @@ class SelfEvolutionChatTurn:
     prepare: Callable[[list[dict[str, Any]]], SelfEvolutionChatTurn] | None = None
     reply: str = ""
     completion_check: Callable[[], str] | None = None
+    preview_test_evidence: dict[str, Any] | None = None
 
 
 @dataclass
@@ -7682,7 +7683,12 @@ class Agent:
                                              reply="没能确认这次该怎么处理，两区都没有继续写入。")
             self._self_evolution_chat_turn = turn
         if turn.reply:
-            self.session.append_message_durable({"role": "assistant", "content": turn.reply})
+            message = {"role": "assistant", "content": turn.reply}
+            if turn.preview_test_evidence is not None:
+                from self_evolution_preview_test_evidence import EVIDENCE_KEY
+
+                message[HOST_INTERNAL_METADATA_KEY] = {EVIDENCE_KEY: turn.preview_test_evidence}
+            self.session.append_message_durable(message)
             self.session.save()
             return TurnResult(assistant_text=turn.reply, tool_rounds=0, finish_reason="stop",
                               turn_intent="execute", total_tool_rounds=0)

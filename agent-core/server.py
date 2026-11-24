@@ -11677,6 +11677,7 @@ class WsSessionHandler:
             "不要把直接编辑的源码当成 Worker 已验证候选；这些改动不自动提交、验证或合入稳定。"
             "工具由宿主按本轮意图授予，不得换用未授权的路径；预览源文件落盘不等于通过检查或已经点验。"
             "只报告工具返回的可核验证据：保留的差异、恢复快照、未测试、未提交、未合入均如实说明。"
+            "如果在追问历史测试，拿不到历史明细不等于没有跑过；分开说明历史记录和本轮动作。"
         )
         def unavailable(_name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
             return {"status": "rejected", "error": "本回合未开放实验区工具。"}
@@ -11967,7 +11968,10 @@ class WsSessionHandler:
             nonlocal route_names, preview_receipt, store, preview_title, revise_paths
             from self_evolution_intent import classify_evolution_turn
             from self_evolution_preview_receipts import PreviewReceiptStore
+            from self_evolution_preview_test_evidence import format_evidence, preview_revision, recent_evidence
 
+            evidence_rows = recent_evidence(messages, sid)
+            test_evidence = None
             try:
                 from self_evolution_external_handoff import list_external_candidates
                 external_candidates = tuple(list_external_candidates(stable_root))
@@ -11994,8 +11998,23 @@ class WsSessionHandler:
             intent = classify_evolution_turn(
                 text, context=trusted_context(messages, text), target=target,
                 complete=lambda rows: auto._complete(rows, model),
-                external_candidates=external_context,
+                external_candidates=external_context, test_results=evidence_rows,
             )
+            if intent.action == "test_result" and not cancelled():
+                saved = next((row for row in evidence_rows if row["id"] == intent.target_id), None)
+                if saved is None:
+                    explanation = "本会话没有可核对的定向测试记录；不能据此断定过去没跑过，也不会自动重跑。"
+                else:
+                    tested = next((item for item in records if item.receipt_id == saved["receipt_id"]), None)
+                    stale = True
+                    if store is not None and tested is not None and preview_revision(tested.changes) == saved["revision"]:
+                        try:
+                            store.validate_current(tested)
+                            stale = False
+                        except (OSError, RuntimeError, ValueError):
+                            pass
+                    explanation = format_evidence(saved, history=True, stale=stale)
+                return SelfEvolutionChatTurn(model, guidance, (), unavailable, request_id, reply=explanation)
             bound_id = getattr(intent, "target_id", "")
             receipt = None if intent.action == "handoff" else next(
                 (item for item in records if item.receipt_id == bound_id), None,
@@ -12024,8 +12043,9 @@ class WsSessionHandler:
                 else:
                     try:
                         if workflow.direct == "test_preview":
-                            reply = self._test_bound_preview(stable_root, store, receipt,
-                                                             sid=sid, cancelled=cancelled, bridge=bridge)
+                            reply, test_evidence = self._test_bound_preview(
+                                stable_root, store, receipt, sid=sid, cancelled=cancelled, bridge=bridge,
+                            )
                         elif workflow.direct == "handoff_external":
                             selected = next((item for item in external_candidates if item.commit == bound_id), None)
                             review_context = {
@@ -12052,6 +12072,7 @@ class WsSessionHandler:
                 tuple(schema for schema in schemas if schema["function"]["name"] in route_names),
                 invoke, request_id, reply=reply,
                 completion_check=preview_completion_check if workflow.action in {"preview", "revise"} and not reply else None,
+                preview_test_evidence=test_evidence,
             )
 
         return SelfEvolutionChatTurn(model, guidance, (), unavailable, request_id, prepare=prepare)
@@ -12137,16 +12158,18 @@ class WsSessionHandler:
 
     @staticmethod
     def _test_bound_preview(stable_root, store, receipt, *, sid, cancelled, bridge):
-        """Run only the host-bound preview's existing targeted checks; never publish it."""
+        """Run only the bound preview's checks and return host evidence with the reply."""
+        from self_evolution_preview_test_evidence import format_evidence, make_evidence
+
         unchanged = "本次测试没有写入两区源码，未提交、未合入。"
         if cancelled():
-            return "测试已取消。" + unchanged
+            return "测试已取消。" + unchanged, None
         if store is None or receipt is None or receipt.session_id != sid or not receipt.changes:
-            return "没找到这会话要测试的实验改动。你想测试哪一项？"
+            return "没找到这会话要测试的实验改动。你想测试哪一项？", None
         try:
             store.validate_current(receipt)
         except (OSError, RuntimeError, ValueError):
-            return "实验改动已变化，无法验证原来的那批文件；未运行测试。" + unchanged
+            return "实验改动已变化，无法验证原来的那批文件；未运行测试。" + unchanged, None
         changes = {path: hashlib.sha256(after).hexdigest() if after is not None else None
                    for path, (_before, after) in receipt.changes.items()}
         try:
@@ -12156,43 +12179,18 @@ class WsSessionHandler:
                                     "text": "正在对这批预览改动运行隔离定向测试…"})
             result = run_preview_tests(stable_root, changes, cancelled=cancelled)
         except (ImportError, OSError, RuntimeError, ValueError):
-            return ("测试环境异常，未拿到可核验的结果。" if not cancelled() else "测试已取消。") + unchanged
+            return (("测试环境异常，未拿到可核验的结果。" if not cancelled() else "测试已取消。") + unchanged, None)
         if cancelled():
-            return "测试已取消。" + unchanged
-        if not isinstance(result, dict):
-            return "未拿到可核验的定向测试结果。" + unchanged
-        status = result.get("status")
-        if not isinstance(status, str):
-            status = "unknown"
-        if status in {"passed", "failed"}:
-            # Do not report results for a replaced or concurrently edited receipt.
+            return "测试已取消。" + unchanged, None
+        evidence = make_evidence(receipt, result)
+        if evidence is None:
+            return "未拿到可核验的定向测试结果。" + unchanged, None
+        if evidence["status"] in {"passed", "failed"}:
             try:
                 store.validate_current(receipt)
             except (OSError, RuntimeError, ValueError):
-                return "测试期间实验改动已变化；本次结果不代表当前预览。" + unchanged
-        prefix = {
-            "passed": "定向回归通过。", "failed": "定向回归失败。",
-            "blocked": "未运行完整的定向回归。", "cancelled": "测试已取消。",
-        }.get(status, "未拿到可核验的定向测试结果。")
-        detail = result.get("detail")
-        detail = " ".join(detail.split())[:340] if isinstance(detail, str) else ""
-        if status == "passed":
-            detail = detail.removeprefix("隔离定向回归通过。").strip()
-
-        def format_paths(key, label):
-            paths = result.get(key)
-            if not isinstance(paths, (tuple, list)):
-                return ""
-            safe = [path for path in paths if isinstance(path, str)
-                    and re.fullmatch(r"[A-Za-z0-9_./-]{1,240}", path)]
-            if not safe:
-                return ""
-            more = f"等 {len(safe)} 项" if len(safe) > 12 else ""
-            return "\n" + label + "：" + "、".join(f"`{path}`" for path in safe[:12]) + more + "。"
-
-        tests = format_paths("tests", "测试范围" if status in {"passed", "failed"} else "已选测试")
-        missing = format_paths("unmatched_paths", "没有匹配到回归测试")
-        return prefix + (" " + detail if detail else "") + tests + missing + "\n" + unchanged
+                return "测试期间实验改动已变化；本次结果不代表当前预览。" + unchanged, None
+        return format_evidence(evidence), evidence
 
     def _execute_bound_preview_workflow(self, action, stable_root, store, receipt, *, confirmed, cancelled, bridge):
         if action == "promote_preview":

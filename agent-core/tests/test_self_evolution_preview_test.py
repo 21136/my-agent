@@ -434,3 +434,76 @@ def test_read_input_rejects_traversal_before_safe_path(monkeypatch, tmp_path):
         preview_test._read_input(tmp_path, "desktop/../../escape.py")
 
     assert probes == []
+
+
+def test_failed_case_extraction_keeps_only_safe_pytest_identifiers():
+    summary = """FAILED ../../dev::McpClientTests::test_stdio_initialize_list_and_call - assertion with secret-value
+FAILED tests/test_mod.py::test_with_params[password=secret] - /private/path
+FAILED tests/test_mod.py::test-name - arbitrary text
+"""
+
+    assert preview_test._failed_cases(summary) == (
+        "McpClientTests::test_stdio_initialize_list_and_call",
+    )
+
+
+def test_failed_case_extraction_accepts_only_identifier_shaped_tap_cases():
+    summary = """not ok 1 - StoreTests::test_rejects_invalid_stdio
+not ok 2 - a readable arbitrary test description with /tmp/path
+not ok 3 - test_with_params[secret]
+"""
+
+    assert preview_test._failed_cases(summary) == ("StoreTests::test_rejects_invalid_stdio",)
+
+
+def test_failed_cases_are_bounded_and_never_copy_failure_details(monkeypatch, tmp_path):
+    stable, sandbox = _sandbox(monkeypatch, tmp_path)
+    test = b"def test_feature(): assert True\n"
+    _write(sandbox, "agent-core/tests/test_feature.py", test)
+    identifiers = "\n".join(
+        f"FAILED tests/test_feature.py::Suite::test_case_{index} - token=secret-{index}"
+        for index in range(12)
+    )
+    summary = identifiers + "\nTraceback: /home/private/project; API_KEY=raw-secret\n"
+
+    class FakeVerifier:
+        def preflight(self):
+            pass
+
+        def _run_snapshot(self, snapshot, checks, cancelled):
+            return preview_test.Verification(False, summary, 1)
+
+    monkeypatch.setattr(preview_test, "SelectedSyncVerifier", lambda *_args, **_kwargs: FakeVerifier())
+    monkeypatch.setattr(preview_test, "_operator_image_id", lambda *_args, **_kwargs: "sha256:" + "f" * 64)
+    result = preview_test.run_preview_tests(
+        stable, {"agent-core/tests/test_feature.py": _digest(test)}, cancelled=lambda: False
+    )
+
+    assert result["failed_cases"] == tuple(f"Suite::test_case_{index}" for index in range(8))
+    assert result["failed_count"] is None
+    rendered = repr(result)
+    assert "secret" not in rendered
+    assert "/home/private/project" not in rendered
+    assert "FAILED" not in rendered
+
+
+def test_blocked_runner_does_not_publish_failed_cases(monkeypatch, tmp_path):
+    stable, sandbox = _sandbox(monkeypatch, tmp_path)
+    test = b"def test_feature(): assert True\n"
+    _write(sandbox, "agent-core/tests/test_feature.py", test)
+
+    class FakeVerifier:
+        def preflight(self):
+            pass
+
+        def _run_snapshot(self, snapshot, checks, cancelled):
+            return preview_test.Verification(False, "FAILED test_feature.py::test_case - runner unavailable", None)
+
+    monkeypatch.setattr(preview_test, "SelectedSyncVerifier", lambda *_args, **_kwargs: FakeVerifier())
+    monkeypatch.setattr(preview_test, "_operator_image_id", lambda *_args, **_kwargs: "sha256:" + "a" * 64)
+    result = preview_test.run_preview_tests(
+        stable, {"agent-core/tests/test_feature.py": _digest(test)}, cancelled=lambda: False
+    )
+
+    assert result["status"] == "blocked"
+    assert result["failed_cases"] == ()

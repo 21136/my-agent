@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 _ACTIONS = frozenset({
     "discuss", "inspect", "preview", "revise", "promote", "sync",
-    "evolve", "rebuild", "commit", "recover", "publish", "revert", "handoff", "test", "clarify",
+    "evolve", "rebuild", "commit", "recover", "publish", "revert", "handoff", "test", "test_result", "clarify",
 })
 _SYNC_KINDS = frozenset({"committed", "adopted"})
 _MAX_LATEST_BYTES = 8192
@@ -44,6 +44,13 @@ a fresh preview, not a revision of the empty historical receipt. This routing di
 scope or authority: revisions stay bound to the existing preview, and fresh previews stay in the sandbox
 under the existing protected host policy. A report such as "that looks good" is discuss, not promotion.
 A standalone request to test or check the just-edited preview is action "test": select the exact unadopted host preview receipt by resolving the latest dialogue against bounded history. This means targeted regression of the already edited sandbox preview only; never re-implement, expand scope, or merge. If there is no uniquely matched preview receipt, clarify rather than guess. If the only requested check is a live external service/API/MCP, do not convert it into local regression; clarify the intended target. Quoted, negated, hypothetical, interrogative, or discussion of testing is not action "test". A unique single host preview may omit target_id so the host can bind its receipt; with multiple plausible receipts, never leave the target empty. This is semantic classification, not a phrase trigger. No write, shell, or test-command tool is exposed by this action.
+Use "test_result" to explain or read an earlier targeted regression (e.g. "什么意思" right after
+its result, "哪几项没过？", "刚才真的跑了吗？"). It is a read-only lookup, not a request to
+rerun tests. Select an exact ID from test_results, in newest-first order, never a preview receipt ID.
+Use the newest if the user unambiguously refers to the most recent run; clarify if ambiguous. When
+the question clearly asks about a test result but there is no supplied record, use test_result with
+an empty target_id. Do not use this action to explain unrelated conversation. An explicit rerun
+is "test", not "test_result".
 Only use "evolve" when the user specifically wants the separate, fixed-policy verified worker
 candidate rather than a usable edit on the experiment's preview. Merely requesting an implemented
 or working feature is not that request. A stable release/adoption of the bound preview is "promote".
@@ -53,11 +60,11 @@ When the latest turn clearly asks to sync the just-promoted change back to the s
 Use inspect for read-only checks. Clarify if the latest turn actually refers to an unbound change.
 
 Return exactly one strict JSON object with exactly these keys:
-- action: one of discuss, inspect, preview, revise, promote, sync, evolve, rebuild, commit, recover, publish, revert, handoff, test, clarify
+- action: one of discuss, inspect, preview, revise, promote, sync, evolve, rebuild, commit, recover, publish, revert, handoff, test, test_result, clarify
 - question: empty unless action is clarify; then one short question ending in ? or the locale's question mark
 - sync_kind: committed or adopted only for sync; otherwise null
-- target_id: an exact ID from the supplied host receipt candidates; empty only for an explicitly named
-  legacy current candidate when no receipt list is available, and otherwise empty
+- target_id: exactly one supplied test_results ID for test_result (empty if none exists), an
+  exact external commit for handoff, or a host preview receipt ID for a preview action when required
 External candidates are a separate host-provided context, never preview receipts. Use action handoff only for an explicit standalone request to bring one named external candidate into stable; resolve its title to exactly one supplied full commit ID. Never ask the user for a SHA. Quoted, negated, interrogative, compound, or ambiguous external handoff requests must clarify.
 For sync, require clear stable-to-sandbox direction and a known receipt kind (committed/adopted); otherwise clarify.
 If multiple receipts could match a promotion request or external candidate, clarify. Do not invent a receipt. No markdown, prose,
@@ -275,7 +282,7 @@ def _unsafe_test_request(latest: str) -> bool:
     ))
 
 
-def _parse(content: Any, candidates: list[dict[str, Any]], external_candidates: list[dict[str, str]], latest_text: str) -> EvolutionIntent:
+def _parse(content: Any, candidates: list[dict[str, Any]], external_candidates: list[dict[str, str]], latest_text: str, test_ids: tuple[str, ...]) -> EvolutionIntent:
     if type(content) is not str:
         return _FALLBACK
     try:
@@ -301,6 +308,11 @@ def _parse(content: Any, candidates: list[dict[str, Any]], external_candidates: 
                 or sum(item["title"] == mentioned[0]["title"] for item in external_candidates) != 1
                 or not _standalone_external_handoff(latest_text, external_candidates)):
             return _FALLBACK
+    elif action == "test_result":
+        if (target_id and target_id not in test_ids) or (not target_id and len(test_ids) > 1):
+            return _FALLBACK
+        if not target_id and len(test_ids) == 1:
+            target_id = test_ids[0]
     elif target_id and target_id not in known_ids:
         return _FALLBACK
     if action == "test":
@@ -342,6 +354,7 @@ def classify_evolution_turn(
     target: str | None,
     complete: Callable[[list[dict[str, str]]], str],
     external_candidates: list[dict[str, str]] | tuple[dict[str, str], ...] | None = None,
+    test_results: tuple[dict, ...] = (),
 ) -> EvolutionIntent:
     """Classify one message; pass bounded history as reference and perform no side effects."""
     latest = _text(latest_text, _MAX_LATEST_BYTES, allow_empty=False)
@@ -377,18 +390,27 @@ def classify_evolution_turn(
         canonical = _canonical_external_handoff(latest, external, candidates or [])
         if canonical is not None:
             return canonical
+    recent_tests = []
+    for entry in test_results[:8]:
+        if (isinstance(entry, dict) and type(entry.get("id")) is str
+                and re.fullmatch(r"[a-f0-9]{32}", entry["id"])
+                and type(entry.get("title")) is str and type(entry.get("status")) is str
+                and entry["status"] in {"passed", "failed", "blocked", "cancelled"}):
+            recent_tests.append({"id": entry["id"], "title": entry["title"][:120], "status": entry["status"]})
     user_payload = json.dumps({
         "target_context": target_context,
         "external_candidates": external if external_intent else [],
         "history_reference_only": history,
         "latest_user_turn": latest,
+        **({"test_results": recent_tests} if recent_tests else {}),
     }, ensure_ascii=False)
     messages = [
         {"role": "system", "content": _SYSTEM},
         {"role": "user", "content": user_payload},
     ]
     try:
-        intent = _parse(complete(messages), candidates, external if external_intent else [], latest)
+        intent = _parse(complete(messages), candidates, external if external_intent else [], latest,
+                        tuple(item["id"] for item in recent_tests))
     except Exception:
         return _FALLBACK
     if external_intent and intent.action != "handoff":

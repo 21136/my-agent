@@ -29,6 +29,7 @@ _MAX_TOTAL_BYTES = 32 * 1024 * 1024
 _MAX_IMPORT_DEPTH = 24
 _IMAGE_RECIPE = "tools/selected-sync-verifier/Dockerfile"
 _HASH_RE = re.compile(r"[0-9a-f]{64}\Z")
+_SAFE_CASE_SEGMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}\Z")
 _ALLOWED_SUFFIXES = {".py", ".mjs", ".js", ".ts", ".css"}
 _FORBIDDEN_PARTS = {
     ".git", ".venv", "venv", "node_modules", "data", "workspace", "profile",
@@ -40,7 +41,7 @@ class _Blocked(Exception):
     pass
 
 
-def _result(status: str, detail: str, *, tests=(), sources=(), passed=None, failed=None, unmatched=()) -> dict:
+def _result(status: str, detail: str, *, tests=(), sources=(), passed=None, failed=None, unmatched=(), failed_cases=()) -> dict:
     result = {
         "status": status,
         "detail": detail[:1200],
@@ -48,6 +49,7 @@ def _result(status: str, detail: str, *, tests=(), sources=(), passed=None, fail
         "source_paths": tuple(sources),
         "passed_count": passed,
         "failed_count": failed,
+        "failed_cases": tuple(failed_cases)[:8],
     }
     if unmatched:
         result["unmatched_paths"] = tuple(unmatched)
@@ -430,6 +432,36 @@ def _counts(summary: str) -> tuple[int | None, int | None]:
     return passed, failed
 
 
+def _failed_cases(summary: str) -> tuple[str, ...]:
+    """Extract at most eight identifier-only test names from runner output."""
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def add_candidate(candidate: str, *, has_file_prefix: bool = False) -> None:
+        parts = candidate.split("::")
+        if has_file_prefix:
+            # Node IDs begin with a file path; deliberately discard it.
+            parts = parts[1:]
+        if not parts or len("::".join(parts)) > 180:
+            return
+        if not all(_SAFE_CASE_SEGMENT_RE.fullmatch(part) for part in parts):
+            return
+        identifier = "::".join(parts)
+        if identifier not in seen and len(found) < 8:
+            seen.add(identifier)
+            found.append(identifier)
+
+    for line in summary.splitlines():
+        pytest_match = re.match(r"^FAILED\s+(.+?)\s+-\s+", line)
+        if pytest_match:
+            add_candidate(pytest_match.group(1), has_file_prefix=True)
+            continue
+        tap_match = re.match(r"^not ok\s+\d+(?:\.\d+)*\s+-\s+(.+?)\s*$", line)
+        if tap_match:
+            # TAP descriptions are arbitrary prose; accept only strict identifiers.
+            add_candidate(tap_match.group(1))
+    return tuple(found)
+
 def _scope_is_current(root: Path, scope: Mapping[str, bytes | None]) -> bool:
     try:
         for rel, expected in scope.items():
@@ -538,7 +570,8 @@ def run_preview_tests(
         detail = "隔离运行中的一个或多个定向回归失败。"
         if failed is not None:
             detail = f"隔离运行中 {failed} 个定向回归用例失败。"
-        return _result("failed", detail, tests=tests, sources=source_paths, passed=passed, failed=failed)
+        return _result("failed", detail, tests=tests, sources=source_paths, passed=passed, failed=failed,
+                       failed_cases=_failed_cases(summary))
     except _Blocked as exc:
         return _result("cancelled" if "取消" in str(exc) else "blocked", str(exc), tests=tests)
     except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError) as exc:

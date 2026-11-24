@@ -329,7 +329,13 @@ class _StdioSession:
         if params is not None:
             msg["params"] = params
         self.t.send(msg, timeout=self._remaining(), cancel=self.cancel)
-        return _rpc_result(self.t.receive(timeout=self._remaining(), cancel=self.cancel), ident)
+        # MCP servers may emit notifications (for example, progress/log messages) while a
+        # request is outstanding. Ignore notifications and wait for this request's response.
+        while True:
+            incoming = self.t.receive(timeout=self._remaining(), cancel=self.cancel)
+            if isinstance(incoming, dict) and "method" in incoming and "id" not in incoming:
+                continue
+            return _rpc_result(incoming, ident)
 
     def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
         msg: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
