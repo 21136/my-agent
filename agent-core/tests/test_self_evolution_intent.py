@@ -287,3 +287,96 @@ def test_english_just_promoted_followup_uses_the_adopted_receipt():
         complete=fake(response("sync", sync_kind="committed")),
     )
     assert result == subject.EvolutionIntent("sync", "", "adopted", "promoted-1")
+
+
+def test_targeted_test_routes_standalone_requests_to_semantically_selected_preview_receipt():
+    candidates = [
+        {"id": "preview-a", "title": "\u6700\u8fd1\u7f16\u8f91\u7684\u767b\u5f55\u4fee\u590d", "adopted": False},
+        {"id": "preview-b", "title": "\u53e6\u4e00\u4e2a\u9884\u89c8", "adopted": False},
+    ]
+    for latest in ("\u53bb\u6d4b\u8bd5", "\u6d4b\u4e00\u4e0b\u521a\u624d\u6539\u7684", "\u5bf9\u521a\u624d\u7f16\u8f91\u7684\u9884\u89c8\u8dd1\u5b9a\u5411\u56de\u5f52"):
+        result = subject.classify_evolution_turn(
+            latest, context="Assistant: \u6700\u8fd1\u7f16\u8f91\u7684\u662f\u767b\u5f55\u4fee\u590d\u3002", target=json.dumps(candidates),
+            complete=fake(response("test", target_id="preview-a")),
+        )
+        assert result == subject.EvolutionIntent("test", "", None, "preview-a")
+
+
+def test_targeted_test_allows_one_unambiguous_preview_to_be_bound_by_host():
+    candidates = [{"id": "preview-a", "title": "\u521a\u6539\u7684\u9884\u89c8", "adopted": False}]
+    result = subject.classify_evolution_turn(
+        "\u6d4b\u4e00\u4e0b\u521a\u624d\u6539\u7684", context="Assistant: \u5df2\u5b8c\u6210\u9884\u89c8\u3002", target=json.dumps(candidates),
+        complete=fake(response("test")),
+    )
+    assert result == subject.EvolutionIntent("test", "", None, "")
+
+
+def test_targeted_test_requires_unique_unadopted_receipt_and_never_guesses():
+    cases = [
+        (None, response("test")),
+        (json.dumps([
+            {"id": "preview-a", "title": "\u5019\u9009 A", "adopted": False},
+            {"id": "preview-b", "title": "\u5019\u9009 B", "adopted": False},
+        ]), response("test")),
+        (json.dumps([{"id": "adopted-a", "title": "\u5df2\u5408\u5165", "adopted": True}]), response("test", target_id="adopted-a")),
+        (json.dumps([{"id": "preview-a", "title": "\u9884\u89c8", "adopted": False}]), response("test", target_id="unknown")),
+    ]
+    for target, payload in cases:
+        result = subject.classify_evolution_turn(
+            "\u53bb\u6d4b\u8bd5", context="\u521a\u624d\u5bf9\u8bdd\u6709\u591a\u4e2a\u53ef\u80fd\u7684\u6539\u52a8\u3002", target=target, complete=fake(payload),
+        )
+        assert result.action == "clarify" and result.target_id == ""
+
+
+def test_targeted_test_obeys_quoted_negated_question_and_discussion_intents():
+    candidates = json.dumps([{"id": "preview-a", "title": "\u9884\u89c8", "adopted": False}])
+    cases = [
+        ("\u4ed6\u8bf4\u2018\u53bb\u6d4b\u8bd5\u2019\uff0c\u6211\u53ea\u662f\u5f15\u7528\u8fd9\u53e5\u8bdd\u3002", response("test", target_id="preview-a")),
+        ("\u4e0d\u8981\u53bb\u6d4b\u8bd5\u3002", response("test", target_id="preview-a")),
+        ("\u8981\u4e0d\u8981\u53bb\u6d4b\u8bd5\uff1f", response("test", target_id="preview-a")),
+    ]
+    for latest, payload in cases:
+        result = subject.classify_evolution_turn(
+            latest, context="", target=candidates, complete=fake(payload),
+        )
+        assert result.action == "clarify" and result.target_id == ""
+    discussion = subject.classify_evolution_turn(
+        "\u6211\u4eec\u5148\u8ba8\u8bba\u4e00\u4e0b\u6d4b\u8bd5\u65b9\u6848\u3002", context="", target=candidates, complete=fake(response("discuss")),
+    )
+    assert discussion == subject.EvolutionIntent("discuss")
+
+
+def test_live_external_service_only_request_is_not_relabelled_as_local_regression():
+    candidates = json.dumps([{"id": "preview-a", "title": "\u9884\u89c8", "adopted": False}])
+    calls = []
+    latest = "\u53ea\u68c0\u67e5\u7ebf\u4e0a MCP \u670d\u52a1\u662f\u5426\u53ef\u7528\uff0c\u4e0d\u8dd1\u672c\u5730\u56de\u5f52\u3002"
+    result = subject.classify_evolution_turn(
+        latest, context="", target=candidates,
+        complete=fake(response("clarify", question="\u4f60\u8981\u68c0\u67e5\u7ebf\u4e0a\u670d\u52a1\uff0c\u8fd8\u662f\u6d4b\u8bd5\u672c\u5730\u9884\u89c8\uff1f"), calls),
+    )
+    assert result.action == "clarify" and result.target_id == ""
+    assert "test" in calls[0][0]["content"] and "live external service" in calls[0][0]["content"]
+    assert json.loads(calls[0][-1]["content"])["latest_user_turn"] == latest
+
+
+def test_targeted_test_accepts_quoted_receipt_title_and_unrelated_negation():
+    candidates = json.dumps([{"id": "calculator-preview", "title": "\u8ba1\u7b97\u5668", "adopted": False}])
+    latest = "\u6d4b\u8bd5\u4e00\u4e0b\u300c\u8ba1\u7b97\u5668\u300d\uff0c\u4e0d\u8981\u5408\u5165"
+    calls = []
+    result = subject.classify_evolution_turn(
+        latest, context="\u6700\u8fd1\u5b8c\u6210\u8ba1\u7b97\u5668\u9884\u89c8", target=candidates,
+        complete=fake(response("test", target_id="calculator-preview"), calls),
+    )
+    assert result == subject.EvolutionIntent("test", "", None, "calculator-preview")
+    assert "- action: one of" in calls[0][0]["content"]
+    assert "test" in calls[0][0]["content"].split("- action: one of", 1)[1].splitlines()[0]
+
+
+def test_targeted_test_still_rejects_whole_quoted_or_directly_negated_test_instruction():
+    candidates = json.dumps([{"id": "preview-a", "title": "\u9884\u89c8", "adopted": False}])
+    for latest in ("\u201c\u53bb\u6d4b\u8bd5\u201d", "\u4e0d\u8981\u53bb\u6d4b\u8bd5", "\u522b\u8dd1\u56de\u5f52"):
+        result = subject.classify_evolution_turn(
+            latest, context="", target=candidates,
+            complete=fake(response("test", target_id="preview-a")),
+        )
+        assert result.action == "clarify" and result.target_id == ""

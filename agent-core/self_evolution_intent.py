@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 _ACTIONS = frozenset({
     "discuss", "inspect", "preview", "revise", "promote", "sync",
-    "evolve", "rebuild", "commit", "recover", "publish", "revert", "handoff", "clarify",
+    "evolve", "rebuild", "commit", "recover", "publish", "revert", "handoff", "test", "clarify",
 })
 _SYNC_KINDS = frozenset({"committed", "adopted"})
 _MAX_LATEST_BYTES = 8192
@@ -43,6 +43,7 @@ removal restores the original state and leaves no active changes, a later reques
 a fresh preview, not a revision of the empty historical receipt. This routing distinction does not widen
 scope or authority: revisions stay bound to the existing preview, and fresh previews stay in the sandbox
 under the existing protected host policy. A report such as "that looks good" is discuss, not promotion.
+A standalone request to test or check the just-edited preview is action "test": select the exact unadopted host preview receipt by resolving the latest dialogue against bounded history. This means targeted regression of the already edited sandbox preview only; never re-implement, expand scope, or merge. If there is no uniquely matched preview receipt, clarify rather than guess. If the only requested check is a live external service/API/MCP, do not convert it into local regression; clarify the intended target. Quoted, negated, hypothetical, interrogative, or discussion of testing is not action "test". A unique single host preview may omit target_id so the host can bind its receipt; with multiple plausible receipts, never leave the target empty. This is semantic classification, not a phrase trigger. No write, shell, or test-command tool is exposed by this action.
 Only use "evolve" when the user specifically wants the separate, fixed-policy verified worker
 candidate rather than a usable edit on the experiment's preview. Merely requesting an implemented
 or working feature is not that request. A stable release/adoption of the bound preview is "promote".
@@ -52,7 +53,7 @@ When the latest turn clearly asks to sync the just-promoted change back to the s
 Use inspect for read-only checks. Clarify if the latest turn actually refers to an unbound change.
 
 Return exactly one strict JSON object with exactly these keys:
-- action: one of discuss, inspect, preview, revise, promote, sync, evolve, rebuild, commit, recover, publish, revert, handoff, clarify
+- action: one of discuss, inspect, preview, revise, promote, sync, evolve, rebuild, commit, recover, publish, revert, handoff, test, clarify
 - question: empty unless action is clarify; then one short question ending in ? or the locale's question mark
 - sync_kind: committed or adopted only for sync; otherwise null
 - target_id: an exact ID from the supplied host receipt candidates; empty only for an explicitly named
@@ -243,6 +244,37 @@ _EXTERNAL_UNSAFE = "这条外部候选合入请求包含引述、否定、疑问
 _EXTERNAL_MISSING = "没有找到对应的外部候选；请先确认候选标题或候选列表？"
 
 
+def _unsafe_test_request(latest: str) -> bool:
+    """Reject a quoted test request or a direct negation of the test action."""
+    text = latest.strip().rstrip("\u3002.!\uff01")
+    quote_pairs = (("\"", "\""), ("'", "'"), ("\u201c", "\u201d"), ("\u2018", "\u2019"),
+                   ("\u300c", "\u300d"), ("\u300e", "\u300f"), ("\u300a", "\u300b"), ("`", "`"))
+    spans = []
+    for opening, closing in quote_pairs:
+        if len(text) >= 2 and text.startswith(opening) and text.endswith(closing):
+            return True
+        cursor = 0
+        while True:
+            begin = text.find(opening, cursor)
+            if begin < 0:
+                break
+            finish = text.find(closing, begin + len(opening))
+            if finish < 0:
+                break
+            spans.append(text[begin + len(opening):finish])
+            cursor = finish + len(closing)
+    direct_test = re.compile(
+        r"(?:\u53bb\s*\u6d4b\u8bd5|\u6d4b(?:\u8bd5)?\u4e00\u4e0b|\u8dd1(?:\u4e00\u4e0b)?(?:\u5b9a\u5411)?(?:\u6d4b\u8bd5|\u56de\u5f52)|\u6267\u884c(?:\u4e00\u4e0b)?(?:\u6d4b\u8bd5|\u56de\u5f52)|\b(?:test this|run tests?|run regression)\b)",
+        re.IGNORECASE,
+    )
+    if any(direct_test.search(span) for span in spans):
+        return True
+    return bool(re.search(
+        r"(?:\u4e0d\u8981|\u522b|\u4e0d\u5fc5|\u65e0\u9700|\u4e0d\u7528|\u5148\u522b|\u5148\u4e0d|\u4e0d)\s*(?:(?:\u518d|\u53bb|\u8dd1|\u6267\u884c|\u505a)(?:\u4e00\u4e0b)?)?\s*(?:\u6d4b\u8bd5|\u6d4b\u4e00\u4e0b|\u6d4b|\u56de\u5f52)(?:\u4e00\u4e0b)?|\b(?:don't|do not|never|not)\s+(?:(?:run|perform|execute|do)\s+)?(?:tests?|regression)\b",
+        text, re.IGNORECASE,
+    ))
+
+
 def _parse(content: Any, candidates: list[dict[str, Any]], external_candidates: list[dict[str, str]], latest_text: str) -> EvolutionIntent:
     if type(content) is not str:
         return _FALLBACK
@@ -271,6 +303,12 @@ def _parse(content: Any, candidates: list[dict[str, Any]], external_candidates: 
             return _FALLBACK
     elif target_id and target_id not in known_ids:
         return _FALLBACK
+    if action == "test":
+        selected = next((item for item in candidates if item["id"] == target_id), None) if target_id else None
+        if (_unsafe_test_request(latest_text) or not candidates
+                or (target_id and (selected is None or selected["adopted"]))
+                or (not target_id and (len(candidates) != 1 or candidates[0]["adopted"]))):
+            return _FALLBACK
     if action == "sync":
         if type(sync_kind) is not str or sync_kind not in _SYNC_KINDS or question:
             return _FALLBACK

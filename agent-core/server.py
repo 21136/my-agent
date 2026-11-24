@@ -12018,10 +12018,15 @@ class WsSessionHandler:
                     revise_paths = frozenset(receipt.changes)
             elif workflow.direct:
                 if not _AUTOMATIC_RUN_LOCK.acquire(blocking=False):
-                    reply = "已有实验改造或同步在运行，本次没有写入。"
+                    reply = ("已有实验改造或验证在运行；这次未运行测试。"
+                             if workflow.direct == "test_preview" else
+                             "已有实验改造、验证或同步在运行，本次没有写入。")
                 else:
                     try:
-                        if workflow.direct == "handoff_external":
+                        if workflow.direct == "test_preview":
+                            reply = self._test_bound_preview(stable_root, store, receipt,
+                                                             sid=sid, cancelled=cancelled, bridge=bridge)
+                        elif workflow.direct == "handoff_external":
                             selected = next((item for item in external_candidates if item.commit == bound_id), None)
                             review_context = {
                                 "bridge": bridge, "session": session,
@@ -12129,6 +12134,65 @@ class WsSessionHandler:
         if status in {"cancelled", "declined", "rejected", "blocked"}:
             return "未合入外部候选「" + title + "」；稳定版没有因本次请求写入。" + (" " + detail if detail else "")
         return "外部候选「" + title + "」未能合入；" + (detail or "稳定版没有确认写入结果。")
+
+    @staticmethod
+    def _test_bound_preview(stable_root, store, receipt, *, sid, cancelled, bridge):
+        """Run only the host-bound preview's existing targeted checks; never publish it."""
+        unchanged = "本次测试没有写入两区源码，未提交、未合入。"
+        if cancelled():
+            return "测试已取消。" + unchanged
+        if store is None or receipt is None or receipt.session_id != sid or not receipt.changes:
+            return "没找到这会话要测试的实验改动。你想测试哪一项？"
+        try:
+            store.validate_current(receipt)
+        except (OSError, RuntimeError, ValueError):
+            return "实验改动已变化，无法验证原来的那批文件；未运行测试。" + unchanged
+        changes = {path: hashlib.sha256(after).hexdigest() if after is not None else None
+                   for path, (_before, after) in receipt.changes.items()}
+        try:
+            from self_evolution_preview_test import run_preview_tests
+
+            bridge.emit_turn_event({"type": "turn.notice", "level": "info",
+                                    "text": "正在对这批预览改动运行隔离定向测试…"})
+            result = run_preview_tests(stable_root, changes, cancelled=cancelled)
+        except (ImportError, OSError, RuntimeError, ValueError):
+            return ("测试环境异常，未拿到可核验的结果。" if not cancelled() else "测试已取消。") + unchanged
+        if cancelled():
+            return "测试已取消。" + unchanged
+        if not isinstance(result, dict):
+            return "未拿到可核验的定向测试结果。" + unchanged
+        status = result.get("status")
+        if not isinstance(status, str):
+            status = "unknown"
+        if status in {"passed", "failed"}:
+            # Do not report results for a replaced or concurrently edited receipt.
+            try:
+                store.validate_current(receipt)
+            except (OSError, RuntimeError, ValueError):
+                return "测试期间实验改动已变化；本次结果不代表当前预览。" + unchanged
+        prefix = {
+            "passed": "定向回归通过。", "failed": "定向回归失败。",
+            "blocked": "未运行完整的定向回归。", "cancelled": "测试已取消。",
+        }.get(status, "未拿到可核验的定向测试结果。")
+        detail = result.get("detail")
+        detail = " ".join(detail.split())[:340] if isinstance(detail, str) else ""
+        if status == "passed":
+            detail = detail.removeprefix("隔离定向回归通过。").strip()
+
+        def format_paths(key, label):
+            paths = result.get(key)
+            if not isinstance(paths, (tuple, list)):
+                return ""
+            safe = [path for path in paths if isinstance(path, str)
+                    and re.fullmatch(r"[A-Za-z0-9_./-]{1,240}", path)]
+            if not safe:
+                return ""
+            more = f"等 {len(safe)} 项" if len(safe) > 12 else ""
+            return "\n" + label + "：" + "、".join(f"`{path}`" for path in safe[:12]) + more + "。"
+
+        tests = format_paths("tests", "测试范围" if status in {"passed", "failed"} else "已选测试")
+        missing = format_paths("unmatched_paths", "没有匹配到回归测试")
+        return prefix + (" " + detail if detail else "") + tests + missing + "\n" + unchanged
 
     def _execute_bound_preview_workflow(self, action, stable_root, store, receipt, *, confirmed, cancelled, bridge):
         if action == "promote_preview":

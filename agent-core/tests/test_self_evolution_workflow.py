@@ -47,3 +47,29 @@ def test_clarification_and_history_never_open_tools():
     ], '这个放到正式版吧')
     assert '先只试试' in context and '可以试一下' in context
     assert '独立工具结果' not in context and '这个放到正式版吧' not in context
+
+
+def test_targeted_regression_direct_route_requires_exact_bound_unadopted_preview_receipt():
+    intent = types.SimpleNamespace(action='test', question='', sync_kind=None, target_id='receipt-preview')
+    preview = types.SimpleNamespace(receipt_id='receipt-preview', title='\u521a\u624d\u4fee\u6539', stable_commit=None)
+    choice = select_workflow(intent, preview)
+    assert choice.action == 'test' and choice.direct == 'test_preview'
+    assert choice.reply == '' and catalog_names(choice.action) == set()
+
+
+def test_targeted_regression_clarifies_without_a_unique_bound_preview():
+    intent = types.SimpleNamespace(action='test', question='', sync_kind=None, target_id='')
+    for receipt in (
+        None,
+        types.SimpleNamespace(receipt_id='receipt-preview', title='\u5df2\u5408\u5165', stable_commit='a' * 40),
+        types.SimpleNamespace(receipt_id='', title='\u65e0\u56de\u6267', stable_commit=None),
+    ):
+        choice = select_workflow(intent, receipt)
+        assert choice.action == 'clarify' and choice.reply and not choice.direct
+    invalid = types.SimpleNamespace(action='test', question='', sync_kind=None, target_id=None)
+    preview = types.SimpleNamespace(receipt_id='receipt-preview', title='\u9884\u89c8', stable_commit=None)
+    assert select_workflow(invalid, preview).action == 'clarify'
+    mismatched = types.SimpleNamespace(action='test', question='', sync_kind=None, target_id='other')
+    preview = types.SimpleNamespace(receipt_id='receipt-preview', title='\u9884\u89c8', stable_commit=None)
+    choice = select_workflow(mismatched, preview)
+    assert choice.action == 'clarify' and not choice.direct
