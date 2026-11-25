@@ -103,6 +103,9 @@ def run(arguments: dict[str, Any], *, paths: AgentPaths | None = None) -> ToolRe
     if raw_limit is not None and (isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1):
         return _fail("limit must be a positive integer", ToolErrorCode.VALIDATION_ERROR, started, path=path_arg)
     with_line_numbers = bool(arguments.get("line_numbers", False))
+    requested_encoding = arguments.get("encoding")
+    if requested_encoding is not None and not isinstance(requested_encoding, str):
+        return _fail("encoding must be a string", ToolErrorCode.VALIDATION_ERROR, started, path=path_arg)
 
     try:
         resolved = resolve_read_path(paths, path_arg)
@@ -125,6 +128,15 @@ def run(arguments: dict[str, Any], *, paths: AgentPaths | None = None) -> ToolRe
 
     if not resolved.is_file():
         return _fail(f"not a file: {path_arg}", ToolErrorCode.NOT_FOUND, started, path=path_arg)
+
+    host_metadata = None
+    if path_arg.strip().lower().startswith("host:"):
+        try:
+            from host_text import resolve_host_text_path, host_path_identity
+            host_metadata = resolve_host_text_path(paths, path_arg, write=False, must_exist=True)
+            resolved = host_metadata.absolute
+        except Exception as exc:
+            return _fail(f"host path denied or unsafe: {exc}", ToolErrorCode.PERMISSION_DENIED, started, path=path_arg)
 
     try:
         size = resolved.stat().st_size
@@ -175,13 +187,18 @@ def run(arguments: dict[str, Any], *, paths: AgentPaths | None = None) -> ToolRe
         except OSError as exc:
             return _fail(str(exc), ToolErrorCode.PERMISSION_DENIED, started, path=path_arg)
 
-        if b"\0" in raw:
-            return _fail("binary file rejected", ToolErrorCode.BINARY_FILE, started, path=path_arg)
-
         try:
-            content = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            return _fail("file is not valid UTF-8 text", ToolErrorCode.BINARY_FILE, started, path=path_arg)
+            if host_metadata is not None:
+                from host_text import decode_host_text, sha256
+                content, encoding_name, _bom = decode_host_text(raw, requested_encoding)
+                text_metadata = {"encoding": encoding_name, "base_hash": sha256(raw)}
+            else:
+                if b"\0" in raw:
+                    return _fail("binary file rejected", ToolErrorCode.BINARY_FILE, started, path=path_arg)
+                content = raw.decode("utf-8-sig")
+                text_metadata = {"encoding": "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8", "base_hash": __import__("hashlib").sha256(raw).hexdigest()}
+        except (UnicodeDecodeError, ValueError):
+            return _fail("file is binary, invalid UTF-8, or encoding is ambiguous; specify encoding when appropriate", ToolErrorCode.BINARY_FILE, started, path=path_arg)
 
     rel_path = paths.to_agent_or_host_path(resolved)
     sliced = _slice_lines(
@@ -193,6 +210,7 @@ def run(arguments: dict[str, Any], *, paths: AgentPaths | None = None) -> ToolRe
     payload: dict[str, Any] = {
         "path": rel_path,
         "size": size,
+        **(text_metadata if not is_pdf_path(resolved) else {}),
         **sliced,
     }
     return tool_ok(

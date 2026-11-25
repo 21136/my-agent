@@ -1917,6 +1917,35 @@ class ToolExecutor:
         name = tool_name.strip()
         args = dict(arguments or {})
         name, args = rewrite_proxy_tool_call(name, args)
+        # Normalize host text targets before any approval-mode, host-scope,
+        # confirmation, shared-lease, or execution decision can inspect them.
+        try:
+            if name == "read_file":
+                raw = args.get("path")
+                if isinstance(raw, str):
+                    from host_text import normalize_host_path_arg
+                    args["path"] = normalize_host_path_arg(self.registry.agent_paths, raw, write=False)
+            elif name == "run_evolved" and args.get("tool_name") == "patch_file":
+                inner = args.get("arguments")
+                if not isinstance(inner, dict):
+                    inner = {}
+                from tools.builtin.run_evolved import coalesce_tool_arguments
+                merged = coalesce_tool_arguments(args)
+                raw = merged.get("path")
+                if isinstance(raw, str):
+                    from host_text import normalize_host_path_arg
+                    normalized = normalize_host_path_arg(self.registry.agent_paths, raw, write=True)
+                    inner = dict(inner)
+                    inner["path"] = normalized
+                    args["arguments"] = inner
+                    if "path" in args:
+                        args["path"] = normalized
+        except Exception as exc:
+            rejected = tool_fail(name, ToolErrorCode.PERMISSION_DENIED,
+                                 f"host text path rejected before authorization: {exc}",
+                                 duration_ms=_elapsed_ms(started))
+            self._log_tool_call(name, args, rejected, confirm="rejected", started=started)
+            return rejected
 
         if self.cancel_event is not None and self.cancel_event.is_set():
             canceled = tool_fail(
@@ -2286,6 +2315,22 @@ class ToolExecutor:
                 return result
 
         evolved_target = self._resolve_evolved_target(name, args) if name == "run_evolved" else None
+        host_confirmation_binding = None
+        if name == "run_evolved" and evolved_target is not None and evolved_target.name == "patch_file":
+            from tools.builtin.run_evolved import coalesce_tool_arguments
+            target_args = coalesce_tool_arguments(args)
+            target_path = target_args.get("path") if isinstance(target_args.get("path"), str) else ""
+            if target_path.lower().startswith("host:"):
+                try:
+                    from host_text import resolve_host_text_path, host_path_identity, sha256
+                    bound = resolve_host_text_path(self.registry.agent_paths, target_path, write=True, must_exist=True)
+                    raw_bound = bound.absolute.read_bytes()
+                    expected_hash = target_args.get("base_hash")
+                    if not isinstance(expected_hash, str) or sha256(raw_bound) != expected_hash.lower():
+                        return tool_fail(name, "host_base_hash_mismatch", "host file no longer matches read_file base_hash; no confirmation or write", duration_ms=_elapsed_ms(started))
+                    host_confirmation_binding = (target_path, host_path_identity(bound), expected_hash.lower())
+                except Exception as exc:
+                    return tool_fail(name, "host_target_denied", f"host target cannot be safely bound before confirmation ({type(exc).__name__})", duration_ms=_elapsed_ms(started))
         if self._needs_confirm(builtin, evolved_target, args, tool_name=name):
             approval_mode = self._approval_mode_confirmation_source(
                 builtin, evolved_target, args, tool_name=name,
@@ -2332,6 +2377,15 @@ class ToolExecutor:
                 return result
             if confirm_decision == "a":
                 self._approve_workspace_evolved(evolved_target)
+        if host_confirmation_binding is not None and confirm_decision not in {"n", "cancelled", "timeout", "stale"}:
+            try:
+                from host_text import resolve_host_text_path, host_path_identity, sha256
+                raw_path, expected_identity, expected_hash = host_confirmation_binding
+                refreshed = resolve_host_text_path(self.registry.agent_paths, raw_path, write=True, must_exist=True)
+                if host_path_identity(refreshed) != expected_identity or sha256(refreshed.absolute.read_bytes()) != expected_hash:
+                    raise PermissionError("target identity, bytes, or host authorization changed while confirmation was pending")
+            except Exception as exc:
+                return tool_fail(name, "host_confirmation_stale", f"host edit confirmation is stale; no write performed ({type(exc).__name__})", duration_ms=_elapsed_ms(started))
 
         call_id = str(uuid.uuid4())
         card_tool = _card_tool_name(name, args)
@@ -4149,6 +4203,8 @@ class ToolExecutor:
             inner = _run_evolved_mod.coalesce_tool_arguments(arguments)
             if bool(inner.get("dry_run")) or bool(arguments.get("dry_run")):
                 return False
+            if evolved.name == "patch_file" and str(inner.get("path", "")).lower().startswith("host:"):
+                return True
             needs, _reason = resolve_write_confirm(
                 evolved_name=evolved.name,
                 arguments=arguments,
@@ -4282,6 +4338,8 @@ class ToolExecutor:
         self.session.approval_mode = load_approval_preferences(self.registry.agent_paths)
         inner = _run_evolved_mod.coalesce_tool_arguments(arguments)
         path = inner.get("path") if isinstance(inner.get("path"), str) else ""
+        if path.strip().lower().startswith("host:"):
+            return ""
         command = inner.get("command") if isinstance(inner.get("command"), str) else ""
         cwd = ""
         for key in ("working_dir", "cwd"):
@@ -5191,7 +5249,7 @@ def _run_command_full_block(command: str) -> str:
     return f"{RUN_COMMAND_FULL_MARKER}\n{text}"
 
 
-def _summarize_confirm_inner(evolved_name: str, inner: dict[str, Any]) -> list[str]:
+def _summarize_confirm_inner(evolved_name: str, inner: dict[str, Any], *, agent_paths: AgentPaths | None = None) -> list[str]:
     """Compact human lines for evolved tool confirm — never dump full file bodies."""
     from tool_display import display_tool_name
 
@@ -5213,8 +5271,32 @@ def _summarize_confirm_inner(evolved_name: str, inner: dict[str, Any]) -> list[s
         if isinstance(find, str) and find:
             lines.append(_preview_text_field(find, label="查找", head=72))
         replace = inner.get("replace")
-        if isinstance(replace, str) and replace:
-            lines.append(_preview_text_field(replace, label="替换为", head=72))
+        replacement = inner.get("replacement")
+        if isinstance(replacement, str):
+            lines.append(_preview_text_field(replacement, label="替换为", head=72))
+        hunks = inner.get("hunks", inner.get("replacements"))
+        if isinstance(hunks, list):
+            lines.append(f"结构化修改块：{len(hunks)}")
+            for index, hunk in enumerate(hunks[:8], start=1):
+                if isinstance(hunk, dict):
+                    before = hunk.get("find")
+                    after = hunk.get("replacement")
+                    if isinstance(before, str):
+                        lines.append(_preview_text_field(before, label=f"Hunk {index} 查找", head=48))
+                    if isinstance(after, str):
+                        lines.append(_preview_text_field(after, label=f"Hunk {index} 替换", head=48))
+            if len(hunks) > 8:
+                lines.append(f"其余 {len(hunks) - 8} 个修改块未显示")
+        if isinstance(inner.get("base_hash"), str):
+            lines.append(f"原始文件 SHA-256：{inner['base_hash']}")
+        if isinstance(inner.get("encoding"), str):
+            lines.append(f"编码：{inner['encoding']}")
+        if str(path).lower().startswith("host:") and agent_paths is not None:
+            try:
+                from host_tools import host_path_confirm_line
+                lines.append(host_path_confirm_line(agent_paths, "确认目标", str(path), write=True))
+            except Exception:
+                lines.append("Host 目标无法重新解析；拒绝确认")
         return lines
     if name == "search_replace" and isinstance(inner, dict):
         lines = [f"{display_tool_name('search_replace')}：多文件字面量替换"]
@@ -5309,9 +5391,9 @@ def build_confirm_preview(
         evolved_name = arguments.get("tool_name")
         inner = run_evolved.coalesce_tool_arguments(arguments)
         if isinstance(evolved_name, str) and evolved_name.strip():
-            lines.extend(_summarize_confirm_inner(evolved_name, inner if isinstance(inner, dict) else {}))
+            lines.extend(_summarize_confirm_inner(evolved_name, inner if isinstance(inner, dict) else {}, agent_paths=agent_paths))
         elif isinstance(inner, dict) and inner:
-            lines.extend(_summarize_confirm_inner("", inner))
+            lines.extend(_summarize_confirm_inner("", inner, agent_paths=agent_paths))
         if arguments.get("dry_run"):
             lines.append("模式：dry_run")
         if evolved is not None:

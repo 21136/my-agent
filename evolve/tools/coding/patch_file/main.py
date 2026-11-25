@@ -354,29 +354,52 @@ def _run_patch_impl(payload: dict[str, Any]) -> dict[str, Any]:
     base_hash = payload.get("base_hash")
     dry_run = bool(payload.get("dry_run", False))
 
+    host_resolved = None
     try:
-        target = paths.resolve_under_agent(path_arg, must_exist=True)
+        if path_arg.strip().lower().startswith("host:"):
+            from host_text import resolve_host_text_path
+            host_resolved = resolve_host_text_path(paths, path_arg, write=True, must_exist=True)
+            target = host_resolved.absolute
+        else:
+            target = paths.resolve_under_agent(path_arg, must_exist=True)
     except PathOutOfBoundsError as exc:
         return {"ok": False, "error": str(exc)}
     except (TypeError, ValueError, FileNotFoundError) as exc:
         return {"ok": False, "error": str(exc)}
 
     if not target.is_file():
-        return {"ok": False, "error": f"not a file: {paths.to_agent_relative(target)}"}
+        display = (f"host:{host_resolved.host_id}/{host_resolved.relative}" if host_resolved is not None
+                   else paths.to_agent_relative(target))
+        return {"ok": False, "error": f"not a file: {display}"}
 
     size = target.stat().st_size
     if size > _MAX_BYTES:
         return {"ok": False, "error": f"file exceeds limit of {_MAX_BYTES} bytes"}
 
     raw = target.read_bytes()
-    if _is_binary(raw[:8192]):
-        return {"ok": False, "error": "binary file not supported"}
-
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return {"ok": False, "error": "file is not valid UTF-8"}
-    rel = paths.to_agent_relative(target)
+    if host_resolved is not None:
+        from host_text import decode_host_text, host_path_identity, sha256
+        requested_encoding = payload.get("encoding")
+        if requested_encoding is not None and not isinstance(requested_encoding, str):
+            return {"ok": False, "error": "encoding must be a string"}
+        try:
+            text, host_encoding, host_bom = decode_host_text(raw, requested_encoding)
+            host_edits = []
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        host_identity = host_path_identity(host_resolved)
+        if not isinstance(base_hash, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", base_hash.strip()):
+            return {"ok": False, "error": "host patch requires base_hash from a fresh read_file result"}
+        rel = f"host:{host_resolved.host_id}/{host_resolved.relative}"
+    else:
+        if _is_binary(raw[:8192]):
+            return {"ok": False, "error": "binary file not supported"}
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return {"ok": False, "error": "file is not valid UTF-8"}
+        host_encoding, host_bom, host_identity, host_edits = "utf-8", b"", None, None
+        rel = paths.to_agent_relative(target)
     current_hash = _sha256(raw)
     if base_hash is not None:
         if not isinstance(base_hash, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", base_hash.strip()):
@@ -428,7 +451,12 @@ def _run_patch_impl(payload: dict[str, Any]) -> dict[str, Any]:
         if replacement is not None or has_range or find:
             return {"ok": False, "error": "hunks cannot be combined with replacement, line range or find"}
         try:
-            new_text, hunks_applied = _apply_hunks(text, hunks)
+            if host_resolved is not None:
+                from host_text import apply_host_hunks
+                new_text, host_edits = apply_host_hunks(text, hunks)
+                hunks_applied = len(host_edits)
+            else:
+                new_text, hunks_applied = _apply_hunks(text, hunks)
         except ValueError as exc:
             return {"ok": False, "error": str(exc), "patch_id": patch_id}
         mode = "hunks"
@@ -438,17 +466,27 @@ def _run_patch_impl(payload: dict[str, Any]) -> dict[str, Any]:
     elif has_range:
         if not isinstance(start_line, int) or not isinstance(end_line, int):
             return {"ok": False, "error": "start_line and end_line are required together"}
-        lines = _read_text_lines(target)
+        lines = text.splitlines(keepends=True) if host_resolved is not None else _read_text_lines(target)
         try:
             new_lines = _apply_line_patch(lines, start_line, end_line, replacement)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         new_text = "".join(new_lines)
+        if host_resolved is not None:
+            span_start = sum(len(line) for line in lines[:start_line - 1])
+            span_end = sum(len(line) for line in lines[:end_line])
+            host_edits = [(span_start, span_end, "".join(new_lines[start_line - 1:start_line]))]
         mode = "line_range"
         lines_changed = end_line - start_line + 1
     elif isinstance(find, str) and find:
         try:
-            new_text, _ = _apply_find_patch(text, find, replacement)
+            if host_resolved is not None:
+                from host_text import find_host_text_span
+                span_start, span_end = find_host_text_span(text, find)
+                new_text = text[:span_start] + replacement + text[span_end:]
+                host_edits = [(span_start, span_end, replacement)]
+            else:
+                new_text, _ = _apply_find_patch(text, find, replacement)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         mode = "find"
@@ -473,19 +511,22 @@ def _run_patch_impl(payload: dict[str, Any]) -> dict[str, Any]:
         }
 
     if dry_run:
+        dry_bytes = (_normalized_bytes(new_text) if host_resolved is None else
+                     __import__("host_text").encode_host_patch(text, host_edits, host_encoding, host_bom))
         return {
             "ok": True,
             "dry_run": True,
             "path": rel,
             "patch_id": patch_id,
             "base_hash": current_hash,
-            "result_hash": _sha256(_normalized_bytes(new_text)),
+            "result_hash": _sha256(dry_bytes),
             "mode": mode,
             "lines_changed": lines_changed,
             "hunks_applied": lines_changed if mode == "hunks" else None,
         }
 
-    result_raw = _normalized_bytes(new_text)
+    result_raw = (_normalized_bytes(new_text) if host_resolved is None else
+                  __import__("host_text").encode_host_patch(text, host_edits, host_encoding, host_bom))
     result_hash = _sha256(result_raw)
     file_write_completed = False
     ledger_recorded = False
@@ -519,7 +560,30 @@ def _run_patch_impl(payload: dict[str, Any]) -> dict[str, Any]:
                     "current_hash": locked_hash,
                     "expected_hash": current_hash,
                 }
-            if has_range:
+            if host_resolved is not None:
+                write_started = False
+                try:
+                    from host_text import atomic_replace_bytes, encode_host_patch, resolve_host_text_path, host_path_identity
+                    fresh = resolve_host_text_path(paths, path_arg, write=True, must_exist=True)
+                    if host_path_identity(fresh) != host_identity or fresh.absolute != target:
+                        raise PermissionError("host target identity or authorization changed after confirmation")
+                    if _sha256(fresh.absolute.read_bytes()) != current_hash:
+                        raise PermissionError("host file content changed after confirmation")
+                    output_bytes = encode_host_patch(text, host_edits, host_encoding, host_bom)
+                    if len(output_bytes) > _MAX_BYTES:
+                        raise ValueError(f"result exceeds limit of {_MAX_BYTES} bytes")
+                    write_started = True
+                    atomic_replace_bytes(fresh.absolute, output_bytes)
+                    if fresh.absolute.read_bytes() != output_bytes:
+                        raise OSError("host file read-back did not match the intended bytes")
+                    result_hash = _sha256(output_bytes)
+                except Exception as exc:
+                    state = "unknown" if write_started else "not_applied"
+                    response = {"ok": False, "write_state": state, "ledger_recorded": False, "path": rel, "patch_id": patch_id, "error": f"host patch refused or write outcome uncertain: {type(exc).__name__}: {exc}"}
+                    if not write_started:
+                        response["applied"] = False
+                    return response
+            elif has_range:
                 _write_text_lines(target, new_lines)
             else:
                 from evolve_tool_io import write_utf8_text

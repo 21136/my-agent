@@ -1,12 +1,12 @@
 # 写文件（write）
 
 > L1 · Phase 23 M4 · Phase 30 收敛。  
-> **调用**：日常改已有文件不要打开本页，直接 `patch_file`；`write_text` 只用于新建或几乎整文件重写。本页只补充搬移、回收站和 staging。
+> **调用**：日常改 agent root 内已有文件用 `patch_file`；`write_text` 用于 agent root 内新建或几乎整文件重写。host 原位文本编辑使用 `read_file` + `run_evolved(tool_name="patch_file")`，遵循 host scope 与逐次确认。
 
 | 工具 | 作用 |
 |------|------|
-| `write_text` | **新建/覆盖**文本文件（路径相对 agent root；见 WRITE-SCOPE） |
-| `patch_file` | **active 稳定主路径**：单文件唯一锚点修补；结构化 `hunks` / `base_hash` / `patch_id` / `dry_run` 属于 v2 实验能力 |
+| `write_text` | **新建/覆盖** agent root 内文本文件（见 WRITE-SCOPE）；不接受 host 路径 |
+| `patch_file` | active 单文件文本修补；host 仅可修改已存在、通过 host scope 校验的普通文本文件，且必须提供 `base_hash` 并逐次确认 |
 | `copy_move` | 复制或移动文件/目录（agent 树内；`host:` 路径见 builtin + 托管区 overlay） |
 | `move_to_trash` | 移到 `_trash/`（可还原语义，非永久删） |
 | `design_document` | 按四种软件设计文档类型生成结构化 Markdown 或 DOCX；项目内优先写入 `workspace/<id>/docs/` |
@@ -17,7 +17,19 @@
 |------|------|
 | `append_text` | 新建用 `write_text`；改已有用 `patch_file` |
 | `host_copy_move` | `copy_move` + `host:` 路径，或受控 host 写（见 HOST-SCOPE） |
-| `host_read` / `host_list` / `host_grep` | builtin `read_file` / `list_dir` / `grep` + `host:` |
+| `host_read` / `host_list` / `host_grep` | 已归档；当前由 builtin `read_file` 支持 host 文本读取，编辑见下节 |
+
+
+## Host 文本读写
+
+先用 `read_file` 读取目标，再以该次读取返回的 `base_hash` 调用 `run_evolved(tool_name="patch_file")`。host 模式只修改已存在文件；没有 host `write_text` 新建或整文件覆盖入口。
+
+- `read_file` 必填 `path`；支持 `offset`、`limit`（默认最多 500 行，硬上限 2000）、`line_numbers`、`encoding`。host 文本上限 512 KiB；普通文本结果含 `content`、`encoding`、原始字节 SHA-256 `base_hash` 及路径/大小/行切片信息。PDF 提取不提供文本编辑所需的 hash/编码。
+- 优先使用 `host:<id>/相对路径`。经标准 executor 调用也可传绝对路径，但必须唯一映射到具备相应 read/write 权限的登记 root；重叠 root、symlink/reparse 路径拒绝。host 目标必须是普通文件，拒绝多硬链接。
+- 自动支持严格 UTF-8、UTF-8 BOM、带 BOM 的 UTF-16 LE/BE；其它编码需显式传 `gb18030`、`gbk`、`utf-16-le` 或 `utf-16-be`。将读取回执中的 `encoding` 传给编辑。无效文本、NUL/替代字符或不允许的控制字符拒绝。行号前缀仅用于展示，不是原文锚点。
+- `patch_file` 参数支持 `path`、`find` + `replacement` 或 `hunks`（兼容别名 `replacements`）、`base_hash`、可选 `encoding`、`dry_run`、`patch_id`；host 模式强制使用刚读取的 hash。锚点须唯一匹配；支持 `start_line` + `end_line` + `replacement` 行范围。
+- `dry_run=true` 不写入、不触发写确认。实际写入复核 hash 与目标身份；过期 hash、授权变化或确认期间文件变化都会拒绝。普通 host 写入逐次确认且不允许 `a` 免确认。保留 BOM/编码和未修改文本换行；新增/替换内容按相邻原文换行编码。
+- 单文件操作，不是 unified diff 应用器，也无跨文件事务。采用同目录临时文件替换并回读核对，但不是文件系统 compare-and-swap，外部编辑仍有竞态窗口。异常可能返回 `write_state=unknown`，ledger 失败也可能返回 `applied_unledgered`；遇到失败或不确定回执先重读核实，勿盲目重试。`ask` 模式不执行 host 写入。
 
 ## 注意
 
