@@ -700,3 +700,302 @@ def test_unknown_or_applied_write_result_gets_only_read_only_agent_loop_recovery
         assert result.final_text == "The write result needs verification.\n\nFinal: verified without retry."
         assert [name for name, _args in calls] == ["run_evolved", "read_file"]
         assert {item["function"]["name"] for item in tool_payloads[2]} == {"read_file"}
+
+
+@pytest.mark.parametrize(
+    "failed_tool,alternate_tool,failed_args,alternate_args",
+    [
+        ("fetch_url", "web_search", {"url": "https://example.test/page"}, {"query": "example page"}),
+        ("web_search", "fetch_url", {"query": "example page"}, {"url": "https://example.test/page"}),
+        ("fetch_url", "fetch_url", {"url": "https://example.test/page"}, {"url": "https://example.test/other"}),
+        ("web_search", "web_search", {"query": "first query"}, {"query": "different query"}),
+    ],
+)
+def test_read_only_network_timeout_gets_one_bounded_alternate_check_without_replay(
+    failed_tool, alternate_tool, failed_args, alternate_args,
+):
+    with temporary_agent_paths() as paths:
+        session = create_new(paths)
+        agent = _build_repl(session, paths, WsBridge(emit=lambda _event: None, paths=paths)).agent
+        requests = []
+        tool_payloads = []
+        responses = [
+            _response(None, [_tool_call(failed_tool, failed_args, "network-1")], "tool_calls"),
+            _response("The network request timed out; I will verify with an alternate read-only source."),
+            _response(None, [_tool_call(alternate_tool, alternate_args, "network-2")], "tool_calls"),
+            _response("The alternate read-only check completed; the original page result remains unavailable."),
+        ]
+
+        class ScriptedLLM:
+            def set_cancel_event(self, _event):
+                pass
+
+            def chat(self, messages, **kwargs):
+                requests.append(messages)
+                tool_payloads.append(kwargs.get("tools"))
+                return responses.pop(0)
+
+        agent.llm = ScriptedLLM()
+        invoked = []
+
+        def run_tool(name, arguments):
+            invoked.append((name, arguments))
+            if name == failed_tool:
+                return tool_fail(
+                    name, "timeout", "read-only network request timed out",
+                    details={"side_effects": False},
+                )
+            if name == alternate_tool:
+                return tool_ok(name, {"checked": True})
+            raise AssertionError(f"unexpected tool invocation: {name}")
+
+        agent.executor.run = run_tool
+        tools = [
+            _recovery_tool(name)
+            for name in ("fetch_url", "web_search", "read_file", "write_text", "run_command")
+        ]
+        result = agent._run_parent_tool_loop(
+            max_rounds=8, tools=tools, model=session.meta.llm_model, segment_start_index=0,
+        )
+
+        assert result.final_text == (
+            "The network request timed out; I will verify with an alternate read-only source.\n\n"
+            "The alternate read-only check completed; the original page result remains unavailable."
+        )
+        assert invoked == [(failed_tool, failed_args), (alternate_tool, alternate_args)]
+        assert {item["function"]["name"] for item in tool_payloads[2]} == {
+            "fetch_url", "web_search", "read_file", "write_text", "run_command",
+        }
+        assert any(
+            message.get("role") == "user" and "核查" in str(message.get("content", ""))
+            for message in requests[2]
+        )
+
+
+@pytest.mark.parametrize("network_tool,args", [
+    ("fetch_url", {"url": "https://example.test/page"}),
+    ("web_search", {"query": "example page"}),
+])
+def test_read_only_network_timeout_recovery_does_not_replay_same_call(network_tool, args):
+    with temporary_agent_paths() as paths:
+        session = create_new(paths)
+        agent = _build_repl(session, paths, WsBridge(emit=lambda _event: None, paths=paths)).agent
+        responses = [
+            _response(None, [_tool_call(network_tool, args, "network-1")], "tool_calls"),
+            _response("The request timed out; I will check it once."),
+            _response(None, [_tool_call(
+                network_tool,
+                args,
+                "network-2",
+            )], "tool_calls"),
+            _response("The repeated network request was blocked; the result remains unknown."),
+        ]
+
+        class ScriptedLLM:
+            def set_cancel_event(self, _event):
+                pass
+
+            def chat(self, _messages, **_kwargs):
+                return responses.pop(0)
+
+        agent.llm = ScriptedLLM()
+        invocations = []
+
+        def run_tool(name, arguments):
+            invocations.append((name, arguments))
+            return tool_fail(name, "timeout", "timed out")
+
+        agent.executor.run = run_tool
+        result = agent._run_parent_tool_loop(
+            max_rounds=8,
+            tools=[_recovery_tool(name) for name in (network_tool, "read_file")],
+            model=session.meta.llm_model,
+            segment_start_index=0,
+        )
+
+        assert invocations == [(network_tool, args)]
+        assert result.final_text.endswith("The repeated network request was blocked; the result remains unknown.")
+
+
+@pytest.mark.parametrize("blocked_tool,arguments", [
+    ("write_text", {"path": "x", "text": "new"}),
+    ("run_command", {"command": "echo unsafe"}),
+])
+def test_write_or_command_timeout_does_not_open_recovery(blocked_tool, arguments):
+    with temporary_agent_paths() as paths:
+        session = create_new(paths)
+        agent = _build_repl(session, paths, WsBridge(emit=lambda _event: None, paths=paths)).agent
+        calls = []
+        responses = [
+            _response(None, [_tool_call(blocked_tool, arguments, "unsafe-1")], "tool_calls"),
+            _response("The operation timed out; I stopped without retrying it."),
+        ]
+
+        class ScriptedLLM:
+            def set_cancel_event(self, _event):
+                pass
+
+            def chat(self, _messages, **_kwargs):
+                calls.append(1)
+                return responses.pop(0)
+
+        agent.llm = ScriptedLLM()
+        invoked = []
+        agent.executor.run = lambda name, args: (
+            invoked.append((name, args))
+            or tool_fail(name, "timeout", "operation timed out", details={"side_effects": "unknown"})
+        )
+        result = agent._run_parent_tool_loop(
+            max_rounds=8,
+            tools=[_recovery_tool(name) for name in (blocked_tool, "read_file", "fetch_url", "web_search")],
+            model=session.meta.llm_model,
+            segment_start_index=0,
+        )
+
+        assert invoked == [(blocked_tool, arguments)]
+        assert len(calls) == 2
+        assert result.final_text == "The operation timed out; I stopped without retrying it."
+
+
+@pytest.mark.parametrize("network_tool,args", [
+    ("fetch_url", {"url": "https://example.test/page"}),
+    ("web_search", {"query": "example page"}),
+])
+def test_network_timeout_with_uncertain_side_effects_does_not_open_recovery(network_tool, args):
+    with temporary_agent_paths() as paths:
+        session = create_new(paths)
+        agent = _build_repl(session, paths, WsBridge(emit=lambda _event: None, paths=paths)).agent
+        calls = []
+        responses = [
+            _response(None, [_tool_call(network_tool, args, "network-1")], "tool_calls"),
+            _response("The request timed out; no follow-up was attempted."),
+        ]
+
+        class ScriptedLLM:
+            def set_cancel_event(self, _event):
+                pass
+
+            def chat(self, _messages, **_kwargs):
+                calls.append(1)
+                return responses.pop(0)
+
+        agent.llm = ScriptedLLM()
+        invoked = []
+        agent.executor.run = lambda name, call_args: (
+            invoked.append((name, call_args))
+            or tool_fail(name, "timeout", "request timed out", details={"side_effects": "unknown"})
+        )
+        result = agent._run_parent_tool_loop(
+            max_rounds=8,
+            tools=[_recovery_tool(name) for name in (network_tool, "read_file")],
+            model=session.meta.llm_model,
+            segment_start_index=0,
+        )
+
+        assert invoked == [(network_tool, args)]
+        assert len(calls) == 2
+        assert result.final_text == "The request timed out; no follow-up was attempted."
+
+
+def test_network_timeout_recovery_can_fetch_alternate_url_then_confirm_write(monkeypatch):
+    from tools.executor import _BUILTIN_RUNNERS
+
+    with temporary_agent_paths(copy_tool_dirs=("common/write_text",)) as paths:
+        monkeypatch.setenv("MY_AGENT_ROOT", str(paths.agent_root))
+        session = create_new(paths)
+        agent = _build_repl(session, paths, WsBridge(emit=lambda _event: None, paths=paths)).agent
+        agent.executor.session.allowed_evolved = {"write_text"}
+        confirmations = []
+        agent.executor.confirm_fn = lambda preview, allow_all: (
+            confirmations.append((preview, allow_all)) or "y"
+        )
+        fetch_calls = []
+
+        def fetch_url(arguments, *, paths=None):
+            fetch_calls.append(arguments["url"])
+            if arguments["url"] == "https://example.test/broken-image":
+                return tool_fail(
+                    "fetch_url", "timeout", "fetch timed out",
+                    details={"side_effects": False},
+                )
+            return tool_ok("fetch_url", {"content": "Found a usable image URL."})
+
+        monkeypatch.setitem(_BUILTIN_RUNNERS, "fetch_url", fetch_url)
+        url_a = "https://example.test/broken-image"
+        url_b = "https://example.test/alternate-image"
+        target = "workspace/approved-image.txt"
+        responses = [
+            _response(None, [_tool_call("fetch_url", {"url": url_a}, "fetch-1")], "tool_calls"),
+            _response("The first page timed out; I will inspect an alternate image page."),
+            _response(None, [_tool_call("fetch_url", {"url": url_b}, "fetch-2")], "tool_calls"),
+            _response(None, [_tool_call(
+                "run_evolved",
+                {"tool_name": "write_text", "arguments": {"path": target, "content": "approved image URL"}},
+                "write-1",
+            )], "tool_calls"),
+            _response("The alternate image page was checked and the file was saved after confirmation."),
+        ]
+
+        class ScriptedLLM:
+            def set_cancel_event(self, _event):
+                pass
+
+            def chat(self, _messages, **_kwargs):
+                return responses.pop(0)
+
+        agent.llm = ScriptedLLM()
+        tools = [
+            _recovery_tool("fetch_url"),
+            _recovery_tool("run_evolved"),
+        ]
+        result = agent._run_parent_tool_loop(
+            max_rounds=8, tools=tools, model=session.meta.llm_model, segment_start_index=0,
+        )
+
+        assert fetch_calls == [url_a, url_b]
+        assert len(confirmations) == 1
+        assert confirmations[0][1] is True
+        assert (paths.agent_root / target).read_text(encoding="utf-8") == "approved image URL"
+        assert result.final_text.endswith("saved after confirmation.")
+
+
+def test_network_timeout_recovery_does_not_allow_unadvertised_tool():
+    with temporary_agent_paths() as paths:
+        session = create_new(paths)
+        agent = _build_repl(session, paths, WsBridge(emit=lambda _event: None, paths=paths)).agent
+        responses = [
+            _response(None, [_tool_call("fetch_url", {"url": "https://example.test/a"}, "fetch-1")], "tool_calls"),
+            _response("The read-only network request timed out."),
+            _response(None, [_tool_call("run_command", {"command": "echo forged"}, "forged-1")], "tool_calls"),
+            _response("The unadvertised command was not run."),
+        ]
+
+        class ScriptedLLM:
+            def set_cancel_event(self, _event):
+                pass
+
+            def chat(self, _messages, **_kwargs):
+                return responses.pop(0)
+
+        agent.llm = ScriptedLLM()
+        invoked = []
+
+        def run_tool(name, args):
+            invoked.append((name, args))
+            return tool_fail(name, "timeout", "fetch timed out", details={"side_effects": False})
+
+        agent.executor.run = run_tool
+        result = agent._run_parent_tool_loop(
+            max_rounds=8,
+            tools=[_recovery_tool("fetch_url")],
+            model=session.meta.llm_model,
+            segment_start_index=0,
+        )
+
+        assert invoked == [("fetch_url", {"url": "https://example.test/a"})]
+        denied = next(
+            message for message in session.messages
+            if message.get("role") == "tool" and message.get("tool_call_id") == "forged-1"
+        )
+        assert json.loads(denied["content"])["error"]["code"] == "permission_denied"
+        assert result.final_text.endswith("The unadvertised command was not run.")

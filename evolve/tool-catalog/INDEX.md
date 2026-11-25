@@ -7,7 +7,8 @@
 > `generate_image` 仅明确请求；先确认，获准参考图才上传（可能耗额度）。本轮图用 `current_attachment`，历史图按上下文找；歧义请用户选择。
 > `generate_video` 默认标准版，文生或本地 PNG 图生视频；明确请求、确认参考图来源并获准后上传（付费）。选图规则同上；用 `request_id` 续查，勿重复提交。
 
-按需查桶：写文件 `buckets/write.md`；设计 `buckets/design.md`；执行 `buckets/run.md`；整理 `buckets/organize.md`；项目 `buckets/project.md`；进化 `buckets/evolve.md`。
+按需查桶：图片素材 `buckets/images.md`；写文件 `buckets/write.md`；设计 `buckets/design.md`；执行 `buckets/run.md`；整理 `buckets/organize.md`；项目 `buckets/project.md`；进化 `buckets/evolve.md`。
 
 权限与路径门禁（confirm、WRITE-SCOPE、项目计划门）由执行器强制；项目绑定下部分写操作由 `write_policy` 分层确认（`docs/CONFIRM-PIPELINE.md` §11）。
 **已归档工具**（不可 `run_evolved`）：`docs/ARCHIVED-TOOLS.md` 及各 bucket 的「已归档」表。
+- 图片素材：公开图片合集网页候选提取及确认后安全下载到授权桌面/下载目录，见 `buckets/images.md`；调用 `download_image`。

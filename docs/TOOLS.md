@@ -164,6 +164,10 @@ Builtin 以 registry 为准；evolved 不平铺，统一通过 `run_evolved` 调
 - **主题确认**（MEMORY §4）仍加载 **prompt / memory**；**不再**决定「能调哪些工具」。
 - CLI `tool run` 仍不受主题限制。
 
+
+### 图片候选提取与安全下载（evolved `download_image`）
+
+在图片合集网页中先调用 `discover_candidates`（只提取 HTML 图片 URL，不处理截图像素、不运行页面 JavaScript），再由模型/用户挑选候选，最后调用 `download` 并指定 `host:<id>/相对路径`。保存需该 host root 已显式授权写入，并经现有逐次用户确认；确认前及确认后均复核路径授权。支持 root 内新建子目录，不覆盖目标文件。下载限制 20 MiB、每跳拦截非公网目标并把 socket 固定到校验得到的 IP，流式读取；采用原子 no-replace hard-link 发布。目标文件系统不支持 hard-link 时安全失败，不降级覆盖。网页候选和下载的限制/错误范围见 `evolve/tool-catalog/buckets/images.md`。
 历史示例（已废弃，勿再实现为硬锁）：
 
 ```text

@@ -119,6 +119,7 @@ def run(
     allowed_tools: set[str] | None = None,
     cancel_event: threading.Event | None = None,
     current_project_id: str = "",
+    confirmation_binding: dict[str, Any] | None = None,
 ) -> ToolResult:
     """Invoke an evolved tool script with JSON stdin; wrap stdout in ToolResult."""
     _ = paths
@@ -203,6 +204,7 @@ def run(
             dry_run_explicit=dry_run_explicit,
             cancel_event=cancel_event,
             bound_project_id=current_project_id,
+            trusted_binding=(confirmation_binding if tool.name == "download_image" else None),
         )
     except _EvolvedCancelledError:
         return _fail(
@@ -251,14 +253,21 @@ def execute_evolved_tool(
     dry_run_explicit: bool = True,
     cancel_event: threading.Event | None = None,
     bound_project_id: str = "",
+    trusted_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run ``tool`` entry script; return parsed JSON from stdout."""
     payload = dict(arguments)
+    if tool.name == "download_image":
+        # A JSON/model argument can never grant the private executor confirmation token.
+        payload.pop("_executor_confirmation_binding", None)
     if dry_run_explicit:
         payload["dry_run"] = dry_run
     if tool.name == "project_catalog":
         # This private binding is overwritten by the executor and cannot be chosen by the model.
         payload["_bound_project_id"] = bound_project_id.strip()
+    if tool.name == "download_image" and trusted_binding is not None:
+        # Internal transport field, overwritten after model arguments are copied.
+        payload["_executor_confirmation_binding"] = trusted_binding
 
     # A persistent interactive terminal cannot be owned by this short-lived
     # evolved-tool subprocess on Windows: the host may reap its descendants
