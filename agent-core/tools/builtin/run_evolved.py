@@ -38,7 +38,7 @@ WRITE_EVOLVE_TOP_KEYS: tuple[str, ...] = (
 # Models sometimes copy the write_evolve shape and put path/content next to tool_name.
 _FILE_TOOL_TOP_KEYS: dict[str, tuple[str, ...]] = {
     "write_text": ("path", "file", "content", "on_conflict"),
-    "patch_file": ("path", "file", "replacement", "find", "start_line", "end_line"),
+    "patch_file": ("path", "file", "replacement", "find", "start_line", "end_line", "base_hash", "hunks", "replacements", "encoding", "dry_run", "patch_id"),
     "append_text": ("path", "file", "content"),
 }
 

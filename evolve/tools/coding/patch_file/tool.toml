@@ -14,7 +14,7 @@ type = "object"
 required = ["path"]
 [schema.input.properties.path]
 type = "string"
-description = "相对 agent 根的文本文件路径"
+description = "agent 相对路径或已登记 host:<id>/<relative-path>；host 绝对路径需唯一映射后使用"
 [schema.input.properties.replacement]
 type = "string"
 [schema.input.properties.hunks]
@@ -38,6 +38,9 @@ description = "无行号时：替换首次出现的锚点子串（须唯一）"
 [schema.input.properties.base_hash]
 type = "string"
 description = "实验性 v2：可选目标文件 SHA-256；不匹配时失败且不落盘"
+[schema.input.properties.encoding]
+type = "string"
+description = "可选显式编码：gb18030、gbk、utf-16-le、utf-16-be；默认严格 UTF-8/BOM"
 [schema.input.properties.patch_id]
 type = "string"
 description = "实验性 v2：可选幂等补丁 ID；重复提交同 ID 会返回 skipped，不重复写盘"
@@ -55,7 +58,7 @@ lines_changed = { type = "integer" }
 patch_id = { type = "string" }
 base_hash = { type = "string" }
 result_hash = { type = "string" }
-write_state = { type = "string", enum = ["not_applied", "applied", "applied_unledgered"] }
+write_state = { type = "string", enum = ["not_applied", "applied", "applied_unledgered", "unknown"] }
 applied = { type = "boolean" }
 ledger_recorded = { type = "boolean" }
 warning = { type = "string" }
