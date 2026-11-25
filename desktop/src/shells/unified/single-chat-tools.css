@@ -84,3 +84,16 @@ html[data-theme="dark"] .unified-tool-region { --settings-line: #302a41; --setti
 .independent-doc-project-bar h2 { margin: 0; font-size: .95rem; }
 .independent-doc-project-bar p { margin: 0; font-size: .8rem; opacity: .8; }
 .independent-doc-project-bar select, .unified-document-unbound select { max-width: 100%; color: inherit; background: var(--ma-surface); border: 1px solid var(--ma-border); border-radius: 7px; padding: .35rem .5rem; }
+
+/* A compact settings pane uses the native select instead of a second tab bar. */
+@media (max-width: 720px) {
+  .unified-shell[data-rail="settings"] .settings-category-nav,
+  .unified-tool-region .settings-category-nav {
+    display: none !important;
+  }
+
+  .unified-shell[data-rail="settings"] .settings-category-mobile,
+  .unified-tool-region .settings-category-mobile {
+    display: block;
+  }
+}

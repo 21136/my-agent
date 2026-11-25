@@ -1702,7 +1702,7 @@ function refreshGlobalRoleModels(): void {
       void openLatestOrdinarySession();
       return;
     }
-    showNowChat();
+    showNowChat(true);
   });
   const documentEl = root.querySelector<HTMLElement>("#unified-document")!;
   const projectsEl = root.querySelector<HTMLElement>("#unified-projects")!;
@@ -1887,6 +1887,39 @@ function refreshGlobalRoleModels(): void {
   function isWorkbenchChatAllowed(): boolean {
     if (isViewingArchivedThread(projectState)) return false;
     return true;
+  }
+
+  function captureVisibleSettingsCategoryControl(
+    settingsEl: HTMLElement,
+    activeElement: Element | null,
+  ): "tab" | "mobile" | null {
+    if (!activeElement || !activeElement.isConnected || !settingsEl.contains(activeElement)) return null;
+    if (activeElement.getClientRects().length === 0) return null;
+    if (activeElement.matches("[data-settings-section]")) return "tab";
+    if (activeElement.matches(".settings-category-mobile")) return "mobile";
+    return null;
+  }
+
+  function restoreSettingsCategoryFocusAfterRebuild(
+    settingsEl: HTMLElement,
+    section: SettingsSection,
+    sourceControl: "tab" | "mobile" | null,
+    currentActiveElement: Element | null,
+    body: HTMLElement,
+  ): void {
+    if (!sourceControl || currentActiveElement !== body) return;
+    const selector = sourceControl === "tab"
+      ? `[data-settings-section="${section}"]`
+      : ".settings-category-mobile";
+    settingsEl.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+  }
+
+  function scrollBehaviorForMotion(prefersReducedMotion: boolean): ScrollBehavior {
+    return prefersReducedMotion ? "auto" : "smooth";
+  }
+
+  function focusComposerAfterExplicitReturn(input: HTMLTextAreaElement, explicitReturn: boolean): void {
+    if (explicitReturn && !input.disabled) input.focus({ preventScroll: true });
   }
 
 function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
@@ -3642,7 +3675,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     });
   }
 
-  function setMainFocus(focus: MainFocus): void {
+  function setMainFocus(focus: MainFocus, options: { restoreComposerFocus?: boolean } = {}): void {
     if (focus === "projects") {
       setStatus("单对话页面不提供项目列表；请在对话中说明需要处理的工作。");
       return;
@@ -3668,6 +3701,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       clearExpandedSurface();
     }
     syncMainFocusView();
+    focusComposerAfterExplicitReturn(input, options.restoreComposerFocus === true);
   }
 
   function selectSingleChatTool(tool: "now" | "docs" | "settings" | "music" | "shell-dev" | "runtime"): void {
@@ -3710,10 +3744,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     setMainFocus(mainFocusForRail(tab));
   }
 
-  function showNowChat(): void {
+  function showNowChat(restoreComposerFocus = false): void {
     if (
       projectState.mainFocus === "document" &&
-      !requestLeaveDocument(() => showNowChat())
+      !requestLeaveDocument(() => showNowChat(restoreComposerFocus))
     ) {
       return;
     }
@@ -3727,7 +3761,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     shellEl.dataset.rail = "now";
     setCompanionToolHint("");
     clearDocGateStatus();
-    setMainFocus("chat");
+    setMainFocus("chat", { restoreComposerFocus });
   }
 
   const DOC_GATE_STATUS = new Set(["请先打开项目"]);
@@ -3836,6 +3870,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const modelStateKey = section === "models" ? JSON.stringify([globalRoleModels, autoRecognition.enabled, !!autoRecognition.pending, autoRecognition.error, autoRecognition.sessionId === chat.model.sessionId, approvalPreferences]) : "";
     const mcpStateKey = section === "runtime" ? JSON.stringify(mcpSettings.state) : "";
     if (settingsRenderedSection !== section || settingsRenderedName !== name || (section === "models" && settingsRenderedModelState !== modelStateKey) || (section === "runtime" && settingsRenderedMcpState !== mcpStateKey)) {
+      const categoryFocus = captureVisibleSettingsCategoryControl(settingsEl, document.activeElement);
       settingsEl.innerHTML = renderSettingsSidebar(section) + renderSettingsPane({
         section, partnerName: name, nicknameDraft: settingsNicknameDraft ?? name,
         avatarSrc: petAvatarSrc("idle", true),
@@ -3854,6 +3889,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       settingsRenderedModelState = modelStateKey;
       settingsRenderedMcpState = mcpStateKey;
       syncChatFontControl(settingsEl);
+      restoreSettingsCategoryFocusAfterRebuild(settingsEl, section, categoryFocus, document.activeElement, document.body);
     }
     if (section === "runtime") {
       const terminals = settingsEl.querySelector<HTMLElement>("[data-settings-terminal-count]");
@@ -4864,9 +4900,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   function scrollToActivityElement(el: HTMLElement): void {
     el.classList.add("is-jump-target");
     window.setTimeout(() => el.classList.remove("is-jump-target"), 1400);
-    el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    el.scrollIntoView({ behavior: scrollBehaviorForMotion(motionQuery.matches), block: "nearest" });
     el.querySelector<HTMLElement>(".unified-thinking.is-streaming, .unified-thinking.is-waiting")?.scrollIntoView({
-      behavior: "smooth",
+      behavior: scrollBehaviorForMotion(motionQuery.matches),
       block: "nearest",
     });
   }
@@ -4876,7 +4912,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       chatEl.querySelector<HTMLElement>(".unified-turn-card.is-live") ??
       chatEl.querySelector<HTMLElement>(".unified-turn-card:last-of-type");
     if (!card) return false;
-    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    card.scrollIntoView({ behavior: scrollBehaviorForMotion(motionQuery.matches), block: "nearest" });
     card.classList.add("is-jump-target");
     window.setTimeout(() => card.classList.remove("is-jump-target"), 1400);
     return true;
@@ -4887,7 +4923,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       .find((node) => node.dataset.toolCall === callId);
     if (!entry) return false;
     const delta = activityRevealScrollDelta(chatEl.getBoundingClientRect(), entry.getBoundingClientRect());
-    if (delta !== 0) chatEl.scrollTo({ top: chatEl.scrollTop + delta, behavior: "smooth" });
+    if (delta !== 0) chatEl.scrollTo({ top: chatEl.scrollTop + delta, behavior: scrollBehaviorForMotion(motionQuery.matches) });
     entry.classList.add("is-jump-target");
     window.setTimeout(() => entry.classList.remove("is-jump-target"), 1400);
     return true;
@@ -4968,7 +5004,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         const el = chatEl.querySelector<HTMLElement>(
           `.unified-turn-card[data-turn-index="${block.turnIndex}"] .unified-review-callout`,
         );
-        el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        el?.scrollIntoView({ behavior: scrollBehaviorForMotion(motionQuery.matches), block: "nearest" });
       });
       return;
     }
@@ -7142,7 +7178,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       const headingId = btn.dataset.headingId;
       if (!headingId) return;
       const heading = documentEl.querySelector<HTMLElement>(`#${CSS.escape(headingId)}`);
-      heading?.scrollIntoView({ block: "start", behavior: "smooth" });
+      heading?.scrollIntoView({ block: "start", behavior: scrollBehaviorForMotion(motionQuery.matches) });
       return;
     }
     if (action === "document-edit") {

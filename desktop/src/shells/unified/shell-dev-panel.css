@@ -798,3 +798,8 @@ html[data-theme] .unified-shell[data-perspective="project"]:has(#unified-shell-d
     min-height: 16rem;
   }
 }
+
+/* The unified tool header owns the only return-to-chat action when mounted. */
+.unified-tool-region:has(#unified-shell-dev:not([hidden])) .dual-lane-back-chat {
+  display: none !important;
+}

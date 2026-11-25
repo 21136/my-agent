@@ -5109,3 +5109,33 @@ html[data-theme] .unified-shell[data-main-focus="chat"] .unified-composer-meta .
   .external-handoff-review { padding: 0.55rem; }
   .external-handoff-review-actions .unified-btn { min-height: 2rem; padding-inline: 0.55rem; }
 }
+
+/* Brief, opacity-only entrance for the two persistent full-stage surfaces.
+   Keeping the animation on these hosts avoids replay when their contents redraw. */
+.unified-shell {
+  --unified-panel-appear: unified-panel-appear 180ms ease-out both;
+}
+.unified-shell.is-tool-fullpage .unified-tool-region {
+  animation: var(--unified-panel-appear);
+}
+.unified-shell.is-current-work-overlay #unified-current-work {
+  animation: var(--unified-panel-appear);
+}
+@keyframes unified-panel-appear {
+  from { opacity: 0.94; }
+  to { opacity: 1; }
+}
+
+/* Reduced motion also covers older unified-shell shimmer, pulse, and hover motion. */
+@media (prefers-reduced-motion: reduce) {
+  .unified-shell,
+  .unified-shell *,
+  .unified-shell::before,
+  .unified-shell::after,
+  .unified-shell *::before,
+  .unified-shell *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
