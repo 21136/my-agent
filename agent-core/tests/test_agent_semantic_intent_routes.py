@@ -147,3 +147,38 @@ def test_keyword_explore_is_not_predispatched_but_explicit_true_is_preserved(mon
         explicit_agent.run_turn("A plain request with no explore markers.", spawn_explore=True)
         assert len(calls) == 1
         assert len(explicit_model.calls) == 1
+
+
+def test_active_project_attachment_followup_keeps_inspection_tools():
+    with temporary_agent_paths() as paths:
+        session = _new_session(paths, 'attachment-followup', mode='agent')
+        model = _ScriptedMainModel([
+            _response(tool='read_file', arguments={'path': 'workspace/example.py'}),
+            _response(text='先按这个问题排查。'), _response(text='正在继续分析截图。'),
+        ])
+        (paths.workspace / 'example.py').write_text('x = 1\n', encoding='utf-8')
+        agent = Agent.create(session, llm=model, confirm_fn=lambda *_: 'n')
+        agent.run_turn('请检查这个按钮为什么没有反应。', spawn_explore=False)
+        agent.run_turn('[附件]\n- demo.png · workspace/_drops/demo.png · 5 KB · image/png\n\n还是不行', spawn_explore=False)
+        assert any(row['function']['name'] == 'read_file' for row in model.calls[-1]['tools'] or [])
+
+
+def test_current_progress_can_be_selected_by_main_model_without_keywords_or_outbound_records(monkeypatch):
+    import work_records_overview
+    with temporary_agent_paths() as paths:
+        session = _new_session(paths, 'current-overview', mode='ask')
+        model = _ScriptedMainModel([_response(tool='get_current_work_progress', arguments={})])
+        renders = []
+
+        def render(selected):
+            renders.append(selected)
+            return 'CURRENT_SCOPE_TEST: 验证正在进行。'
+
+        monkeypatch.setattr(work_records_overview, 'render_work_records_overview', render)
+        agent = Agent.create(session, llm=model, confirm_fn=lambda *_: 'n', enable_work_record_recall=True)
+        result = agent.run_turn('现在手上这些都做到哪一步了？', spawn_explore=False)
+        assert 'CURRENT_SCOPE_TEST' in result.assistant_text
+        assert '当前会话' in result.assistant_text
+        assert renders == [session]
+        assert len(model.calls) == 1
+        assert any(row['function']['name'] == 'get_current_work_progress' for row in model.calls[-1]['tools'])

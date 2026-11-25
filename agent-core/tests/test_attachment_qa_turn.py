@@ -17,6 +17,7 @@ from turn_intent import (
     classify_turn,
     is_attachment_qa_turn,
     is_requirement_input,
+    resolve_ordinary_work_intent,
     should_use_chat_first_attachment_turn,
 )
 
@@ -41,7 +42,76 @@ class AttachmentQaTurnTests(unittest.TestCase):
                 ATTACHMENT_INTERVIEW,
                 "qa",
                 turn_mode="agent",
+                ordinary_work_intent="execute",
+                has_active_work_context=False,
             )
+        )
+
+    def test_attachment_followup_keeps_tools_for_active_ordinary_work(self) -> None:
+        followup = "[附件]\n- screenshot.png · workspace/_drops/s1/screenshot.png · 120 KB · image/png\n\n还是不行"
+
+        self.assertEqual(classify_turn(followup), "qa")
+        self.assertFalse(
+            should_use_chat_first_attachment_turn(
+                followup,
+                "qa",
+                turn_mode="agent",
+                ordinary_work_intent="execute",
+                has_active_work_context=True,
+            )
+        )
+
+    def test_attachment_interview_stays_chat_first_without_active_work(self) -> None:
+        self.assertTrue(
+            should_use_chat_first_attachment_turn(
+                ATTACHMENT_INTERVIEW,
+                "qa",
+                turn_mode="agent",
+                ordinary_work_intent="execute",
+                has_active_work_context=False,
+            )
+        )
+
+    def test_explicit_read_only_attachment_is_not_upgraded_by_active_context(self) -> None:
+        read_only = (
+            "[附件]\n- screenshot.png · workspace/_drops/s1/screenshot.png · 120 KB · image/png\n\n"
+            "请只解释截图里的报错，不要修改任何文件。"
+        )
+
+        self.assertTrue(
+            should_use_chat_first_attachment_turn(
+                read_only,
+                "qa",
+                turn_mode="agent",
+                ordinary_work_intent="read_only",
+                has_active_work_context=True,
+            )
+        )
+        self.assertEqual(
+            resolve_ordinary_work_intent(
+                read_only,
+                "qa",
+                explicit_override="read_only",
+                turn_mode="agent",
+            ),
+            "read_only",
+        )
+
+    def test_ask_mode_remains_read_only_with_attachment_followup(self) -> None:
+        followup = "[附件]\n- screenshot.png · workspace/_drops/s1/screenshot.png · 120 KB · image/png\n\n还是不行"
+
+        self.assertFalse(
+            should_use_chat_first_attachment_turn(
+                followup,
+                "qa",
+                turn_mode="ask",
+                ordinary_work_intent="read_only",
+                has_active_work_context=True,
+            )
+        )
+        self.assertEqual(
+            resolve_ordinary_work_intent(followup, "qa", turn_mode="ask"),
+            "read_only",
         )
 
     def test_agent_chat_first_uses_no_tools(self) -> None:

@@ -2088,6 +2088,7 @@ class SelfEvolutionChatTurn:
     reply: str = ""
     completion_check: Callable[[], str] | None = None
     preview_test_evidence: dict[str, Any] | None = None
+    completion_report: Callable[[], str] | None = None
 
 
 @dataclass
@@ -2154,6 +2155,7 @@ class Agent:
     self_evolution_chat: Any | None = field(default=None, repr=False)
     _self_evolution_turn_dispatch: Any | None = field(default=None, repr=False)
     _self_evolution_chat_turn: SelfEvolutionChatTurn | None = field(default=None, repr=False)
+    _ordinary_verification: Any = field(default=None, repr=False)
     task_authorization_confirm_fn: Callable[[str], str] | None = field(default=None, repr=False)
     _project_worker_live_binding: tuple[str, int, Callable[[Session, str, int], bool]] | None = field(
         default=None, repr=False,
@@ -4398,6 +4400,61 @@ class Agent:
             )
         return min(self.tool_loop_max, parent_short_max())
 
+    def _has_recent_project_tool_context(self, messages: list[dict[str, Any]]) -> bool:
+        pending_users = 0
+        for message in reversed(messages[-48:]):
+            role = message.get("role")
+            if role == "user":
+                pending_users += 1
+                if pending_users >= 2:
+                    break
+            elif role == "tool":
+                try:
+                    data = json.loads(message.get("content") or "{}")
+                except (ValueError, TypeError):
+                    continue
+                if (isinstance(data, dict) and data.get("ok") is True and data.get("tool") in {
+                    "read_file", "list_dir", "grep", "explore", "glob_file_search", "codebase_search",
+                    "write_text", "patch_file", "run_evolved", "run_project_workers",
+                }):
+                    return True
+        return False
+
+    def _ordinary_verification_binding_is_current(self, state) -> bool:
+        return (self.session.conversation_id == state.session_id and self.session.paths is state.paths
+                and self.executor.session.project_root.replace("\\", "/").rstrip("/") == state.project_root
+                and self.executor.session.ordinary_work_intent == "execute"
+                and not self.cancel_event.is_set())
+
+    def _ordinary_verification_result(self, state, files):
+        from ordinary_auto_verification import format_verification
+
+        key = tuple(sorted(files))
+        if key in state.observations:
+            result = state.observations[key]
+        else:
+            self._emit_turn_event({"type": "turn.notice", "level": "info", "text": "正在运行相关定向回归…"})
+            result = self.executor.run("run_evolved", state.request(files))
+            state.observations[key] = result
+        return result, format_verification(result, files)
+
+    def _finish_ordinary_verification(self, state) -> str:
+        if state.settled or self.cancel_event.is_set():
+            return ""
+        if not state.changed:
+            state.settled = True
+            return state.inspected_summary
+        state.settled = True
+        if not self._ordinary_verification_binding_is_current(state):
+            return "未运行定向回归：项目范围已变化。"
+        if state.opted_out:
+            return "未运行定向回归：本次请求明确要求不跑测试。"
+        files = state.selection(state.changed)
+        if not files:
+            return "未运行定向回归：未找到能与本次改动安全对应的定向测试；不能确认修复通过。"
+        _, summary = self._ordinary_verification_result(state, files)
+        return summary
+
     def _run_parent_tool_loop(
         self,
         *,
@@ -4432,6 +4489,7 @@ class Agent:
         tool_rounds = 0
         cancelled_worker_write_unknown = False
         evolution_chat = self._self_evolution_chat_turn
+        ordinary_verify = self._ordinary_verification if evolution_chat is None and tools else None
         evolution_completion_note = ""
         llm_transport_attempts = 0
         transport_fallback_used = False
@@ -4468,7 +4526,7 @@ class Agent:
             loaded_system = build_system_prompt(self.session)
             dynamic_system = loaded_system.dynamic_prompt
 
-        for _ in range(max_rounds):
+        for round_index in range(max_rounds):
             checkpoint = self._work_instruction_checkpoint
             if callable(checkpoint):
                 checkpoint("prepare", self.session, None)
@@ -5078,8 +5136,37 @@ class Agent:
                             )
                         continue
                 if final_text:
+                    if ordinary_verify is not None:
+                        verification = self._finish_ordinary_verification(ordinary_verify)
+                        if self.cancel_event.is_set():
+                            return ToolLoopSegmentResult(
+                                final_text="", tool_rounds=tool_rounds,
+                                finish_reason=self._interrupt_finish_reason(), exceeded=False,
+                                had_progress=segment_messages_show_progress(self.session.messages, segment_start_index),
+                                qa_soft_reminder_injected=reminder_injected,
+                            )
+                        if verification:
+                            final_text = verification + "\n\n" + final_text
+                    if evolution_chat is not None and evolution_chat.completion_report is not None:
+                        report = evolution_chat.completion_report()
+                        if self.cancel_event.is_set():
+                            return ToolLoopSegmentResult(
+                                final_text="", tool_rounds=tool_rounds,
+                                finish_reason=self._interrupt_finish_reason(), exceeded=False,
+                                had_progress=segment_messages_show_progress(self.session.messages, segment_start_index),
+                                qa_soft_reminder_injected=reminder_injected,
+                            )
+                        if report:
+                            final_text += "\n\n" + report
                     assistant_msg = {"role": "assistant", "content": final_text}
-                    self.session.append_message(assistant_msg)
+                    if evolution_chat is not None and evolution_chat.preview_test_evidence:
+                        from self_evolution_preview_test_evidence import EVIDENCE_KEY
+
+                        from session import HOST_INTERNAL_METADATA_KEY
+                        assistant_msg[HOST_INTERNAL_METADATA_KEY] = {EVIDENCE_KEY: evolution_chat.preview_test_evidence}
+                        self.session.append_message_durable(assistant_msg)
+                    else:
+                        self.session.append_message(assistant_msg)
                 break
 
             if response.tool_calls and not tools:
@@ -5098,6 +5185,21 @@ class Agent:
                     {"role": "assistant", "content": final_text}
                 )
                 break
+
+            if evolution_chat is None and len(response.tool_calls) == 1:
+                try:
+                    selected_tool, selected_args = _parse_tool_call(response.tool_calls[0])
+                except ToolCallArgumentError:
+                    selected_tool = None
+                if (selected_tool == "get_current_work_progress" and not selected_args
+                        and not tool_rounds and any(item["function"]["name"] == selected_tool for item in tools_payload or ())):
+                    # Return the existing local projection directly. The record
+                    # is not tool output sent back to the provider this turn.
+                    final_text = self._render_local_work_overview(self.session)
+                    self.session.append_message({"role": "assistant", "content": final_text})
+                    finish_reason = "work_record_overview"
+                    tool_rounds += 1
+                    break
 
             recall_tool_calls = [
                 call for call in response.tool_calls
@@ -5177,7 +5279,22 @@ class Agent:
                             "current-dialogue recall must be a sole read-only call; history was not read",
                         )
                     else:
-                        if (
+                        if tool_name == "verify_related_changes":
+                            targets = ordinary_verify.confirmed_read_targets(arguments) if ordinary_verify else set()
+                            if (ordinary_verify is None or not targets or ordinary_verify.opted_out
+                                    or not self._ordinary_verification_binding_is_current(ordinary_verify)
+                                    or not any(item["function"]["name"] == tool_name for item in tools_payload or ())):
+                                result = tool_fail(tool_name, ToolErrorCode.PERMISSION_DENIED,
+                                                   "只能验证本回合已实际读取的绑定项目文件。没有运行测试。")
+                            elif not (files := ordinary_verify.selection(targets)):
+                                ordinary_verify.inspected_summary = "未运行定向回归：未找到与本次排查对应的测试。"
+                                result = tool_ok(tool_name, {"status": "blocked", "summary": ordinary_verify.inspected_summary})
+                            else:
+                                check, summary = self._ordinary_verification_result(ordinary_verify, files)
+                                data = check.data if isinstance(check.data, dict) else {}
+                                ordinary_verify.inspected_summary = summary
+                                result = tool_ok(tool_name, {"status": data.get("status", "blocked"), "summary": summary})
+                        elif (
                             tool_name == "start_git_review"
                             and tools_payload is not None
                             and any(item.get("function", {}).get("name") == "start_git_review" for item in tools_payload)
@@ -5193,6 +5310,8 @@ class Agent:
                                 result = tool_ok(tool_name, {"started": True, "complete": False, "read_only": True})
                         else:
                             result = self.executor.run(tool_name, arguments)
+                            if ordinary_verify is not None:
+                                ordinary_verify.observe(tool_name, arguments, result)
 
                 if tool_name == "generate_image" and result.ok:
                     # tool_ok may represent reference selection rather than a paid
@@ -5806,6 +5925,14 @@ class Agent:
             )
             finish_reason = "total_cap_exceeded"
             self.session.append_message({"role": "assistant", "content": final_text})
+
+        if finish_reason == "work_record_overview":
+            if goal_rt is not None:
+                goal_rt.finish_run(ok=True, finish_reason=finish_reason)
+                self._active_goal_runtime = None
+            self.session.save()
+            return TurnResult(assistant_text=final_text, tool_rounds=total_tool_rounds,
+                              finish_reason=finish_reason, turn_intent="recall", total_tool_rounds=total_tool_rounds)
 
         post_loop_tool_rounds = 0
         ci_repair_line = self._ci_repair_continuation_text()
@@ -6875,6 +7002,13 @@ class Agent:
         session.ensure_messages_loaded()
         session.turn_intent = "recall"
         session.append_message({"role": "user", "content": user_text})
+        reply = self._render_local_work_overview(session)
+        session.append_message({"role": "assistant", "content": reply})
+        return TurnResult(assistant_text=reply, tool_rounds=0, finish_reason="work_record_overview",
+                          turn_intent="recall", total_tool_rounds=0)
+
+    @staticmethod
+    def _render_local_work_overview(session: Session) -> str:
         try:
             from work_records_overview import render_work_records_overview
 
@@ -6886,15 +7020,7 @@ class Agent:
             # Do not expose storage, session, or renderer diagnostics; never fall
             # through to the Agent or retry after a failed local overview.
             reply = "当前会话的工作概况暂时未能查清；未调用 Agent 执行，也未自动重试。"
-        reply += "\n\n隐私提示：本问答会进入当前对话历史，后续对话模型可能读取。"
-        session.append_message({"role": "assistant", "content": reply})
-        return TurnResult(
-            assistant_text=reply,
-            tool_rounds=0,
-            finish_reason="work_record_overview",
-            turn_intent="recall",
-            total_tool_rounds=0,
-        )
+        return reply + "\n\n隐私提示：本问答会进入当前对话历史，后续对话模型可能读取。"
 
     def _run_semantic_linked_project_card_refresh(self, user_text: str) -> TurnResult:
         """Interpret only explicit card freshness candidates; interpretation grants no access."""
@@ -7848,6 +7974,14 @@ class Agent:
         self._sync_turn_mode()
         self.executor._ensure_project_scope_tools_allowed()
         self.executor.begin_turn()
+        self._ordinary_verification = None
+        project_root = str(self.executor.session.project_root or "").strip().replace("\\", "/").rstrip("/")
+        if (not terminal and self.session.meta.turn_mode == "agent" and ordinary_work_intent == "execute"
+                and not self.executor.session.evolution_id and not self.executor.session.write_scope_root
+                and project_root.startswith("workspace/") and len(project_root.split("/")) == 2):
+            from ordinary_auto_verification import OrdinaryTurnVerification
+
+            self._ordinary_verification = OrdinaryTurnVerification(self.session.paths, project_root, user_text, self.session.conversation_id)
         # Review mode is activated only by the main model selecting the
         # structured start_git_review tool in this turn.
         self.executor.session.git_review_turn = False
@@ -7992,11 +8126,37 @@ class Agent:
         from llm_routing import resolve_model_id_for_role
 
         model = resolve_model_id_for_role("main_turn", self.session.meta, paths=self.session.paths)
+        if self._ordinary_verification is not None and not self._ordinary_verification.opted_out:
+            from ordinary_auto_verification import VERIFY_RELATED_CHANGES_TOOL
+
+            verification_instruction = (
+                "[验证] 有直接源码写入时，宿主会对可识别的相关用例做定向回归；不要提前声称通过。"
+                "如果用户要修的问题已经修好，读取相关源码确认后，优先用 verify_related_changes 验证，不用等另一句‘去测试’。"
+                "不要为了一项修复启动全套测试，也不要从聊天文字猜出测试结果。"
+            )
+            self.session.subagent_overlay = "\n\n".join(filter(None, (self.session.subagent_overlay, verification_instruction)))
+
+            tools.append(VERIFY_RELATED_CHANGES_TOOL)
+
+        if not terminal and self.enable_work_record_recall:
+            tools.append({"type": "function", "function": {
+                "name": "get_current_work_progress",
+                "description": (
+                    "For a user asking where current work stands (including colloquial follow-ups), use as the only call "
+                    "to show the local records for this conversation, without guessing progress. It cannot read other "
+                    "projects, act on tasks, or confirm anything; don't call it for implementation requests."
+                ),
+                "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+            }})
 
         if should_use_chat_first_attachment_turn(
             user_text,
             intent,
             turn_mode=self.session.meta.turn_mode,
+            ordinary_work_intent=ordinary_work_intent,
+            has_active_work_context=(ordinary_work_intent == "execute" and self._has_recent_project_tool_context(
+                self.session.messages[max(0, user_message_index - 48):user_message_index],
+            )),
         ):
             segment_start_index = len(self.session.messages)
             chat_loop_max = max(3, min(parent_short_max(), 8))

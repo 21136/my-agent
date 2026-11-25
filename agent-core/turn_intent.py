@@ -159,13 +159,23 @@ def should_use_chat_first_attachment_turn(
     intent: str,
     *,
     turn_mode: str,
+    ordinary_work_intent: OrdinaryWorkIntent | None = None,
+    has_active_work_context: bool = False,
 ) -> bool:
-    """Cursor-like: attachments already in context — answer without tool rounds."""
+    """Answer attachment discussion directly unless it continues active work.
+
+    Classification of a terse follow-up (for example, ``还是不行``) is
+    intentionally not treated as permission to discard tools when the caller
+    knows this turn continues active ordinary execution. Read-only/plan-only
+    turns and ask mode never gain tools from that context.
+    """
     if turn_mode != "agent":
         return False
     if intent not in {"qa", "recall"}:
         return False
     if not user_message_has_attachment_block(user_text):
+        return False
+    if ordinary_work_intent == "execute" and has_active_work_context:
         return False
     body = user_text_without_attachment_block(user_text)
     lower = body.casefold()

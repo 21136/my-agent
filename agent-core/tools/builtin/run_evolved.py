@@ -273,6 +273,7 @@ def execute_evolved_tool(
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8:replace")
 
+    owns_test_tree = tool.name in {"structured_test", "run_project_tests"}
     proc = subprocess.Popen(
         [sys.executable, str(tool.entry.script_path)],
         stdin=subprocess.PIPE,
@@ -283,6 +284,7 @@ def execute_evolved_tool(
         errors="replace",
         cwd=str(tool.directory),
         env=env,
+        start_new_session=owns_test_tree and os.name != "nt",
     )
     assert proc.stdin is not None
     proc.stdin.write(stdin)
@@ -310,13 +312,13 @@ def execute_evolved_tool(
     deadline = time.monotonic() + tool.policy.timeout_sec
     while proc.poll() is None:
         if cancel_event is not None and cancel_event.is_set():
-            _terminate_subprocess(proc)
+            _terminate_subprocess(proc, tree=owns_test_tree)
             stdout_thread.join(timeout=2)
             stderr_thread.join(timeout=2)
             _close_process_pipes(proc)
             raise _EvolvedCancelledError()
         if time.monotonic() >= deadline:
-            _terminate_subprocess(proc)
+            _terminate_subprocess(proc, tree=owns_test_tree)
             stdout_thread.join(timeout=2)
             stderr_thread.join(timeout=2)
             _close_process_pipes(proc)
@@ -536,7 +538,22 @@ def run_scaffold_demo(
     }
 
 
-def _terminate_subprocess(proc: subprocess.Popen[str]) -> None:
+def _terminate_subprocess(proc: subprocess.Popen[str], *, tree: bool = False) -> None:
+    if tree:
+        try:
+            if os.name == "nt" and proc.poll() is None:
+                subprocess.run(
+                    ["taskkill", "/pid", str(proc.pid), "/t", "/f"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=3, check=False, creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            elif os.name != "nt":
+                import signal
+
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=SUBPROCESS_KILL_WAIT_SEC)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     if proc.poll() is not None:
         return
     proc.terminate()

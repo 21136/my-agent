@@ -285,6 +285,19 @@ _DAY_JOURNAL_QUERY_RE = re.compile(
     r"^\s*查\s*(今天|昨天|昨日|\d{4}-\d{2}-\d{2})\s*(?:的\s*)?(?:项目\s*)?日记\s*[？?。！!]*\s*$"
 )
 _DAY_JOURNAL_SUMMARY_RE = re.compile(r"^\s*\u603b\u7ed3\s*\u4eca\u5929\s*\u7684?\s*\u9879\u76ee?\s*\u65e5\u8bb0\s*[\u3002\uff01!\uff1f?]*\s*$")
+_DAY_JOURNAL_TEMPORAL_CUE_RE = re.compile(
+    r"(?:今天|今日|昨天|昨日|前天|大前天|上周|上星期|本周|这周|这几天|这两天|前几天|最近\d*天|近\d+天|\d{4}-\d{2}-\d{2})"
+)
+_DAY_JOURNAL_ACTIVITY_CUE_RE = re.compile(
+    r"(?:做了|干了|聊了|讨论|完成|进展|任务|工作|项目|会议|处理|成果)"
+)
+_DAY_JOURNAL_RECALL_QUESTION_RE = re.compile(
+    r"(?:什么|哪些|如何|怎样|怎么样|情况|吗|查查|查询|查看|看看|找出)"
+)
+_DAY_JOURNAL_RETROSPECTIVE_CUE_RE = re.compile(
+    r"(?:回顾|回忆|复盘|回看|盘点|做了|干了|聊了|讨论过|完成了|处理了|进展)"
+)
+
 
 
 def _is_day_journal_summary_request(text: str) -> bool:
@@ -324,8 +337,17 @@ def _parse_day_journal_request(text: str, *, now: datetime | None = None) -> str
 
 
 def _looks_like_unsupported_day_journal_query(text: str) -> bool:
-    """Keep obvious journal lookups local even when their date phrasing is unsupported."""
-    return isinstance(text, str) and "日记" in text and bool(re.search(r"查|看看|查看|找出|回顾", text))
+    """Gate diary lookup classification on an explicit diary or dated activity recall."""
+    if not isinstance(text, str):
+        return False
+    if "日记" in text and re.search(r"查|看看|查看|找出|回顾", text):
+        return True
+    return bool(
+        _DAY_JOURNAL_TEMPORAL_CUE_RE.search(text)
+        and _DAY_JOURNAL_ACTIVITY_CUE_RE.search(text)
+        and _DAY_JOURNAL_RECALL_QUESTION_RE.search(text)
+        and _DAY_JOURNAL_RETROSPECTIVE_CUE_RE.search(text)
+    )
 
 
 def _format_day_journal_result(result: dict[str, Any]) -> str:
@@ -11850,12 +11872,19 @@ class WsSessionHandler:
         record_failed = False
         preview_title = " ".join(text.split())[:120]
         sid = session.conversation_id
+        saved_preview_evidence = ()
+        auto_preview_evidence: dict[str, Any] | None = None
+        workflow_action: str | None = None
+        bound_revise_receipt_id: str | None = None
+        source_read_paths: set[str] = set()
+        source_write_changed = False
 
         def confirmed(preview: str) -> bool:
             return not cancelled() and bridge.confirm_fn(preview, False) == "y" and not cancelled()
 
         def invoke(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             nonlocal operation_selected, worktree_changed, preview_receipt, record_failed, source_looked_up
+            nonlocal source_write_changed
             if name not in route_names:
                 return unavailable(name, arguments)
             if cancelled():
@@ -11876,6 +11905,18 @@ class WsSessionHandler:
             if name == "inspect_experiment_source":
                 result = dispatch_source_tool(stable_root, name, arguments, cancelled=cancelled)
                 source_looked_up = source_looked_up or result.get("status") == "ok"
+                path = arguments.get("path")
+                if (result.get("status") == "ok" and arguments.get("action") == "read"
+                        and workflow_action == "revise" and bound_revise_receipt_id
+                        and preview_receipt is not None
+                        and preview_receipt.receipt_id == bound_revise_receipt_id
+                        and type(path) is str and path in revise_paths):
+                    try:
+                        store.validate_current(preview_receipt)
+                    except (OSError, RuntimeError, ValueError):
+                        pass
+                    else:
+                        source_read_paths.add(path)
                 return result
             if name == "edit_experiment_source":
                 if operation_selected:
@@ -11911,6 +11952,7 @@ class WsSessionHandler:
                         elif not reported_hash or hashlib.sha256(after).hexdigest() != reported_hash:
                             raise ValueError("written file changed")
                         if before != after:
+                            source_write_changed = True
                             preview_receipt = store.record(
                                 sid, preview_title, {path: (before, after)},
                                 receipt_id=preview_receipt.receipt_id if preview_receipt else str(uuid.uuid4()),
@@ -11955,22 +11997,91 @@ class WsSessionHandler:
         schemas = (*operations.schemas, *source_tool_definitions(), inspect_lanes_schema)
 
         def preview_completion_check():
+            """Ask for a final review only; verification is deferred until the report callback."""
             if record_failed or cancelled() or not source_looked_up:
                 return ""
-            if not worktree_changed:
-                return ("宿主还没有收到本轮任何源码写入回执。若已定位到可修改的地方，继续用当前工具完成本轮预览；"
-                        "如必须向用户澄清或确实不能执行，如实说明，不要只留一句计划。")
-            return ("宿主只确认实验源码写到了磁盘，这不是功能验证。现在回看本轮实际变更，核对触发路径和结果路径是否都接通。"
-                    "比如交互控件既要在默认用户看得见的主界面，还须有真实事件绑定和处理；发现遗漏就在本回合补齐，必要时精确读取入口。"
-                    "如果没有实际运行，最终必须说未点验，不得用源码检查冒充运行结果。")
+            if source_write_changed:
+                return ("宿主确认实验源码已写入预览回执。请在结束前复核触发路径、结果路径和本轮变更；"
+                        "宿主会在最终报告阶段按当前回执运行隔离定向验证，不要提前声称通过。")
+            return ("本轮尚无源码变更。请完成必要的只读复核；只有绑定的 revise 工作流实际读取当前回执拥有的文件时，"
+                    "最终报告才允许对原 revision 做无写入验证。新 preview 未形成回执时不会扫描或运行测试。")
+
+        def preview_completion_report():
+            """Verify only the final, current preview scope after all review/edit tool calls."""
+            nonlocal saved_preview_evidence
+            if auto_preview_evidence is not None:
+                auto_preview_evidence.clear()
+            unchanged = "本次验证没有写入源码、未提交、未合入。"
+            if cancelled():
+                return "最终定向验证已取消；没有新的测试结论。" + unchanged
+            from ordinary_auto_verification import requests_no_automatic_tests
+
+            if requests_no_automatic_tests(text):
+                return "用户明确要求不跑测试；本次未运行自动定向验证。" + unchanged
+            if record_failed:
+                return "本轮源码写入未能绑定准确预览回执；没有安全的验证范围，也没有运行测试。" + unchanged
+
+            receipt = preview_receipt
+            if (store is None or receipt is None or receipt.session_id != sid or not receipt.changes
+                    or receipt.stable_commit is not None):
+                return "没有当前会话未合入的预览回执；不存在可安全验证的范围，未扫描或运行测试。" + unchanged
+
+            no_op_revise = bool(
+                workflow_action == "revise"
+                and bound_revise_receipt_id == receipt.receipt_id
+                and any(path in revise_paths for path in source_read_paths)
+            )
+            if not source_write_changed and not no_op_revise:
+                if workflow_action == "revise":
+                    return "本轮没有源码变更，且未读取当前 revise 回执拥有的文件；未运行测试。" + unchanged
+                return "新 preview 本轮没有写入并形成自己的回执；未扫描或运行测试。" + unchanged
+
+            try:
+                store.validate_current(receipt)
+            except (OSError, RuntimeError, ValueError):
+                return "预览回执与当前实验文件不一致；没有运行测试，不能声称已验证。" + unchanged
+
+            from self_evolution_preview_test_evidence import format_evidence, preview_revision
+
+            revision = preview_revision(receipt.changes)
+            previous = next((row for row in saved_preview_evidence
+                             if row.get("session_id") == sid
+                             and row.get("receipt_id") == receipt.receipt_id
+                             and row.get("revision") == revision
+                             and row.get("status") in {"passed", "failed"}), None)
+            if previous is not None:
+                return ("宿主找到同会话、同回执、同当前 revision 的有效通过/失败证据；未重复运行。\n"
+                        + format_evidence(previous, history=True, stale=False))
+            if not _AUTOMATIC_RUN_LOCK.acquire(blocking=False):
+                return "已有改造或验证在运行；本次未运行定向测试，不能声称预览已验证。" + unchanged
+            try:
+                reply, evidence = self._test_bound_preview(
+                    stable_root, store, receipt, sid=sid, cancelled=cancelled, bridge=bridge,
+                )
+            finally:
+                _AUTOMATIC_RUN_LOCK.release()
+            if evidence is None:
+                return "最终阶段未能形成当前回执的可核验测试证据。\n" + reply
+            if auto_preview_evidence is not None:
+                auto_preview_evidence.update(evidence)
+            if evidence.get("status") in {"passed", "failed"}:
+                saved_preview_evidence = (evidence, *saved_preview_evidence)
+            return ("宿主对当前回执的定向验证记录：\n" + reply)
 
         def prepare(messages):
             nonlocal route_names, preview_receipt, store, preview_title, revise_paths
+            nonlocal saved_preview_evidence, auto_preview_evidence, workflow_action, bound_revise_receipt_id
+            nonlocal source_read_paths, source_write_changed
+            source_read_paths = set()
+            source_write_changed = False
+            workflow_action = None
+            bound_revise_receipt_id = None
             from self_evolution_intent import classify_evolution_turn
             from self_evolution_preview_receipts import PreviewReceiptStore
             from self_evolution_preview_test_evidence import format_evidence, preview_revision, recent_evidence
 
             evidence_rows = recent_evidence(messages, sid)
+            saved_preview_evidence = evidence_rows
             test_evidence = None
             try:
                 from self_evolution_external_handoff import list_external_candidates
@@ -12025,6 +12136,7 @@ class WsSessionHandler:
             workflow = select_workflow(
                 intent, receipt, legacy_candidate=legacy, external_candidates=external_candidates,
             )
+            workflow_action = workflow.action
             reply = workflow.reply
             if cancelled():
                 reply = "已取消，没有继续操作。"
@@ -12033,6 +12145,7 @@ class WsSessionHandler:
                     reply = "实验改动的记录暂时不可用，没有改动源码。"
                 elif workflow.action == "revise":
                     preview_receipt = receipt
+                    bound_revise_receipt_id = receipt.receipt_id
                     preview_title = receipt.title
                     revise_paths = frozenset(receipt.changes)
             elif workflow.direct:
@@ -12067,12 +12180,14 @@ class WsSessionHandler:
                     finally:
                         _AUTOMATIC_RUN_LOCK.release()
             route_names = catalog_names(workflow.action) if not reply else frozenset()
+            auto_preview_evidence = {} if workflow.action in {"preview", "revise"} and not reply else None
             return SelfEvolutionChatTurn(
                 model, guidance + "\n" + workflow_guidance(workflow.action),
                 tuple(schema for schema in schemas if schema["function"]["name"] in route_names),
                 invoke, request_id, reply=reply,
                 completion_check=preview_completion_check if workflow.action in {"preview", "revise"} and not reply else None,
-                preview_test_evidence=test_evidence,
+                preview_test_evidence=(auto_preview_evidence if auto_preview_evidence is not None else test_evidence),
+                completion_report=preview_completion_report if workflow.action in {"preview", "revise"} and not reply else None,
             )
 
         return SelfEvolutionChatTurn(model, guidance, (), unavailable, request_id, prepare=prepare)

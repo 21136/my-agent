@@ -113,6 +113,293 @@ def _prepare(f, text="测一下刚刚改的", *, allowed=True):
     return turn.prepare([]) if turn.prepare else turn
 
 
+def test_final_report_retests_new_revision_after_review_write(preview_chat, monkeypatch):
+    from types import SimpleNamespace
+    import self_evolution_intent
+    import self_evolution_source_tools
+
+    f = preview_chat
+    monkeypatch.setattr(self_evolution_intent, "classify_evolution_turn", lambda *_a, **_k: SimpleNamespace(
+        action="revise", target_id=f["receipt"].receipt_id, sync_kind=None, question="",
+    ))
+    after = b"answer = 43\n"
+
+    def dispatch(_root, name, arguments, *, cancelled):
+        assert not cancelled()
+        if name == "inspect_experiment_source":
+            return {"status": "ok", "content": "answer = 42"}
+        f["src"].write_bytes(after)
+        return {"status": "ok", "sha256": hashlib.sha256(after).hexdigest()}
+
+    monkeypatch.setattr(self_evolution_source_tools, "dispatch_source_tool", dispatch)
+    from llm_client import HOST_INTERNAL_METADATA_KEY
+    from self_evolution_preview_test_evidence import make_evidence
+
+    earlier = make_evidence(f["receipt"], f["result"])
+    f["session"].append_message_durable({
+        "role": "assistant", "content": "evidence for the old revision",
+        HOST_INTERNAL_METADATA_KEY: {"preview_test": earlier},
+    })
+    turn = f["handler"]._make_self_evolution_chat_turn(
+        f["bridge"], f["session"], "revise the existing preview", allow_tools=True,
+        request_id=str(uuid.uuid4()),
+    ).prepare(f["session"].messages)
+    assert turn.completion_check is not None
+    turn.invoke("inspect_experiment_source", {"action": "read", "path": "agent-core/calculator.py"})
+    turn.invoke("edit_experiment_source", {
+        "action": "replace", "path": "agent-core/calculator.py",
+        "expected_sha256": hashlib.sha256(f["after"]).hexdigest(), "content": after.decode(),
+    })
+
+    hint = turn.completion_check()
+    assert f["runs"] == []
+    assert "复核" in hint or "检查" in hint
+    assert callable(turn.completion_report)
+    note = turn.completion_report()
+
+    assert len(f["runs"]) == 1
+    assert f["runs"][0] == {
+        "agent-core/calculator.py": hashlib.sha256(after).hexdigest(),
+        "agent-core/obsolete.py": None,
+    }
+    assert turn.preview_test_evidence["receipt_id"] == f["receipt"].receipt_id
+    assert turn.preview_test_evidence["revision"]
+    assert "定向回归通过" in note
+    assert f["stable_source"].read_bytes() == f["before"]
+    assert not f["removed"].exists()
+
+
+def test_preview_completion_reuses_same_session_receipt_revision_evidence(preview_chat, monkeypatch):
+    from types import SimpleNamespace
+    import self_evolution_intent
+    import self_evolution_source_tools
+    from llm_client import HOST_INTERNAL_METADATA_KEY
+    from self_evolution_preview_test_evidence import make_evidence
+
+    f = preview_chat
+    saved = make_evidence(f["receipt"], f["result"])
+    f["session"].append_message_durable({
+        "role": "assistant", "content": "prior host test evidence",
+        HOST_INTERNAL_METADATA_KEY: {"preview_test": saved},
+    })
+    monkeypatch.setattr(self_evolution_intent, "classify_evolution_turn", lambda *_a, **_k: SimpleNamespace(
+        action="revise", target_id=f["receipt"].receipt_id, sync_kind=None, question="",
+    ))
+
+    def dispatch(_root, name, arguments, *, cancelled):
+        assert not cancelled()
+        if name == "inspect_experiment_source":
+            return {"status": "ok", "content": "answer = 42"}
+        return {"status": "ok", "sha256": hashlib.sha256(f["after"]).hexdigest()}
+
+    monkeypatch.setattr(self_evolution_source_tools, "dispatch_source_tool", dispatch)
+    turn = f["handler"]._make_self_evolution_chat_turn(
+        f["bridge"], f["session"], "revise the existing preview", allow_tools=True,
+        request_id=str(uuid.uuid4()),
+    ).prepare(f["session"].messages)
+    turn.invoke("inspect_experiment_source", {"action": "read", "path": "agent-core/calculator.py"})
+    turn.invoke("edit_experiment_source", {
+        "action": "replace", "path": "agent-core/calculator.py",
+        "expected_sha256": hashlib.sha256(f["after"]).hexdigest(), "content": f["after"].decode(),
+    })
+
+    hint = turn.completion_check()
+    assert f["runs"] == []
+    assert callable(turn.completion_report)
+    note = turn.completion_report()
+
+    assert f["runs"] == []
+    assert not turn.preview_test_evidence
+    assert "\u672a\u91cd\u590d\u8fd0\u884c" in note
+
+
+def test_noop_revise_runs_only_after_reading_a_current_receipt_owned_file(preview_chat, monkeypatch):
+    from types import SimpleNamespace
+    import self_evolution_intent
+    import self_evolution_source_tools
+
+    f = preview_chat
+    monkeypatch.setattr(self_evolution_intent, "classify_evolution_turn", lambda *_a, **_k: SimpleNamespace(
+        action="revise", target_id=f["receipt"].receipt_id, sync_kind=None, question="",
+    ))
+    monkeypatch.setattr(self_evolution_source_tools, "dispatch_source_tool", lambda *_a, **_k: {
+        "status": "ok", "content": "answer = 42",
+    })
+    turn = _prepare(f, "review the existing preview")
+    turn.invoke("inspect_experiment_source", {"action": "read", "path": "agent-core/calculator.py"})
+
+    report = turn.completion_report()
+
+    assert len(f["runs"]) == 1
+    assert turn.preview_test_evidence["receipt_id"] == f["receipt"].receipt_id
+    assert "\u5b9a\u5411\u56de\u5f52\u901a\u8fc7" in report
+
+
+@pytest.mark.parametrize("path,drifted,expected_runs", [
+    ("agent-core/other_feature.py", False, 0),
+    ("agent-core/calculator.py", True, 0),
+])
+def test_noop_revise_requires_exact_owned_read_and_current_receipt(
+    preview_chat, monkeypatch, path, drifted, expected_runs,
+):
+    from types import SimpleNamespace
+    import self_evolution_intent
+    import self_evolution_source_tools
+
+    f = preview_chat
+    monkeypatch.setattr(self_evolution_intent, "classify_evolution_turn", lambda *_a, **_k: SimpleNamespace(
+        action="revise", target_id=f["receipt"].receipt_id, sync_kind=None, question="",
+    ))
+    monkeypatch.setattr(self_evolution_source_tools, "dispatch_source_tool", lambda *_a, **_k: {
+        "status": "ok", "content": "synthetic source read",
+    })
+    turn = _prepare(f, "review the existing preview")
+    turn.invoke("inspect_experiment_source", {"action": "read", "path": path})
+    if drifted:
+        f["src"].write_bytes(b"concurrent source drift\n")
+
+    report = turn.completion_report()
+
+    assert len(f["runs"]) == expected_runs
+    if drifted:
+        assert "\u4e0d\u4e00\u81f4" in report
+    else:
+        assert "\u672a\u8bfb\u53d6\u5f53\u524d revise \u56de\u6267\u62e5\u6709\u7684\u6587\u4ef6" in report
+
+
+def test_blocked_final_report_uses_neutral_validation_wording(preview_chat, monkeypatch):
+    from types import SimpleNamespace
+    import self_evolution_intent
+    import self_evolution_source_tools
+
+    f = preview_chat
+    f["result"].clear()
+    f["result"].update(status="blocked", detail="No matching regression.", unmatched_paths=["agent-core/calculator.py"])
+    monkeypatch.setattr(self_evolution_intent, "classify_evolution_turn", lambda *_a, **_k: SimpleNamespace(
+        action="revise", target_id=f["receipt"].receipt_id, sync_kind=None, question="",
+    ))
+    monkeypatch.setattr(self_evolution_source_tools, "dispatch_source_tool", lambda *_a, **_k: {
+        "status": "ok", "content": "answer = 42",
+    })
+    turn = _prepare(f, "review the existing preview")
+    turn.invoke("inspect_experiment_source", {"action": "read", "path": "agent-core/calculator.py"})
+
+    report = turn.completion_report()
+
+    assert len(f["runs"]) == 1
+    assert turn.preview_test_evidence["status"] == "blocked"
+    assert "\u5bbf\u4e3b\u5bf9\u5f53\u524d\u56de\u6267\u7684\u5b9a\u5411\u9a8c\u8bc1\u8bb0\u5f55" in report
+    assert "\u672a\u8fd0\u884c\u5b8c\u6574" in report
+    assert "\u5df2\u8fd0\u884c\u9694\u79bb\u5b9a\u5411\u9a8c\u8bc1" not in report
+
+
+def test_cancelled_final_report_does_not_claim_verification_ran(preview_chat, monkeypatch):
+    from types import SimpleNamespace
+    import self_evolution_intent
+    import self_evolution_source_tools
+
+    f = preview_chat
+    monkeypatch.setattr(self_evolution_intent, "classify_evolution_turn", lambda *_a, **_k: SimpleNamespace(
+        action="revise", target_id=f["receipt"].receipt_id, sync_kind=None, question="",
+    ))
+    monkeypatch.setattr(self_evolution_source_tools, "dispatch_source_tool", lambda *_a, **_k: {
+        "status": "ok", "content": "answer = 42",
+    })
+    turn = _prepare(f, "review the existing preview")
+    turn.invoke("inspect_experiment_source", {"action": "read", "path": "agent-core/calculator.py"})
+    f["bridge"].cancel_event.set()
+
+    report = turn.completion_report()
+
+    assert f["runs"] == []
+    assert "\u53d6\u6d88" in report
+    assert "\u5df2\u8fd0\u884c\u9694\u79bb\u5b9a\u5411\u9a8c\u8bc1" not in report
+
+
+def test_explicit_no_test_request_suppresses_final_report_and_clears_pending_evidence(preview_chat, monkeypatch):
+    from types import SimpleNamespace
+    import self_evolution_intent
+    import self_evolution_source_tools
+    from ordinary_auto_verification import requests_no_automatic_tests
+
+    f = preview_chat
+    text = "Revise the existing preview; do not run tests."
+    assert requests_no_automatic_tests(text)
+    monkeypatch.setattr(self_evolution_intent, "classify_evolution_turn", lambda *_a, **_k: SimpleNamespace(
+        action="revise", target_id=f["receipt"].receipt_id, sync_kind=None, question="",
+    ))
+    monkeypatch.setattr(self_evolution_source_tools, "dispatch_source_tool", lambda *_a, **_k: {
+        "status": "ok", "content": "answer = 42",
+    })
+    turn = f["handler"]._make_self_evolution_chat_turn(
+        f["bridge"], f["session"], text, allow_tools=True, request_id=str(uuid.uuid4()),
+    ).prepare(f["session"].messages)
+    turn.invoke("inspect_experiment_source", {"action": "read", "path": "agent-core/calculator.py"})
+    turn.preview_test_evidence["stale"] = "must be cleared"
+
+    report = turn.completion_report()
+
+    assert f["runs"] == []
+    assert not turn.preview_test_evidence
+    assert "\u7528\u6237\u660e\u786e\u8981\u6c42\u4e0d\u8dd1\u6d4b\u8bd5" in report
+
+
+def test_fresh_noop_preview_without_its_own_receipt_does_not_scan(preview_chat, monkeypatch):
+    from types import SimpleNamespace
+    import self_evolution_intent
+    import self_evolution_source_tools
+
+    f = preview_chat
+    monkeypatch.setattr(self_evolution_intent, "classify_evolution_turn", lambda *_a, **_k: SimpleNamespace(
+        action="preview", target_id="", sync_kind=None, question="",
+    ))
+    monkeypatch.setattr(self_evolution_source_tools, "dispatch_source_tool", lambda *_a, **_k: {
+        "status": "ok", "content": "answer = 42",
+    })
+    turn = _prepare(f, "inspect before a fresh preview")
+    turn.invoke("inspect_experiment_source", {"action": "read", "path": "agent-core/calculator.py"})
+
+    report = turn.completion_report()
+
+    assert f["runs"] == []
+    assert not turn.preview_test_evidence
+    assert report and "\u672a\u626b\u63cf" in report
+
+
+def test_blocked_prior_evidence_is_retried_for_bound_noop_revise(preview_chat, monkeypatch):
+    from types import SimpleNamespace
+    import self_evolution_intent
+    import self_evolution_source_tools
+    from llm_client import HOST_INTERNAL_METADATA_KEY
+    from self_evolution_preview_test_evidence import make_evidence
+
+    f = preview_chat
+    f["result"].update(status="blocked", detail="No matching regression.")
+    blocked = make_evidence(f["receipt"], f["result"])
+    f["result"].update(status="passed", detail="Targeted tests passed.")
+    f["session"].append_message_durable({
+        "role": "assistant", "content": "previous blocked evidence",
+        HOST_INTERNAL_METADATA_KEY: {"preview_test": blocked},
+    })
+    monkeypatch.setattr(self_evolution_intent, "classify_evolution_turn", lambda *_a, **_k: SimpleNamespace(
+        action="revise", target_id=f["receipt"].receipt_id, sync_kind=None, question="",
+    ))
+    monkeypatch.setattr(self_evolution_source_tools, "dispatch_source_tool", lambda *_a, **_k: {
+        "status": "ok", "content": "answer = 42",
+    })
+    turn = f["handler"]._make_self_evolution_chat_turn(
+        f["bridge"], f["session"], "fix the existing preview", allow_tools=True,
+        request_id=str(uuid.uuid4()),
+    ).prepare(f["session"].messages)
+    turn.invoke("inspect_experiment_source", {"action": "read", "path": "agent-core/calculator.py"})
+
+    report = turn.completion_report()
+
+    assert len(f["runs"]) == 1
+    assert turn.preview_test_evidence["status"] == "passed"
+    assert "\u901a\u8fc7" in report
+
+
 def test_test_intent_fails_closed_if_receipt_file_drifted(preview_chat):
     f = preview_chat
     f["src"].write_bytes(b"answer = 7\n")
@@ -288,3 +575,39 @@ def test_explicit_rerun_executes_again_even_when_history_exists(preview_chat):
     assert len(evidence) == 2
     ids = [row["_host_internal"]["preview_test"]["id"] for row in evidence]
     assert ids[0] != ids[1]
+
+
+def test_noop_repair_auto_test_receipt_survives_reopen_without_extra_model_turn(preview_chat, monkeypatch):
+    from types import SimpleNamespace
+    from agent import Agent
+    from self_evolution_preview_test_evidence import recent_evidence
+    from tests.test_agent_semantic_intent_routes import _response, _ScriptedMainModel
+    import self_evolution_intent
+    import self_evolution_source_tools
+
+    f = preview_chat
+    monkeypatch.setattr(self_evolution_intent, 'classify_evolution_turn', lambda *_a, **_k: SimpleNamespace(
+        action='revise', target_id=f['receipt'].receipt_id, sync_kind=None, question='',
+    ))
+    monkeypatch.setattr(self_evolution_source_tools, 'dispatch_source_tool', lambda *_a, **_k: {
+        'status': 'ok', 'content': 'answer = 42',
+    })
+    model = _ScriptedMainModel([
+        _response(tool='inspect_experiment_source', arguments={'action': 'read', 'path': 'agent-core/calculator.py'}),
+        _response(text='The correction is present.'), _response(text='The correction is present; no rewrite.'),
+    ])
+    agent = Agent.create(f['session'], llm=model, confirm_fn=lambda *_: 'n')
+    request = 'Fix the same calculator issue.'
+    agent._self_evolution_chat_turn = f['handler']._make_self_evolution_chat_turn(
+        f['bridge'], f['session'], request, allow_tools=True, request_id=str(uuid.uuid4()),
+    )
+    result = agent.run_turn(request)
+    assert len(f['runs']) == 1
+    assert len(model.calls) == 3
+    assert '定向回归通过' in result.assistant_text
+    user_messages = [m for m in f['session'].messages if m.get('role') == 'user']
+    assert len(user_messages) == 1
+    reopened = Session.load(f['paths'], f['session'].conversation_id)
+    history_receipts = recent_evidence(reopened.messages, reopened.conversation_id)
+    assert history_receipts[0]['receipt_id'] == f['receipt'].receipt_id
+    assert history_receipts[0]['status'] == 'passed'
