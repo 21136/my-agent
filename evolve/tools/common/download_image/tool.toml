@@ -1,0 +1,32 @@
+[tool]
+name = "download_image"
+description = "从公开 HTTP(S) 网页提取图片候选，或经确认下载单张图片到已授权 host:<id> 目录；拒绝覆盖"
+version = "1.0.0"
+status = "active"
+topics = ["common", "image"]
+
+[entry]
+type = "python"
+path = "main.py"
+
+[schema.input]
+type = "object"
+required = ["action"]
+[schema.input.properties.action]
+type = "string"
+enum = ["discover_candidates", "download"]
+[schema.input.properties.page_url]
+type = "string"
+[schema.input.properties.url]
+type = "string"
+[schema.input.properties.destination]
+type = "string"
+
+[schema.output]
+type = "object"
+
+[policy]
+confirm = true
+dry_run_supported = false
+allow_approve_all = false
+timeout_sec = 60

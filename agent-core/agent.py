@@ -4515,15 +4515,19 @@ class Agent:
         recovery_failure_has_uncertain_side_effects = False
         recovery_nudge_used = False
         recovery_read_only_lock = False
+        recovery_network_timeout_call_keys: set[str] = set()
         recoverable_failure_records: dict[str, tuple[str, str | None, bool]] = {}
         finish_reason: str | None = None
         reminder_injected = False
         recall_injected = False
         tools_payload: list[dict[str, Any]] | None = tools if tools else None
         authorized_tools_payload = tools_payload
+        # Keep timeout recovery limited to the two builtins that perform read-only network requests.
+        recovery_network_read_tools = {"fetch_url", "web_search"}
         recovery_read_tools = {
             "read_file", "list_dir", "grep", "glob_file_search", "search_files",
             "read_project_file", "search_project_files", "get_project_status",
+            *recovery_network_read_tools,
         }
         originally_authorized_tool_names = {
             item.get("function", {}).get("name")
@@ -5327,7 +5331,21 @@ class Agent:
                     tool_name = exc.tool_name
                     result = _tool_result_for_argument_error(exc)
                 else:
-                    if (recovery_nudge_used and recovery_read_only_lock
+                    recovery_call_key = json.dumps(
+                        [tool_name, arguments], ensure_ascii=False, sort_keys=True, default=str,
+                    )
+                    if (recovery_nudge_used
+                            and tool_name not in originally_authorized_tool_names):
+                        result = tool_fail(
+                            tool_name, ToolErrorCode.PERMISSION_DENIED,
+                            "此工具未在本回合原授权集合中；恢复期间没有执行。",
+                        )
+                    elif recovery_nudge_used and recovery_call_key in recovery_network_timeout_call_keys:
+                        result = tool_fail(
+                            tool_name, ToolErrorCode.PERMISSION_DENIED,
+                            "只读网络请求已超时；有界恢复不得机械重放相同工具和参数。",
+                        )
+                    elif (recovery_nudge_used and recovery_read_only_lock
                             and tool_name not in recovery_authorized_read_tools):
                         # Tool schemas are advisory. Enforce the read-before-write boundary
                         # against the actual returned call before it reaches any executor.
@@ -5608,10 +5626,20 @@ class Agent:
                         "unavailable", "rejected", "busy",
                     }
                     error_message = str(result.error.message or "").lower()
-                    is_interrupt_failure = bool(interrupt_kind) or any(
-                        word in error_message for word in ("cancelled", "canceled", "timed out", "timeout")
+                    is_read_only_network_timeout = (
+                        tool_name in recovery_network_read_tools
+                        and failure_code in {"timeout", "timed_out"}
+                        and failure_details.get("side_effects") not in ("unknown", "possible", True)
+                        and failure_details.get("applied") is not True
+                        and failure_details.get("write_state") != "unknown"
                     )
-                    if (failure_code not in blocked_recovery_codes and not is_interrupt_failure
+                    is_interrupt_failure = bool(interrupt_kind) or (
+                        not is_read_only_network_timeout and any(
+                            word in error_message for word in ("cancelled", "canceled", "timed out", "timeout")
+                        )
+                    )
+                    if ((failure_code not in blocked_recovery_codes or is_read_only_network_timeout)
+                            and not is_interrupt_failure
                             and not failure_details.get("guard_type") == "exec_circuit"
                             and not getattr(self.executor.session, "segment_failure_budget_hit", False)
                             and not getattr(self.executor.session, "inline_write_guard_blocked", False)):
@@ -5659,6 +5687,8 @@ class Agent:
                         recoverable_failure_records[failure_key] = (tool_name, target, uncertain_side_effects)
                         recoverable_tool_failure_seen = True
                         recovery_failure_has_uncertain_side_effects |= uncertain_side_effects
+                        if is_read_only_network_timeout:
+                            recovery_network_timeout_call_keys.add(failure_key)
 
                 # —— retry on recoverable validation errors (TOOL-RETRY) ——
                 if (

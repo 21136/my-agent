@@ -2315,6 +2315,21 @@ class ToolExecutor:
                 return result
 
         evolved_target = self._resolve_evolved_target(name, args) if name == "run_evolved" else None
+        download_image_binding = None
+        if name == "run_evolved" and evolved_target is not None and evolved_target.name == "download_image":
+            from tools.builtin.run_evolved import coalesce_tool_arguments
+            download_args = coalesce_tool_arguments(args)
+            if download_args.get("action") == "download":
+                try:
+                    from tools.builtin.download_image import prepare_destination
+                    destination = download_args.get("destination")
+                    if not isinstance(destination, str):
+                        raise ValueError("destination required")
+                    download_image_binding = prepare_destination(self.registry.agent_paths, destination)
+                except Exception as exc:
+                    result = tool_fail(name, "destination_denied", f"download destination is not authorized before confirmation ({type(exc).__name__})", duration_ms=_elapsed_ms(started))
+                    self._log_tool_call(name, args, result, confirm="rejected", started=started)
+                    return result
         host_confirmation_binding = None
         if name == "run_evolved" and evolved_target is not None and evolved_target.name == "patch_file":
             from tools.builtin.run_evolved import coalesce_tool_arguments
@@ -2377,6 +2392,14 @@ class ToolExecutor:
                 return result
             if confirm_decision == "a":
                 self._approve_workspace_evolved(evolved_target)
+        if download_image_binding is not None and confirm_decision not in {"n", "cancelled", "timeout", "stale"}:
+            try:
+                from tools.builtin.download_image import assert_destination_binding
+                assert_destination_binding(self.registry.agent_paths, download_image_binding)
+            except Exception as exc:
+                result = tool_fail(name, "host_confirmation_stale", f"download host authorization changed during confirmation; no download performed ({type(exc).__name__})", duration_ms=_elapsed_ms(started))
+                self._log_tool_call(name, args, result, confirm="stale", started=started)
+                return result
         if host_confirmation_binding is not None and confirm_decision not in {"n", "cancelled", "timeout", "stale"}:
             try:
                 from host_text import resolve_host_text_path, host_path_identity, sha256
@@ -2434,9 +2457,10 @@ class ToolExecutor:
                                 prepared_image_identity=prepared_image_identity,
                                 prepared_image_digest=prepared_image_digest,
                                 video_reference_image_path=video_reference_image_path,
+                                trusted_download_binding=download_image_binding,
                             )
                         else:
-                            executed = self._execute_builtin(name, args, started=started)
+                            executed = self._execute_builtin(name, args, started=started, trusted_download_binding=download_image_binding)
                 elif name in {"generate_image", "generate_video"}:
                     executed = self._execute_builtin(
                         name,
@@ -2448,7 +2472,7 @@ class ToolExecutor:
                         video_reference_image_path=video_reference_image_path,
                     )
                 else:
-                    executed = self._execute_builtin(name, args, started=started)
+                    executed = self._execute_builtin(name, args, started=started, trusted_download_binding=download_image_binding)
             except Exception:
                 self._record_host_call_receipt(
                     name, call_id, None, receipt_generation, receipt_host_run_id, args
@@ -4561,6 +4585,7 @@ class ToolExecutor:
         prepared_image_identity: tuple[int, int, int, int] | None = None,
         prepared_image_digest: bytes | None = None,
         video_reference_image_path: str | None = None,
+        trusted_download_binding: Any | None = None,
     ) -> ToolResult:
         if tool_name == "self_evolution_start":
             dispatch = self.self_evolution_start_dispatch
@@ -4629,6 +4654,7 @@ class ToolExecutor:
                 allowed_tools=self.session.allowed_evolved,
                 cancel_event=self.cancel_event,
                 current_project_id=self.session.project_id,
+                confirmation_binding=(trusted_download_binding.to_payload() if trusted_download_binding is not None else None),
             )
         if tool_name == "generate_video":
             conversation_id = self.session.session_dir.name if self.session.session_dir else ""
@@ -5254,6 +5280,22 @@ def _summarize_confirm_inner(evolved_name: str, inner: dict[str, Any], *, agent_
     from tool_display import display_tool_name
 
     name = (evolved_name or "").strip()
+    if name == "download_image" and isinstance(inner, dict):
+        action = inner.get("action") or "?"
+        lines = [f"下载图片：{action}"]
+        source = inner.get("url") or inner.get("page_url")
+        if isinstance(source, str):
+            lines.append(f"来源：{source[:240]}")
+        destination = inner.get("destination")
+        if isinstance(destination, str) and agent_paths is not None:
+            try:
+                from tools.builtin.download_image import prepare_destination
+                bound = prepare_destination(agent_paths, destination)
+                lines.append(f"Host 目标（{bound.host_id}）：{bound.destination}")
+            except Exception:
+                lines.append("Host 目标无法重新解析；拒绝确认")
+        lines.append("仅在确认后下载；拒绝覆盖已有文件。")
+        return lines
     if name == "write_text" and isinstance(inner, dict):
         path = inner.get("path") or inner.get("file") or "?"
         lines = [f"{display_tool_name('write_text')}：{path}"]
