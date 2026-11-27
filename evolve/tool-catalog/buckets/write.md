@@ -8,7 +8,7 @@
 | `write_text` | **新建/覆盖** agent root 内文本文件（见 WRITE-SCOPE）；不接受 host 路径 |
 | `patch_file` | active 单文件文本修补；host 仅可修改已存在、通过 host scope 校验的普通文本文件，且必须提供 `base_hash` 并逐次确认 |
 | `copy_move` | 复制或移动文件/目录（agent 树内；`host:` 路径见 builtin + 托管区 overlay） |
-| `move_to_trash` | 移到 `_trash/`（可还原语义，非永久删） |
+| `move_to_trash` | 可恢复暂存：agent root 移到 `_trash/`；Windows `host:<id>/` 移到托管根目录 `.my-agent-trash/`，不是系统回收站。支持 `dry_run`；其他系统的 host 路径暂不支持 |
 | `design_document` | 按四种软件设计文档类型生成结构化 Markdown 或 DOCX；项目内优先写入 `workspace/<id>/docs/` |
 
 ## 已归档
@@ -33,7 +33,7 @@
 
 ## 注意
 
-- 路径一律相对 agent root；项目内优先 `workspace/<id>/…`。
+- 除明确支持 `host:` 的工具外，路径相对 agent root；项目内优先 `workspace/<id>/…`。
 - 大段正文优先 staging + 短路径，避免超长 JSON。
 - **换行（BUG-025 · fixed）**：`write_text` / `patch_file` 落盘前规范化 LF，避免 Windows CRLF 上 `\r` 增殖；已污染文件可一次 `write_text` 覆盖清理。
 - **Vue / 多行源文件 >6KB**：禁止 inline `content`；用 `workspace/_staging/<name>` + `content_workspace_path`。

@@ -12,7 +12,11 @@ function loadClient(Socket, desktopApi = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   new Function("exports", "require", "window", "WebSocket", js)(
-    exports, (name) => { assert.equal(name, "./evolution-bridge"); return { normalizeEvolutionHostRequest: (request) => request }; },
+    exports, (name) => {
+      if (name === "./evolution-bridge") return { normalizeEvolutionHostRequest: (request) => request };
+      if (name === "../shells/unified/schedule-launch") return { SCHEDULE_PARALLEL_BATCH_MAX: 6 };
+      assert.fail(`Unexpected ws.ts test dependency: ${name}`);
+    },
     { myAgentDesktop: desktopApi }, Socket,
   );
   return exports.AgentWsClient;

@@ -135,7 +135,7 @@ export function parallelChatDeliveryLabel(
 }
 
 export function parallelChatUserFootnote(deliveryState: string): string | null {
-  if (deliveryState === "delivered" || deliveryState === "done") return null;
+  if (deliveryState === "delivered" || deliveryState === "done" || deliveryState === "interrupted") return null;
   return "仅聊天，未进入工作安排";
 }
 

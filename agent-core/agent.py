@@ -2175,7 +2175,8 @@ class Agent:
     _explicit_new_goal_this_turn: str | None = field(default=None, repr=False)
     _goal_confirm_base_fn: Callable[..., Any] | None = field(default=None, repr=False)
     _multi_project_batch_requested: bool = field(default=False, repr=False)
-    _multi_project_batch_project_ids: tuple[str, ...] = field(default_factory=tuple, repr=False)
+    _multi_project_batch_records: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    _multi_project_batch_lock: Any = field(default_factory=threading.Lock, repr=False)
     _project_worker_progress_lock: Any = field(default_factory=threading.Lock, repr=False)
     _project_worker_progress_scope: tuple[str, str, int] | None = field(default=None, repr=False)
     _project_worker_progress_batch_seq: int = field(default=0, repr=False)
@@ -2404,13 +2405,16 @@ class Agent:
         requested_tests = [item.get("pytest_target") for item in (worker_items or []) if "pytest_target" in item]
         if requested_tests and (len(requests) != 1 or not self._project_worker_work_record_required):
             return denied("pytest target requires one explicitly bound recorded requirement")
+        multi_project_batch = None
         if len({request.project_id for request in requests}) > 1:
-            self._multi_project_batch_project_ids = tuple(dict.fromkeys(
-                (*self._multi_project_batch_project_ids, *(request.project_id for request in requests))
-            ))
-            # Track this only in memory until a worker clears its user scope gate.
-            # A refused/unstarted proposal must not permanently lock the Goal.
-            self._multi_project_batch_requested = True
+            # Keep each proposal separate: a later refusal must not be attributed
+            # to an earlier batch that crossed the worker-start boundary.
+            multi_project_batch = {"requested": tuple(
+                (request.task_id, request.project_id) for request in requests
+            ), "started": set()}
+            with self._multi_project_batch_lock:
+                self._multi_project_batch_records.append(multi_project_batch)
+                self._multi_project_batch_requested = True
         if "workers" not in arguments:
             from project_worker_independent import run_independent_write_from_host
             result = run_independent_write_from_host(
@@ -3212,6 +3216,12 @@ class Agent:
         outer_batch_id = uuid4().hex
         outer_queued_at = _project_worker_batch_time()
         outer_batch_requests = tuple(requests)
+        if multi_project_batch is not None:
+            with self._multi_project_batch_lock:
+                # Work-record binding may replace task IDs before reservation.
+                multi_project_batch["requested"] = tuple(
+                    (request.task_id, request.project_id) for request in requests
+                )
 
         def log_outer_batch_phase(phase):
             """Record content-free queue and batch-authorization evidence."""
@@ -3289,16 +3299,17 @@ class Agent:
                         # No active Goal is a supported legacy path; only an active
                         # Goal makes persistence mandatory before worker execution.
                         multi_project_gate_checked = True
-            if worker_batch_start_fn is None:
-                log_outer_batch_start(request, reservation)
-                return True
-            try:
-                started = worker_batch_start_fn(request, reservation) is True
-            except Exception:
-                return False
-            if started:
-                log_outer_batch_start(request, reservation)
-            return started
+            if worker_batch_start_fn is not None:
+                try:
+                    if worker_batch_start_fn(request, reservation) is not True:
+                        return False
+                except Exception:
+                    return False
+            if multi_project_batch is not None:
+                with self._multi_project_batch_lock:
+                    multi_project_batch["started"].add(request.task_id)
+            log_outer_batch_start(request, reservation)
+            return True
 
         batch_authorization = None
         try:
@@ -4244,6 +4255,25 @@ class Agent:
                 self.session.messages[index] = {**msg, "content": content}
                 return
 
+    def _append_final_assistant_notice(
+        self, final_text: str, notice: str, *, turn_message_start_index: int,
+    ) -> str:
+        """Include a turn-critical notice in both the final reply and saved history."""
+        final_text = "\n\n".join(part for part in (final_text.rstrip(), notice) if part).strip()
+        if len(self.session.messages) > turn_message_start_index:
+            last_index = len(self.session.messages) - 1
+            last = self.session.messages[last_index]
+            if (last_index >= turn_message_start_index and last.get("role") == "assistant"
+                    and isinstance(last.get("content"), str) and not last.get("tool_calls")):
+                # Replace only an assistant row appended in this turn. Session.save
+                # records the patch in messages.raw.jsonl before rewriting the snapshot.
+                self.session.messages[last_index] = {**last, "content": final_text}
+                return final_text
+        # Never mutate an earlier assistant row or a tool-call message to make the
+        # current turn appear contiguous; append the exact result the UI will receive.
+        self.session.append_message({"role": "assistant", "content": final_text})
+        return final_text
+
     def _should_auto_spawn_checker(self) -> bool:
         from runtime_guards import checker_auto_on_scaffold
         from subagent import find_auto_checker_target
@@ -5133,7 +5163,7 @@ class Agent:
                             "[内核恢复机会：前面的工具失败尚未证明任务已完成。先检查失败结果与当前状态；"
                             "只选择不同且已授权的安全策略继续核查/验证，或明确说明阻塞。"
                             "不要机械重放失败调用，不得绕过权限、确认、预算或熔断。"
-                            + ("副作用结果不确定：本次恢复轮及其后续仅允许只读核查/说明；单次核查成功不证明副作用未发生。需要人工确认后，请用户在新回合决定是否继续，任何后续写入仍由原权限系统及确认流程决定。"
+                            + ("副作用结果不确定：本次只读限制仅限当前恢复机会；当前工具循环结束即失效。本次不自动重试该副作用；单次只读核查成功，也不证明副作用未发生。若收到下一条真实用户消息，视为新的执行决定：先按该消息重新检查当前状态，再由常规权限/确认流程决定能否写入。不要把本条内核提示当成跨回合写入禁令；也不要在新用户消息前自行续作。"
                                if recovery_failure_has_uncertain_side_effects else "")
                             + " 前一条已向用户显示但尚未收尾的回复如下，需保留其信息，不能当作已完成：\n"
                             + original_excerpt
@@ -5204,6 +5234,32 @@ class Agent:
                                 qa_soft_reminder_injected=reminder_injected,
                             )
                         continue
+                checkpoint = self._work_instruction_checkpoint
+                if callable(checkpoint):
+                    try:
+                        continue_for_queued_instruction = checkpoint(
+                            "after_response", self.session, None,
+                        ) is True
+                    except Exception:
+                        # A failed checkpoint cannot claim receipt; final settlement
+                        # will report queued instructions as undelivered.
+                        continue_for_queued_instruction = False
+                    if continue_for_queued_instruction and round_index + 1 < max_rounds:
+                        # Retain this response, but defer automatic verification until
+                        # queued work has had its turn and a later response settles it.
+                        if final_text:
+                            queued_response = {"role": "assistant", "content": final_text}
+                            if evolution_chat is not None and evolution_chat.preview_test_evidence:
+                                from self_evolution_preview_test_evidence import EVIDENCE_KEY
+
+                                from session import HOST_INTERNAL_METADATA_KEY
+                                queued_response[HOST_INTERNAL_METADATA_KEY] = {EVIDENCE_KEY: evolution_chat.preview_test_evidence}
+                                self.session.append_message_durable(queued_response)
+                            else:
+                                self.session.append_message(queued_response)
+                        _refresh_dynamic_system()
+                        continue
+
                 if final_text:
                     if recovery_prior_text:
                         final_text = recovery_prior_text + "\n\n" + final_text
@@ -5239,6 +5295,7 @@ class Agent:
                         self.session.append_message_durable(assistant_msg)
                     else:
                         self.session.append_message(assistant_msg)
+
                 break
 
             if response.tool_calls and not tools:
@@ -5902,7 +5959,8 @@ class Agent:
 
         self._active_goal_runtime = None
         self._multi_project_batch_requested = False
-        self._multi_project_batch_project_ids = ()
+        with self._multi_project_batch_lock:
+            self._multi_project_batch_records = []
         recovered_budget_pause = False
         goal_rt = goal_runtime_for_session(self.session)
         if goal_rt is not None:
@@ -5984,6 +6042,9 @@ class Agent:
                 self._emit_turn_event(event)
             self._active_goal_runtime = goal_rt
 
+        previously_unverified = bool(
+            goal_rt is not None and goal_rt.state is not None and goal_rt.state.multi_project_unverified
+        )
         total_tool_rounds = 0
         segment = 1
         retry_error_fingerprints: set[str] = set()
@@ -5998,6 +6059,7 @@ class Agent:
         final_text = ""
         finish_reason: str | None = None
         tool_loop_exceeded = False
+        turn_message_start_index = len(self.session.messages)
 
         while True:
             git_review_turn = bool(getattr(self.executor.session, "git_review_turn", False))
@@ -6260,19 +6322,35 @@ class Agent:
                         ok=finish_reason not in {"error", "provider_error"},
                         finish_reason=finish_reason or "completed",
                     )
-            if multi_project_unverified and self._multi_project_batch_requested:
-                projects = "、".join(self._multi_project_batch_project_ids) or "本次批次项目"
-                notice = (
-                    "[Goal] 多项目 worker 批次未逐项验收，父 Goal 保持未完成："
-                    f"{projects}。未自动运行项目验收命令。"
-                )
-                notices.append(notice)
-            elif self._multi_project_batch_requested:
-                notice = (
-                    "[Goal] 多项目批次未获完整范围授权或尚未启动；本回合跳过单项目验收，"
-                    "Goal 未被标记为多项目未验证。"
-                )
-                notices.append(notice)
+            if self._multi_project_batch_requested:
+                with self._multi_project_batch_lock:
+                    batches = [(record["requested"], set(record["started"]))
+                               for record in self._multi_project_batch_records]
+                status_lines = []
+                for requested, started in batches:
+                    started_ids = list(dict.fromkeys(project for task, project in requested if task in started))
+                    unstarted_ids = list(dict.fromkeys(project for task, project in requested if task not in started))
+                    if started_ids:
+                        status_lines.append(
+                            "任务状态：多项目 worker 批次未逐项验收，父 Goal 保持未完成；本批次有 worker 已进入启动流程的项目："
+                            + "、".join(started_ids) + "。未自动运行项目验收命令。"
+                        )
+                    if unstarted_ids:
+                        status_lines.append(
+                            "任务状态：多项目批次未获完整范围授权或尚未启动；尚有 worker 未进入启动流程的项目："
+                            + "、".join(unstarted_ids) + "。本回合跳过单项目验收。"
+                        )
+                if not any(started for _, started in batches):
+                    if previously_unverified:
+                        status_lines.append("既有 Goal 的多项目状态仍未逐项验收；该状态不代表本轮已启动。")
+                    elif multi_project_unverified:
+                        status_lines.append("Goal 多项目未验收状态仍被保留；请核对记录。")
+                    else:
+                        status_lines.append("Goal 未被标记为多项目未验证。")
+                if status_lines:
+                    final_text = self._append_final_assistant_notice(
+                        final_text, "\n".join(status_lines), turn_message_start_index=turn_message_start_index,
+                    )
             # The primary execute loop is recorded segment-by-segment above.
             # Account for follow-up work outside that loop without double-counting
             # its wall interval.
@@ -6282,7 +6360,8 @@ class Agent:
                 self._emit_turn_event(event)
             self._active_goal_runtime = None
         self._multi_project_batch_requested = False
-        self._multi_project_batch_project_ids = ()
+        with self._multi_project_batch_lock:
+            self._multi_project_batch_records = []
         self.session.save()
         self.executor.end_execute_segments()
         return TurnResult(
@@ -6902,9 +6981,10 @@ class Agent:
             user_text = explicit_goal
             # This control action is an explicit execution route, not ordinary prose to
             # the recall/plan router. The task body (without `/goal new:`) enters Agent Loop.
+            # Route through the skill-load wrapper so explicit skill failures block before tools.
             self._active_current_dialogue_recall_context = None
             self._work_instruction_context.clear()
-            return self._run_turn_impl(
+            return self._run_turn_without_work_record_recording(
                 user_text, spawn_explore=spawn_explore,
                 force_skip_plan_spawn=force_skip_plan_spawn,
                 on_external_user_message_persisted=on_external_user_message_persisted,

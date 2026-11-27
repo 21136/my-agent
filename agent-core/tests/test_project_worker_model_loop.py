@@ -138,7 +138,7 @@ def test_real_llmclient_protocol_reads_then_writes_only_declared_temp_project(mo
         assert all(body["model"] == "gpt-6-luna" for body in requests)
         assert all(url == "https://api-cdn.0x567.com/v1/chat/completions" for url in request_urls)
         assert all(set(tool["function"]["name"] for tool in body["tools"])
-                   == {"read_project_file", "write_project_file", "patch_project_file"} for body in requests)
+                   == {"read_project_file", "write_project_file", "patch_project_file", "load_worker_workflow_skill"} for body in requests)
         assert requests[0]["messages"][0]["role"] == "system"
         assert "worker-a" in requests[0]["messages"][0]["content"]
         assert len(requests[0]["messages"]) == 2
@@ -303,13 +303,20 @@ def test_denied_existing_executor_confirmation_is_not_retried(monkeypatch):
                        "tool_calls": [_tool_call("write_project_file", {
                            "path": "PROJECT.md", "content": "should not persist"})]}, "tool_calls")]
         prompts: list[str] = []
+        binding_is_current = [True]
+
+        def reject_while_switching_session(preview, _all):
+            prompts.append(preview)
+            binding_is_current[0] = False
+            return "n"
+
         client, spec, _cancel, requests, _urls = _harness(
-            paths, monkeypatch, responses, confirm=lambda preview, _all: prompts.append(preview) or "n"
+            paths, monkeypatch, responses, confirm=reject_while_switching_session
         )
         spec = ProjectWorkerSpec(
             conversation_id=spec.conversation_id, project_id=spec.project_id,
             project_root=spec.project_root, write_targets=("PROJECT.md",),
-            executor=spec.executor, host_binding_check=spec.host_binding_check,
+            executor=spec.executor, host_binding_check=lambda: binding_is_current[0],
             read_targets=("PROJECT.md",), cancel_event=spec.cancel_event,
             outbound_request_confirm_fn=spec.outbound_request_confirm_fn,
         )
@@ -318,7 +325,14 @@ def test_denied_existing_executor_confirmation_is_not_retried(monkeypatch):
         assert result.status == "blocked"
         assert result.error_code == "confirm_rejected"
         assert result.writes[0].status == "not_written"
+        assert result.writes[0].error_code == "confirm_rejected"
+        assert result.scope_error_detail is not None
+        assert result.scope_error_detail["error"] == "confirm_rejected"
+        assert result.scope_error_detail["match_result"] == "user_confirmation_rejected"
+        assert "declined" in result.scope_error_detail["hint"].casefold()
+        assert "do not retry" in result.scope_error_detail["hint"].casefold()
         assert result.verification_level == "not_verified"
+        assert binding_is_current == [False]
         assert result.requests == 1
         assert len(prompts) == 1 and "PROJECT.md" in prompts[0]
         assert (paths.workspace / "worker-a" / "PROJECT.md").read_text(encoding="utf-8") == original

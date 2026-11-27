@@ -1,6 +1,6 @@
 [tool]
 name = "move_to_trash"
-description = "将 agent root 内文件或目录移入 _trash/（可恢复）；path 相对 agent root"
+description = "可恢复暂存：agent root 内移入 _trash/；Windows host:<id>/ 路径移入该托管根目录的 .my-agent-trash/，不是系统回收站"
 version = "1.0.0"
 status = "active"
 topics = ["common"]
@@ -14,11 +14,16 @@ type = "object"
 required = ["path"]
 [schema.input.properties.path]
 type = "string"
-description = "相对 agent root 的文件或目录"
+description = "相对 agent root 的路径，或 Windows 托管区 host:<id>/ 相对路径"
 [schema.input.properties.trash_dir]
 type = "string"
 default = "_trash"
-description = "回收站目录，相对 agent root"
+description = "仅 agent root 路径适用；host 路径固定使用对应根目录 .my-agent-trash"
+
+[schema.input.properties.dry_run]
+type = "boolean"
+default = false
+description = "仅预览源和暂存目标，不创建目录或移动文件"
 
 [schema.output]
 type = "object"
@@ -26,6 +31,8 @@ type = "object"
 path = { type = "string" }
 trash_path = { type = "string" }
 skipped = { type = "boolean" }
+dry_run = { type = "boolean" }
+disposal = { type = "string" }
 
 [policy]
 confirm = true

@@ -34,8 +34,10 @@ F:\my-agent-main\.venv\Scripts\python.exe -m compileall -q agent-core
 
 ```powershell
 F:\my-agent-main\.venv\Scripts\python.exe -m pytest -q \
+  agent-core/tests/test_skill_runtime.py \
   agent-core/tests/test_skill_registry.py \
-  agent-core/tests/test_skill_prompt_integration.py
+  agent-core/tests/test_skill_prompt_integration.py \
+  agent-core/tests/test_project_worker_skill_load.py
 ```
 
 用途：变更级反馈。

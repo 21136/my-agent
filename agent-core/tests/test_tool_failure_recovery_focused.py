@@ -472,6 +472,13 @@ def test_unledgered_patch_failure_is_uncertain_and_recovery_is_read_only():
             "副作用结果不确定" in str(message.get("content", ""))
             for message in messages_seen[2]
         )
+        recovery_notice = next(
+            str(message.get("content", ""))
+            for message in messages_seen[2]
+            if message.get("role") == "user" and "副作用结果不确定" in str(message.get("content", ""))
+        )
+        assert "仅限当前恢复机会" in recovery_notice
+        assert "下一条真实用户消息" in recovery_notice
 
 
 def test_real_applied_unledgered_envelope_is_not_free_retryable():

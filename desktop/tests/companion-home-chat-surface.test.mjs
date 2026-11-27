@@ -86,6 +86,46 @@ test("system orchestration lines never become chat notices", () => {
   assert.equal(chat.model.blocks.some((block) => block.kind === "notice"), false);
 });
 
+const terminalGoalResults = [
+  "任务状态：多项目 worker 批次未逐项验收，父 Goal 保持未完成：项目甲、项目乙。",
+  "任务状态：多项目批次未获完整范围授权或尚未启动；父 Goal 保持未完成。",
+];
+
+test("terminal multi-project results render once on assistant.done", () => {
+  for (const result of terminalGoalResults) {
+    const chat = session();
+    chat.handleEvent({ type: "turn.start", run_id: "run-goal", intent: "execute", intent_label: "后台工作" });
+    chat.handleEvent({ type: "assistant.done", text: result });
+    chat.handleEvent({ type: "assistant.done", text: result });
+    const assistant = chat.model.blocks.filter((block) => block.kind === "assistant");
+    assert.equal(assistant.length, 1);
+    assert.equal(assistant[0].text, result);
+    assert.equal(chat.model.blocks.filter((block) => block.kind === "notice").length, 0);
+  }
+});
+
+test("terminal multi-project results survive history reload without duplicating the live result", () => {
+  for (const result of terminalGoalResults) {
+    const chat = session();
+    chat.handleEvent({ type: "turn.start", run_id: "run-goal", intent: "execute", intent_label: "后台工作" });
+    chat.handleEvent({ type: "assistant.done", text: result });
+    chat.handleEvent({
+      type: "session.history",
+      session_id: "companion-home",
+      items: [
+        { role: "user", text: "处理多项目任务" },
+        { role: "assistant", text: result },
+        { role: "assistant", text: "[Goal] 多项目 worker 正在准备内部调度；worker_run_id=secret" },
+      ],
+    });
+    assert.equal(chat.model.blocks.filter((block) => block.kind === "user" && block.text === "处理多项目任务").length, 1);
+    const assistant = chat.model.blocks.filter((block) => block.kind === "assistant");
+    assert.equal(assistant.length, 1);
+    assert.equal(assistant[0].text, result);
+    assert.equal(chat.model.blocks.filter((block) => block.kind === "notice").length, 0);
+  }
+});
+
 test("orchestration prose is stripped from assistant bubbles but summaries remain", () => {
   const chat = session();
   const noisy = [

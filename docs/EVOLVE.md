@@ -2,7 +2,7 @@
 
 > 版本 0.2.6 · 2026-07-09 · 与 `MEMORY.md`、`RUNTIME.md`、`TOOLS.md` 配套
 
-> **当前实现修订（2026-10-16）**：多步工作流不再仅停留在 M4 提示；内置 Skill Registry 已落在 `agent-core/skill_registry.py` 与 `evolve/skills/`。本文关于“skill proposal / M4 skill”的段落保留为历史路线记录，不代表当前禁止使用内置 Skill。
+> **当前实现修订（2026-11-17）**：多步工作流不再仅停留在 M4 提示；内置 Skill 已落在 `evolve/skills/`，由 `agent-core/skill_registry.py` 发现、`agent-core/skill_runtime.py` 按任务按需加载。现行加载、绑定、阻断和 worker 授权规则见 [LAYERS.md](./LAYERS.md) §2.3a。本文关于“skill proposal / M4 skill”的段落仍是历史路线记录，不代表当前禁止使用内置 Skill。
 
 ---
 

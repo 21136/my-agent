@@ -640,12 +640,24 @@ class ProjectWorkerHost:
                     or payload.get("stream") is not False or payload.get("tools") != TOOL_DEFINITIONS):
                 return False
             messages = payload.get("messages")
+            from skill_runtime import normalize_host_authorized_skill_ids
+
+            skills_root = session.paths.evolve / "skills"
+            authorized_skill_ids = normalize_host_authorized_skill_ids(
+                skills_root, request.authorized_skill_ids,
+            )
+            expected_system_prompt = build_worker_system_prompt(
+                request.project_id, request.read_targets, request.write_targets,
+                task=request.task.strip(),
+                skills_root=skills_root,
+                conversation_id=session.conversation_id,
+                worker_task_id=request.task_id or session.conversation_id,
+                authorized_skill_ids=authorized_skill_ids,
+            )
             if (type(messages) is not list or len(messages) < 2
                     or type(messages[0]) is not dict or set(messages[0]) != {"role", "content"}
                     or messages[0].get("role") != "system"
-                    or messages[0].get("content") != build_worker_system_prompt(
-                        request.project_id, request.read_targets, request.write_targets,
-                    )
+                    or messages[0].get("content") != expected_system_prompt
                     or type(messages[1]) is not dict or set(messages[1]) != {"role", "content"}
                     or messages[1] != {"role": "user", "content": request.task.strip()}):
                 return False

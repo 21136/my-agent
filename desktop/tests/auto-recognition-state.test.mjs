@@ -16,7 +16,11 @@ function loadClient(Socket) {
   const bridge = { normalizeEvolutionHostRequest: (request) => request };
   new Function("exports", "require", "window", "WebSocket", js)(
     exports,
-    (name) => { assert.equal(name, "./evolution-bridge"); return bridge; },
+    (name) => {
+      if (name === "./evolution-bridge") return bridge;
+      if (name === "../shells/unified/schedule-launch") return { SCHEDULE_PARALLEL_BATCH_MAX: 6 };
+      assert.fail(`Unexpected ws.ts test dependency: ${name}`);
+    },
     { myAgentDesktop: {} },
     Socket,
   );

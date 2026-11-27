@@ -1371,6 +1371,13 @@ class WsBridge:
         default_factory=lambda: threading.BoundedSemaphore(16), init=False, repr=False,
     )
     _active_message_seen_requests: set[str] = field(default_factory=set, init=False, repr=False)
+    _active_message_followup_requests: set[str] = field(default_factory=set, init=False, repr=False)
+    _active_message_request_order: dict[str, int] = field(default_factory=dict, init=False, repr=False)
+    _active_message_request_sequence: int = field(default=0, init=False, repr=False)
+    _active_work_route_condition: threading.Condition = field(default_factory=threading.Condition, init=False, repr=False)
+    _active_work_routes: dict[tuple[str, str], int] = field(default_factory=dict, init=False, repr=False)
+    _active_work_followup_batches: dict[tuple[str, str], dict[str, dict[str, Any]]] = field(default_factory=dict, init=False, repr=False)
+    _active_work_followup_coordinators: dict[tuple[str, str], asyncio.Task[Any]] = field(default_factory=dict, init=False, repr=False)
     _project_doc_view_store: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -3115,6 +3122,45 @@ class WsBridge:
             self._emit_work_instruction_state(instruction, "queued")
             return "queued"
 
+    def begin_active_work_route(self, run_id: str, session_id: str) -> None:
+        key = (run_id, session_id)
+        with self._active_work_route_condition:
+            self._active_work_routes[key] = self._active_work_routes.get(key, 0) + 1
+            self._active_work_route_condition.notify_all()
+
+    def end_active_work_route(self, run_id: str, session_id: str) -> None:
+        key = (run_id, session_id)
+        with self._active_work_route_condition:
+            count = self._active_work_routes.get(key, 0)
+            if count <= 1:
+                self._active_work_routes.pop(key, None)
+            else:
+                self._active_work_routes[key] = count - 1
+            self._active_work_route_condition.notify_all()
+
+    def wait_for_active_work_routes(self, run_id: str, session: Session, timeout: float) -> bool:
+        """Boundedly let already-admitted semantic routes reach a terminal decision."""
+        key = (run_id, session.conversation_id)
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._active_work_route_condition:
+            while self._active_work_routes.get(key, 0):
+                snapshot = self.lifecycle.snapshot()
+                if (self._connection_closed.is_set() or self.cancel_event.is_set()
+                        or snapshot is None or snapshot.run_id != run_id
+                        or snapshot.state != "running" or snapshot.cancel_requested):
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._active_work_route_condition.wait(timeout=remaining)
+            return True
+
+    def has_queued_work_instructions(self, run_id: str, session_id: str) -> bool:
+        with self._work_instruction_lock:
+            return any(row.run_id == run_id and row.session_id == session_id and row.state == "queued"
+                       and row.request_id in self._active_message_seen_requests
+                       for row in self._work_instructions.values())
+
     def prepare_work_instructions_at_checkpoint(
         self,
         session: Session,
@@ -3200,15 +3246,20 @@ class WsBridge:
 
     def finish_work_instructions(self, run_id: str, session_id: str, finish_reason: str) -> int:
         """Settle every instruction not handed to a model request before this run ended."""
+        stopped = finish_reason in {"cancelled", "stopped"}
+        timed_out = finish_reason == "timeout"
         with self._work_instruction_lock:
             pending = [row for row in self._work_instructions.values()
                        if row.run_id == run_id and row.session_id == session_id and row.state == "queued"]
             for instruction in pending:
                 instruction.state = "undelivered"
-                instruction.reason = ("run_stopped_before_model_request" if instruction.prepared
-                                      else "run_stopped_before_checkpoint") if finish_reason in {"cancelled", "stopped", "timeout"} else (
-                    "run_ended_before_model_request" if instruction.prepared else "run_ended_before_checkpoint"
-                )
+                if stopped:
+                    prefix = "run_stopped"
+                elif timed_out:
+                    prefix = "run_timed_out"
+                else:
+                    prefix = "run_ended"
+                instruction.reason = f"{prefix}_before_{'model_request' if instruction.prepared else 'checkpoint'}"
                 self._emit_work_instruction_state(instruction, "undelivered")
             return len(pending)
 
@@ -3224,6 +3275,8 @@ class WsBridge:
                 return False
             self.emit(snapshot.to_event())
             self._accepted_user_stop = (run_id, uuid.uuid4().hex)
+            with self._active_work_route_condition:
+                self._active_work_route_condition.notify_all()
             if self.turn_watchdog is not None and self._turn_busy.is_set():
                 self.turn_watchdog.request_user_cancel()
             self.cancel_event.set()
@@ -5625,6 +5678,24 @@ async def _run_line(
             elif phase == "deliver" and model_context is not None:
                 return bridge.commit_work_instruction_delivery(
                     candidate_session, captured_instruction_run_id, model_context,
+                )
+            elif phase == "after_response":
+                bridge.wait_for_active_work_routes(
+                    captured_instruction_run_id, candidate_session, timeout=1.5,
+                )
+                if bridge.cancel_event.is_set():
+                    return False
+                if not bridge.has_queued_work_instructions(
+                    captured_instruction_run_id, captured_instruction_session_id,
+                ):
+                    return False
+                bridge.prepare_work_instructions_at_checkpoint(
+                    candidate_session,
+                    captured_instruction_run_id,
+                    executor=getattr(bound_agent, "executor", None),
+                )
+                return bridge.has_queued_work_instructions(
+                    captured_instruction_run_id, captured_instruction_session_id,
                 )
 
         bound_agent._work_instruction_checkpoint = work_instruction_checkpoint
@@ -9625,6 +9696,268 @@ class WsSessionHandler:
         except Exception:
             return "clarify", "router_unavailable"
 
+    @staticmethod
+    def _active_work_clarification(reason: str | None) -> str:
+        if reason in {"stop_request", "ambiguous_stop"}:
+            return (
+                "\u4f60\u662f\u5e0c\u671b\u505c\u6b62\u5f53\u524d\u5de5\u4f5c\uff0c\u8fd8\u662f\u53ea\u60f3\u8ba8\u8bba\u505c\u6b62\u65b9\u5f0f\uff1f"
+                "\u5f53\u524d\u5de5\u4f5c\u5c1a\u672a\u505c\u6b62\uff1b\u5982\u786e\u9700\u505c\u6b62\uff0c\u8bf7\u4f7f\u7528\u5f53\u524d\u5de5\u4f5c\u5bf9\u5e94\u7684\u505c\u6b62\u63a7\u4ef6\u3002"
+            )
+        return (
+            "\u6211\u8fd8\u4e0d\u80fd\u53ef\u9760\u5224\u65ad\u8fd9\u6761\u6d88\u606f\u662f\u8ba8\u8bba\uff0c\u8fd8\u662f\u8981\u6539\u53d8\u5f53\u524d\u5de5\u4f5c\uff1b\u5f53\u524d\u5de5\u4f5c\u5c1a\u672a\u6536\u5230\u65b0\u6307\u4ee4\u3002"
+            "\u8bf7\u8865\u5145\u4f60\u5e0c\u671b\u6211\u56de\u7b54\u7684\u5177\u4f53\u95ee\u9898\uff0c\u6216\u660e\u786e\u8bf4\u660e\u8981\u5bf9\u5f53\u524d\u5de5\u4f5c\u505a\u7684\u5177\u4f53\u6539\u52a8\u3002"
+        )
+
+    @staticmethod
+    def _emit_late_handoff_failures(
+        bridge: WsBridge, failures: list[tuple[str, Any]], old_run_id: str, session: Session,
+        attempted: set[str], *, code: str,
+    ) -> None:
+        for request_id, _row in failures:
+            uncertain = request_id in attempted
+            bridge.emit({
+                "type": "chat.error", "request_id": request_id, "work_run_id": old_run_id,
+                "session_id": session.conversation_id,
+                "code": "late_work_handoff_outcome_unknown" if uncertain else code,
+                "message": (
+                    "\u672c\u6761\u53ef\u80fd\u5df2\u5f00\u59cb\u65b0\u56de\u5408\uff0c\u5f53\u524d\u65e0\u6cd5\u786e\u8ba4\u7ed3\u679c\uff1b\u8bf7\u5148\u68c0\u67e5\u56de\u5408\u72b6\u6001\uff0c\u4e0d\u8981\u76f4\u63a5\u91cd\u590d\u3002"
+                    if uncertain else
+                    "\u672c\u6761\u672a\u80fd\u8f6c\u5165\u540c\u4f1a\u8bdd\u5904\u7406\uff1b\u672a\u6267\u884c\u5de5\u5177\u64cd\u4f5c\uff0c\u8bf7\u91cd\u65b0\u53d1\u9001\u3002"
+                ),
+            })
+
+    def _watch_queued_active_work_instruction(
+        self, message: dict[str, Any], repl: ConversationRepl, bridge: WsBridge,
+        session: Session, run_id: str,
+    ) -> None:
+        """Watch the terminal state of a queued instruction without blocking stop."""
+        request_id = message.get("request_id")
+        if type(request_id) is not str:
+            return
+
+        async def watch() -> None:
+            while not bridge._connection_closed.is_set() and repl.session is session:
+                with bridge._work_instruction_lock:
+                    instruction = bridge._work_instructions.get(request_id)
+                    state = instruction.state if instruction is not None else "missing"
+                    reason = instruction.reason if instruction is not None else "missing"
+                if state in {"delivered", "missing"}:
+                    return
+                if state == "undelivered":
+                    if reason.startswith(("run_ended_", "run_timed_out_")):
+                        self._handoff_active_work_message_after_end(
+                            message, repl, bridge, session, run_id,
+                        )
+                    return
+                snapshot = bridge.lifecycle.snapshot()
+                accepted_stop = bridge._accepted_user_stop
+                if (snapshot is None or snapshot.run_id != run_id
+                        or (snapshot.state == "stopping"
+                            and bridge.resolve_cancel_finish_reason() != "timeout")
+                        or (type(accepted_stop) is tuple and len(accepted_stop) == 2
+                            and accepted_stop[0] == run_id)):
+                    return
+                await asyncio.sleep(0.1)
+
+        asyncio.create_task(watch())
+
+    def _handoff_active_work_message_after_end(
+        self, message: dict[str, Any], repl: ConversationRepl, bridge: WsBridge, session: Session,
+        old_run_id: str, *, route: str = "work_instruction", reason: str | None = None,
+    ) -> bool:
+        """Batch late semantic decisions into ordered safe chat or ordinary turns."""
+        request_id = message.get("request_id")
+        if type(request_id) is not str:
+            return False
+        key = (old_run_id, session.conversation_id)
+        snapshot = bridge.lifecycle.snapshot()
+        accepted_stop = bridge._accepted_user_stop
+        stop_won = type(accepted_stop) is tuple and len(accepted_stop) == 2 and accepted_stop[0] == old_run_id
+        if (bridge._connection_closed.is_set() or repl.session is not session
+                or session.conversation_id != message.get("session_id") or stop_won):
+            return False
+        coordinator_exists = key in bridge._active_work_followup_coordinators
+        if coordinator_exists:
+            if (snapshot is None or bridge.lifecycle_conversation_id != session.conversation_id
+                    or snapshot.state not in {"running", "stopping", "settled", "failed"}):
+                return False
+            if snapshot.state == "stopping":
+                stop = bridge._accepted_user_stop
+                if type(stop) is tuple and len(stop) == 2 and stop[0] == snapshot.run_id:
+                    return False
+        else:
+            allowed_state = bool(
+                snapshot is not None and snapshot.run_id == old_run_id
+                and snapshot.state in {"running", "stopping", "settled", "failed"}
+            )
+            if not allowed_state:
+                return False
+            if snapshot.state == "stopping" and bridge.resolve_cancel_finish_reason() != "timeout":
+                return False
+            if snapshot.state in {"settled", "failed"} and snapshot.finish_reason not in {"completed", "stop", "timeout"}:
+                return False
+        if request_id in bridge._active_message_followup_requests:
+            return True
+
+        bridge._active_message_followup_requests.add(request_id)
+        bridge._active_work_followup_batches.setdefault(key, {})[request_id] = {
+            "message": dict(message), "route": route, "reason": reason,
+        }
+        if route in {"chat", "clarify"}:
+            text = (
+                "\u539f\u5de5\u4f5c run \u5df2\u7ed3\u675f\uff1b\u8fd9\u6761\u5c06\u4f5c\u4e3a\u540c\u4f1a\u8bdd\u804a\u5929\u7b54\u590d\u5904\u7406\uff0c\u4e0d\u4f1a\u542f\u52a8\u5de5\u5177\u6216\u7eed\u8dd1\u5de5\u4f5c\u3002"
+                if route == "chat" else
+                "\u539f\u5de5\u4f5c run \u5df2\u7ed3\u675f\uff1b\u8fd9\u6761\u5c06\u4ee5\u65e0\u5de5\u5177\u6f84\u6e05\u56de\u590d\u5904\u7406\uff0c\u4e0d\u4f1a\u542f\u52a8\u5de5\u5177\u6216\u7eed\u8dd1\u5de5\u4f5c\u3002"
+            )
+        else:
+            text = (
+                "\u539f\u5de5\u4f5c run \u4e2d\u672a\u9001\u8fbe\uff1b\u5c06\u5728\u540c\u4f1a\u8bdd\u65b0\u666e\u901a\u56de\u5408\u91cd\u8bd5\u8fd9\u6761\u7528\u6237\u6d88\u606f\u3002"
+                "\u8fd9\u4e0d\u662f\u5de5\u5177\u3001\u5199\u5165\u6216\u5916\u90e8\u64cd\u4f5c\u7684\u6279\u51c6\uff1b\u4ecd\u9700\u8d70\u6b63\u5e38\u6388\u6743\u4e0e\u786e\u8ba4\u6d41\u7a0b\u3002"
+            )
+        bridge.emit({
+            "type": "notice", "request_id": request_id, "run_id": old_run_id,
+            "session_id": session.conversation_id, "text": text,
+        })
+        if coordinator_exists:
+            return True
+
+        async def dispatch_batch() -> None:
+            acquired = False
+            processed: set[str] = set()
+            attempted: set[str] = set()
+            try:
+                # Let sibling routes that were already admitted finish classification
+                # and join this batch before starting a fresh run.
+                await asyncio.sleep(0.1)
+                while not bridge._connection_closed.is_set() and repl.session is session:
+                    with bridge._active_work_route_condition:
+                        active = bridge._active_work_routes.get(key, 0)
+                    if active == 0:
+                        break
+                    await asyncio.sleep(0.05)
+                if bridge._connection_closed.is_set() or repl.session is not session:
+                    raise RuntimeError("connection or session changed before handoff")
+                # This is a background coordinator, not the websocket/control loop:
+                # wait for the old turn's lock rather than dropping accepted work.
+                # execution.stop remains inline and can cancel the active turn.
+                await TURN_LOCK.acquire()
+                acquired = True
+                current = bridge.lifecycle.snapshot()
+                accepted = bridge._accepted_user_stop
+                stop_won_now = (type(accepted) is tuple and len(accepted) == 2 and accepted[0] == old_run_id)
+                if (bridge._connection_closed.is_set() or repl.session is not session
+                        or session.conversation_id != message.get("session_id") or stop_won_now
+                        or current is None or current.run_id != old_run_id
+                        or current.state not in {"settled", "failed"}
+                        or current.finish_reason not in {"completed", "stop", "timeout"}):
+                    raise RuntimeError("old run/session is no longer eligible for handoff")
+                old_run_snapshot = current
+
+                while True:
+                    while not bridge._connection_closed.is_set() and repl.session is session:
+                        with bridge._active_work_route_condition:
+                            active = bridge._active_work_routes.get(key, 0)
+                        if active == 0:
+                            break
+                        await asyncio.sleep(0.05)
+                    batch = bridge._active_work_followup_batches.get(key, {})
+                    with bridge._active_work_route_condition:
+                        request_order = dict(bridge._active_message_request_order)
+                    ordered = sorted(batch.items(), key=lambda row: (request_order.get(row[0], 2**63 - 1), row[0]))
+                    next_item = next(((rid, dict(row)) for rid, row in ordered if rid not in processed), None)
+                    if next_item is None:
+                        # A small quiet period catches routes already entering as this
+                        # coordinator drained the previous item; the actual wait remains
+                        # asynchronous and stop/session changes are rechecked below.
+                        await asyncio.sleep(0.15)
+                        with bridge._active_work_route_condition:
+                            active = bridge._active_work_routes.get(key, 0)
+                        batch = bridge._active_work_followup_batches.get(key, {})
+                        if active == 0 and all(rid in processed for rid in batch):
+                            break
+                        continue
+                    request_to_run, envelope = next_item
+                    followup = envelope.get("message") if type(envelope) is dict else None
+                    route = envelope.get("route") if type(envelope) is dict else "work_instruction"
+                    reason = envelope.get("reason") if type(envelope) is dict else None
+                    if type(followup) is not dict:
+                        followup = dict(envelope) if type(envelope) is dict else {}
+                        route = "work_instruction"
+                    now = bridge.lifecycle.snapshot()
+                    accepted = bridge._accepted_user_stop
+                    stopped_new_run = (
+                        type(accepted) is tuple and len(accepted) == 2 and now is not None
+                        and accepted[0] == now.run_id
+                    )
+                    if (bridge._connection_closed.is_set() or repl.session is not session
+                            or stopped_new_run or now is None
+                            or now.state not in {"settled", "failed"}
+                            or now.finish_reason not in {"completed", "stop", "timeout"}):
+                        for pending_id, _pending in ordered:
+                            if pending_id in processed:
+                                continue
+                            bridge.emit({
+                                "type": "chat.error", "request_id": pending_id,
+                                "work_run_id": old_run_id, "session_id": session.conversation_id,
+                                "code": "late_work_handoff_interrupted",
+                                "message": "\u65b0\u666e\u901a\u56de\u5408\u4e0d\u53ef\u7ee7\u7eed\uff1b\u672c\u6761\u672a\u83b7\u6279\u51c6\u6216\u6267\u884c\uff0c\u8bf7\u91cd\u65b0\u53d1\u9001\u3002",
+                            })
+                        return
+                    prior_run_id = now.run_id
+                    if route in {"chat", "clarify"}:
+                        attempted.add(request_to_run)
+                        forced = self._active_work_clarification(reason) if route == "clarify" else None
+                        await self._dispatch_parallel_chat(
+                            followup, repl, bridge, old_run_snapshot,
+                            forced_response=forced,
+                        )
+                        processed.add(request_to_run)
+                        continue
+                    attempted.add(request_to_run)
+                    try:
+                        await self._dispatch(followup, repl, bridge)
+                    except Exception:
+                        # _dispatch may have started the normal run before surfacing
+                        # an exception. Do not replay it as if definitely unstarted.
+                        raise
+                    after = bridge.lifecycle.snapshot()
+                    if (after is None or after.run_id == prior_run_id):
+                        raise RuntimeError("normal dispatch did not start a new bound run")
+                    processed.add(request_to_run)
+                    if after.state not in {"settled", "failed"}:
+                        bridge.emit({
+                            "type": "chat.error", "request_id": request_to_run,
+                            "work_run_id": after.run_id, "session_id": session.conversation_id,
+                            "code": "late_work_handoff_outcome_unknown",
+                            "message": "\u65b0\u666e\u901a\u56de\u5408\u5df2\u542f\u52a8\uff0c\u4f46\u5c1a\u672a\u83b7\u7ec8\u6001\u56de\u6267\uff1b\u8bf7\u68c0\u67e5\u8fd0\u884c\u72b6\u6001\uff0c\u52ff\u76f4\u63a5\u91cd\u590d\u3002",
+                        })
+
+            except asyncio.TimeoutError:
+                failures = [(rid, row) for rid, row in bridge._active_work_followup_batches.get(key, {}).items()
+                            if rid not in processed]
+                self._emit_late_handoff_failures(
+                    bridge, failures, old_run_id, session, attempted,
+                    code="late_work_handoff_timeout",
+                )
+            except Exception:
+                failures = [(rid, row) for rid, row in bridge._active_work_followup_batches.get(key, {}).items()
+                            if rid not in processed]
+                self._emit_late_handoff_failures(
+                    bridge, failures, old_run_id, session, attempted,
+                    code="late_work_handoff_unavailable",
+                )
+            finally:
+                if acquired:
+                    TURN_LOCK.release()
+                batch = bridge._active_work_followup_batches.pop(key, {})
+                for followup_id in batch:
+                    bridge._active_message_followup_requests.discard(followup_id)
+                bridge._active_work_followup_coordinators.pop(key, None)
+
+        task = asyncio.create_task(dispatch_batch())
+        bridge._active_work_followup_coordinators[key] = task
+        return True
+
     async def _route_active_work_message(
         self, message: dict[str, Any], repl: ConversationRepl, bridge: WsBridge, work_snapshot: Any,
     ) -> None:
@@ -9635,19 +9968,47 @@ class WsSessionHandler:
                          "code": "route_capacity_exhausted",
                          "message": "\u6d3b\u52a8\u5de5\u4f5c\u8def\u7531\u7e41\u5fd9\uff1b\u672c\u6761\u672a\u56de\u590d\u6216\u6295\u9012\u3002"})
             return
+        session = getattr(getattr(repl, "session", None), "conversation_id", "")
+        request_id = message.get("request_id")
+        if type(request_id) is str:
+            with bridge._active_work_route_condition:
+                if request_id not in bridge._active_message_request_order:
+                    bridge._active_message_request_sequence += 1
+                    bridge._active_message_request_order[request_id] = bridge._active_message_request_sequence
+        bridge.begin_active_work_route(work_snapshot.run_id, session)
+        acquired = False
         try:
-            async with bridge._active_message_route_lock:
-                current = self._active_work_run_for_session(bridge, getattr(repl, "session", None))
-                if (current is None or current.run_id != work_snapshot.run_id or current.state != "running"
-                        or current.cancel_requested):
-                    bridge.emit({"type": "chat.error", "request_id": message.get("request_id", ""),
-                                 "work_run_id": work_snapshot.run_id,
-                                 "session_id": getattr(getattr(repl, "session", None), "conversation_id", ""),
+            # Preserve FIFO async-lock waiting for already-admitted messages. The
+            # websocket loop still handles stop/control messages independently.
+            await bridge._active_message_route_lock.acquire()
+            acquired = True
+            current = self._active_work_run_for_session(bridge, getattr(repl, "session", None))
+            snapshot = bridge.lifecycle.snapshot()
+            stop = bridge._accepted_user_stop
+            user_stopped = type(stop) is tuple and len(stop) == 2 and stop[0] == work_snapshot.run_id
+            may_classify_late = bool(
+                not user_stopped and snapshot is not None and snapshot.run_id == work_snapshot.run_id
+                and snapshot.state in {"stopping", "settled", "failed"}
+                and (snapshot.state == "stopping"
+                     and bridge.resolve_cancel_finish_reason() == "timeout"
+                     or snapshot.state in {"settled", "failed"}
+                     and snapshot.finish_reason in {"completed", "stop", "timeout"})
+                and repl.session is not None and repl.session.conversation_id == session
+            )
+            if (current is None or current.run_id != work_snapshot.run_id or current.state != "running"
+                    or current.cancel_requested):
+                if not may_classify_late:
+                    bridge.emit({"type": "chat.error", "request_id": request_id if type(request_id) is str else "",
+                                 "work_run_id": work_snapshot.run_id, "session_id": session,
                                  "code": "run_ended_during_routing",
                                  "message": "\u5de5\u4f5c run \u5df2\u7ed3\u675f\u6216\u6b63\u5728\u505c\u6b62\uff1b\u672c\u6761\u672a\u56de\u590d\u6216\u6295\u9012\u3002"})
                     return
-                await self._route_active_work_message_locked(message, repl, bridge, current)
+                current = work_snapshot
+            await self._route_active_work_message_locked(message, repl, bridge, current)
         finally:
+            if acquired:
+                bridge._active_message_route_lock.release()
+            bridge.end_active_work_route(work_snapshot.run_id, session)
             bridge._active_route_slots.release()
 
     async def _route_active_work_message_locked(
@@ -9694,6 +10055,12 @@ class WsSessionHandler:
         current = self._active_work_run_for_session(bridge, session)
         if (current is None or current.run_id != work_snapshot.run_id or current.state != "running"
                 or current.cancel_requested):
+            if (route in {"work_instruction", "multi_project_work_instruction", "chat", "clarify"}
+                    and self._handoff_active_work_message_after_end(
+                        message, repl, bridge, session, work_snapshot.run_id,
+                        route=route, reason=reason,
+                    )):
+                return
             bridge.emit({"type": "chat.error", "request_id": request_id, "work_run_id": work_snapshot.run_id,
                          "session_id": session.conversation_id, "code": "run_ended_during_routing",
                          "message": "\u5de5\u4f5c run \u5df2\u7ed3\u675f\u6216\u6b63\u5728\u505c\u6b62\uff1b\u672c\u6761\u672a\u56de\u590d\u6216\u6295\u9012\u3002"})
@@ -9709,7 +10076,7 @@ class WsSessionHandler:
         if route == "multi_project_work_instruction":
             from active_work_multi_project import build_companion_orchestration_instruction
 
-            bridge.enqueue_work_instruction(
+            state = bridge.enqueue_work_instruction(
                 request_id=request_id,
                 run_id=work_snapshot.run_id,
                 session=session,
@@ -9717,25 +10084,24 @@ class WsSessionHandler:
                 surface_text=text,
                 companion_orchestration=True,
             )
+            if state == "queued":
+                self._watch_queued_active_work_instruction(message, repl, bridge, session, work_snapshot.run_id)
+            elif state == "undelivered" and bridge._work_instructions.get(request_id, None) is None:
+                self._handoff_active_work_message_after_end(message, repl, bridge, session, work_snapshot.run_id)
             return
         if route == "work_instruction":
-            bridge.enqueue_work_instruction(
+            state = bridge.enqueue_work_instruction(
                 request_id=request_id, run_id=work_snapshot.run_id, session=session, text=text,
             )
+            if state == "queued":
+                self._watch_queued_active_work_instruction(message, repl, bridge, session, work_snapshot.run_id)
+            elif state == "undelivered" and request_id not in bridge._work_instructions:
+                self._handoff_active_work_message_after_end(message, repl, bridge, session, work_snapshot.run_id)
             return
         if route == "chat":
             await self._dispatch_parallel_chat(message, repl, bridge, work_snapshot)
             return
-        if reason in {"stop_request", "ambiguous_stop"}:
-            clarification = (
-                "\u4f60\u662f\u5e0c\u671b\u505c\u6b62\u5f53\u524d\u5de5\u4f5c\uff0c\u8fd8\u662f\u53ea\u60f3\u8ba8\u8bba\u505c\u6b62\u65b9\u5f0f\uff1f"
-                "\u5f53\u524d\u5de5\u4f5c\u5c1a\u672a\u505c\u6b62\uff1b\u5982\u786e\u9700\u505c\u6b62\uff0c\u8bf7\u4f7f\u7528\u5f53\u524d\u5de5\u4f5c\u5bf9\u5e94\u7684\u505c\u6b62\u63a7\u4ef6\u3002"
-            )
-        else:
-            clarification = (
-                "\u6211\u8fd8\u4e0d\u80fd\u53ef\u9760\u5224\u65ad\u8fd9\u6761\u6d88\u606f\u662f\u8ba8\u8bba\uff0c\u8fd8\u662f\u8981\u6539\u53d8\u5f53\u524d\u5de5\u4f5c\uff1b\u5f53\u524d\u5de5\u4f5c\u5c1a\u672a\u6536\u5230\u65b0\u6307\u4ee4\u3002"
-                "\u8bf7\u8865\u5145\u4f60\u5e0c\u671b\u6211\u56de\u7b54\u7684\u5177\u4f53\u95ee\u9898\uff0c\u6216\u660e\u786e\u8bf4\u660e\u8981\u5bf9\u5f53\u524d\u5de5\u4f5c\u505a\u7684\u5177\u4f53\u6539\u52a8\u3002"
-            )
+        clarification = self._active_work_clarification(reason)
         await self._dispatch_parallel_chat(
             message, repl, bridge, work_snapshot, forced_response=clarification,
         )

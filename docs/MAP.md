@@ -33,7 +33,7 @@
 | 多项目 worker 派工与隔离执行 | `agent-core/agent.py`、`project_worker_host.py`、`project_worker_model_loop.py`、`project_worker_execution.py`；桌面进度 `desktop/src/shells/unified/project-worker-progress.ts`；验收边界见 [MULTI-PROJECT-ORCHESTRATION](./MULTI-PROJECT-ORCHESTRATION.md) |
 | 会话事项记录、概况与控制 | `agent-core/work_records.py`、`work_records_overview_api.py`、`multi_project_work_records_overview_api.py`、`server.py`；Desktop `desktop/src/shells/unified/current-work-overview.ts`；当前会话概况 + 用户确认的已映射项目只读聚合，非全局调度器 |
 | 生图与视频一方工具 | `agent-core/tools/builtin/generate_image.py`、`generate_video.py`；Agent 指引见 `evolve/tool-catalog/INDEX.md` 和 `docs/TOOLS.md` |
-| Skill 注册与按需加载 | `agent-core/skill_registry.py`、`evolve/skills/` |
+| Skill 注册与按需加载 | `agent-core/skill_runtime.py`、`skill_registry.py`、`tools/builtin/load_workflow_skill.py`、`evolve/skills/`；worker 授予见 `project_worker_host.py`、`work_records_schedule_dispatch.py`。现行规则见 [LAYERS.md](./LAYERS.md) §2.3a |
 | 模型、路由和凭据读取 | `agent-core/llm_client.py`、`llm_routing.py`、`llm_models.py`、`llm_secrets.py` |
 | API、会话和 sidecar | `agent-core/server.py`、`session.py`、`project_api.py`、`terminal_api.py` |
 | 会话工具结果冲突诊断 | `agent-core/incident_repair.py`、`incident_repair_publish.py`；[使用与验收](./INCIDENT-REPAIR.md) |

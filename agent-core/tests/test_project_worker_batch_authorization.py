@@ -234,7 +234,13 @@ def test_outbound_grant_accepts_only_exact_worker_transcript_and_listed_read_sou
                     cancel_event=threading.Event(), parent_run_id="source-run", turn_epoch=12,
                     live_binding_check=_reservation_live(session, "source-run", 12))
         assert grant is not None
-        system = build_worker_system_prompt("project-alpha", ("README.md",), ("NOTES.md",))
+        system = build_worker_system_prompt(
+            request.project_id, request.read_targets, request.write_targets,
+            task=request.task.strip(), skills_root=paths.evolve / "skills",
+            conversation_id=session.conversation_id,
+            worker_task_id=request.task_id or session.conversation_id,
+            authorized_skill_ids=request.authorized_skill_ids,
+        )
         scope = {"project_id": "project-alpha", "project_root": "workspace/project-alpha",
                  "read_targets": ["README.md"], "write_targets": ["NOTES.md"],
                  "run_id": "source-run", "turn_epoch": 12, "request_number": 2}
@@ -312,7 +318,13 @@ def test_outbound_grant_accepts_in_loop_undeclared_read_scope_error_then_continu
             endpoint=endpoint,
             rows=(),
         )
-        system = build_worker_system_prompt("project-alpha", ("README.md",), ("NOTES.md",))
+        system = build_worker_system_prompt(
+            request.project_id, request.read_targets, request.write_targets,
+            task=request.task.strip(), skills_root=paths.evolve / "skills",
+            conversation_id=session.conversation_id,
+            worker_task_id=request.task_id or session.conversation_id,
+            authorized_skill_ids=request.authorized_skill_ids,
+        )
         scope = {
             "project_id": "project-alpha",
             "project_root": "workspace/project-alpha",
@@ -382,3 +394,51 @@ def test_outbound_grant_accepts_in_loop_undeclared_read_scope_error_then_continu
         assert not host._batch_outbound_preview_matches(
             preview_for(forged), grant, session, request, reservation,
         )
+
+
+@pytest.mark.parametrize("tamper", ["missing", "modified"])
+def test_outbound_grant_rejects_missing_or_tampered_skill_suffix(monkeypatch, tamper):
+    from project_worker_model_loop import TOOL_DEFINITIONS, build_worker_system_prompt
+
+    with temporary_agent_paths(copy_tool_dirs=("common/write_text", "coding/patch_file")) as paths:
+        create_project(paths, "project-alpha", project_template="light")
+        session = create_new(paths, conversation_id="20261109-bbbb0002")
+        session._ordinary_work_intent = "execute"
+        host, _clients = _host(paths, monkeypatch, lambda _request: pytest.fail("must not POST"))
+        request = _request("project-alpha", "task-a", "Update the README",
+                           reads=("README.md",), writes=("NOTES.md",))
+        live = _reservation_live(session, "source-run", 12)
+        reservation = host.reserve_many(session, [request], parent_run_id="source-run", turn_epoch=12,
+                                        live_binding_check=live)[0]
+        grant = host.authorize_batch(session, [request], (reservation,), confirm_fn=lambda _v: "y",
+                                     cancel_event=threading.Event(), parent_run_id="source-run",
+                                     turn_epoch=12, live_binding_check=live)
+        assert grant is not None
+        base = build_worker_system_prompt(request.project_id, request.read_targets, request.write_targets)
+        system = build_worker_system_prompt(
+            request.project_id, request.read_targets, request.write_targets,
+            task=request.task.strip(), skills_root=paths.evolve / "skills",
+            conversation_id=session.conversation_id,
+            worker_task_id=request.task_id or session.conversation_id,
+            authorized_skill_ids=request.authorized_skill_ids,
+        )
+        assert system.startswith(base) and len(system) > len(base)
+        scope = {"project_id": request.project_id, "project_root": "workspace/project-alpha",
+                 "read_targets": list(request.read_targets), "write_targets": list(request.write_targets),
+                 "run_id": "source-run", "turn_epoch": 12, "request_number": 1}
+
+        def preview_for(prompt):
+            return json.dumps({
+                "method": "POST", "model_id": grant.model_id, "vendor": grant.provider,
+                "endpoint": grant.endpoint,
+                "headers": {"Authorization": "[redacted]", "Content-Type": "application/json"},
+                "session_id": grant.conversation_id, "scope": scope,
+                "provider_payload": {"model": grant.provider_model,
+                    "messages": [{"role": "system", "content": prompt},
+                                 {"role": "user", "content": request.task.strip()}],
+                    "temperature": 0.0, "stream": False, "tools": TOOL_DEFINITIONS},
+            }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+        assert host._batch_outbound_preview_matches(preview_for(system), grant, session, request, reservation)
+        altered = base if tamper == "missing" else system[:-1] + ("X" if system[-1] != "X" else "Y")
+        assert not host._batch_outbound_preview_matches(preview_for(altered), grant, session, request, reservation)

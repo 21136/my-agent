@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -53,14 +55,127 @@ def _trash_destination(trash_root: Path, source: Path) -> Path:
     return _renamed_target(candidate)
 
 
+_HOST_TRASH = ".my-agent-trash"
+
+
+def _reject_link_components(root: Path, relative: str) -> None:
+    """Reject symlink/junction components, including a dangling final component."""
+    current = root
+    for part in Path(relative).parts:
+        if part in ("", "."):
+            continue
+        current = current / part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(info.st_mode) or (
+            getattr(info, "st_file_attributes", 0)
+            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        ):
+            raise ValueError(f"host path contains a symlink or junction: {current}")
+
+
+def _host_destination(trash_root: Path, source: Path) -> Path:
+    candidate = trash_root / source.name
+    if not os.path.lexists(candidate):
+        return candidate
+    stem = candidate.stem if candidate.suffix else candidate.name
+    suffix = candidate.suffix
+    index = 1
+    while True:
+        candidate = trash_root / f"{stem}-{index}{suffix}"
+        if not os.path.lexists(candidate):
+            return candidate
+        index += 1
+
+
+def _run_host_trash(paths: Any, payload: dict[str, Any], path_arg: str) -> dict[str, Any]:
+    from host_scope import (
+        HostPathDeniedError, HostRootNotFoundError, HostScopeConfigError,
+        HostScopePermissionError, load_host_scope, parse_host_uri, resolve_host_path,
+    )
+    from paths import PathOutOfBoundsError
+
+    if "trash_dir" in payload and payload["trash_dir"] != _DEFAULT_TRASH:
+        return {"ok": False, "code": "validation_error", "error":
+                "trash_dir is not supported for host paths; host root .my-agent-trash is used"}
+    dry = payload.get("dry_run", False)
+    if not isinstance(dry, bool):
+        return {"ok": False, "code": "validation_error", "error": "dry_run must be a boolean"}
+    try:
+        config = load_host_scope(paths)
+        host_id, rel = parse_host_uri(path_arg)
+        # Authorization is checked before any filesystem mutation.
+        source_info = resolve_host_path(path_arg, config=config, write=True, must_exist=True)
+        if os.name != "nt":
+            return {"ok": False, "code": "unsupported_platform", "error":
+                    "host recoverable move is currently supported only on Windows"}
+        root = source_info.host_root
+        if rel == ".":
+            raise ValueError("cannot trash the host root or an ancestor of the trash directory")
+        _reject_link_components(root, rel)
+        _reject_link_components(root, _HOST_TRASH)
+        trash_uri = f"host:{host_id}/{_HOST_TRASH}"
+        trash_root = resolve_host_path(trash_uri, config=config, write=True).absolute
+        source = source_info.absolute
+        if source == trash_root or source in trash_root.parents or trash_root in source.parents:
+            raise ValueError("cannot trash the trash directory, its contents, or its ancestor")
+        if trash_root.exists() and not trash_root.is_dir():
+            raise ValueError("host trash path is not a directory")
+        target = _host_destination(trash_root, source)
+        target_rel = target.relative_to(root).as_posix()
+        resolve_host_path(f"host:{host_id}/{target_rel}", config=config, write=True)
+        preview = {"ok": True, "path": f"host:{host_id}/{source_info.relative}",
+                   "trash_path": f"host:{host_id}/{target_rel}",
+                   "disposal": "controlled_recoverable_move", "skipped": False,
+                   "description": "my-agent recoverable staging; not the Windows Recycle Bin"}
+        if dry:
+            preview["dry_run"] = True
+            return preview
+        trash_root.mkdir(exist_ok=True)
+        # Recheck links, source policy and trash policy after directory creation and
+        # immediately before rename. os.rename on Windows refuses existing targets.
+        config = load_host_scope(paths)
+        _reject_link_components(root, rel)
+        _reject_link_components(root, _HOST_TRASH)
+        current = resolve_host_path(path_arg, config=config, write=True, must_exist=True)
+        current_trash = resolve_host_path(trash_uri, config=config, write=True, must_exist=True)
+        current_target = resolve_host_path(f"host:{host_id}/{target_rel}", config=config, write=True)
+        if (
+            current.absolute != source
+            or current.host_root != root
+            or current_trash.absolute != trash_root
+            or current_target.absolute != target
+        ):
+            raise ValueError("host path or root changed during operation")
+        os.rename(source, target)
+        return preview
+    except HostScopePermissionError as exc:
+        return {"ok": False, "code": "host_scope_permission_denied", "error": str(exc)}
+    except HostPathDeniedError as exc:
+        return {"ok": False, "code": "host_scope_path_denied", "error": str(exc)}
+    except HostRootNotFoundError as exc:
+        return {"ok": False, "code": "host_root_not_found", "error": str(exc)}
+    except PathOutOfBoundsError as exc:
+        return {"ok": False, "code": "path_out_of_bounds", "error": str(exc)}
+    except (ValueError, TypeError, HostScopeConfigError) as exc:
+        return {"ok": False, "code": "validation_error", "error": str(exc)}
+    except OSError as exc:
+        return {"ok": False, "code": "filesystem_error", "error": str(exc)}
+
+
 def run_trash(payload: dict[str, Any]) -> dict[str, Any]:
-    """Move *path* under agent root into trash_dir."""
+    """Stage agent-root paths or authorized host paths for later recovery."""
     AgentPaths, PathDeniedForWriteError, PathOutOfBoundsError = _load_paths()
     paths = AgentPaths.discover(start=_agent_root())
 
     path_arg = payload.get("path")
     if not isinstance(path_arg, str) or not path_arg.strip():
         return {"ok": False, "error": "path is required"}
+
+    if path_arg.strip().lower().startswith("host:"):
+        return _run_host_trash(paths, payload, path_arg.strip())
 
     trash_dir_arg = payload.get("trash_dir", _DEFAULT_TRASH)
     if not isinstance(trash_dir_arg, str) or not trash_dir_arg.strip():

@@ -2925,13 +2925,13 @@ app.whenReady().then(async () => {
       // Overlap sidecar boot with workbench load; keep splash until sidecar is ready.
       await Promise.all([runSidecarStartup(), prepareColdStartWorkbench()]);
     }
+    // Play through the splash if startup is faster; otherwise it holds the last frame until readiness.
+    await splashWork;
     await revealColdStartWorkbench();
   } catch (err) {
     await handleSidecarStartupFailure(err);
     return;
   }
-
-  await splashWork;
   if(fixedHostContext){fixedHostContext.revalidate();process.stdout.write(JSON.stringify(fixedHostContext.readyFrame())+"\n");}
 });
 

@@ -43,6 +43,19 @@ test("polishSystemNoticeText silences companion confirm and project-create autom
   );
 });
 
+test("multi-project Goal automation stays silent in both notice and assistant filtering", () => {
+  const lines = [
+    "[Goal] 多项目 worker 批次未逐项验收，父 Goal 保持未完成：项目甲。",
+    "[Goal] 多项目批次未获完整范围授权或尚未启动；父 Goal 保持未完成。",
+    "[Goal] 多项目 worker 正在准备内部调度；worker_run_id=secret",
+  ];
+  for (const text of lines) {
+    assert.equal(copy.polishSystemNoticeText(text), null);
+    assert.equal(copy.stripCompanionOrchestrationProse(text), "");
+    assert.equal(copy.isCompanionOrchestrationOnlyChatText(text), true);
+  }
+});
+
 test("stripCompanionOrchestrationProse keeps user-readable summary", () => {
   const raw = [
     "需要在当前小魔王空间确认后继续；请查看聊天中的确认卡。",
@@ -82,5 +95,6 @@ test("delivery and work-instruction labels hide success noise", () => {
   assert.equal(copy.workInstructionChatStatusLabel("delivered", "next_model_request_context"), null);
   assert.equal(copy.parallelChatDeliveryLabel("done"), null);
   assert.equal(copy.parallelChatUserFootnote("done"), null);
+  assert.equal(copy.parallelChatUserFootnote("interrupted"), null);
   assert.match(copy.workInstructionChatStatusLabel("undelivered", "范围不允许"), /未送达/);
 });

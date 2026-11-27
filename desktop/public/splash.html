@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Neon Twin</title>
+    <title>忆梦</title>
     <style>
       html,
       body {
@@ -13,7 +13,7 @@
         overflow: hidden;
         background: #05060a;
       }
-      /* Keep full splash frame visible: letterbox/pillarbox when window aspect differs (e.g. 1280x720 video in 960x720). Never crop. */
+      /* Keep the whole frame visible; never crop the 16:9 splash to fit the workbench window. */
       video {
         display: block;
         width: 100%;
@@ -25,8 +25,6 @@
     </style>
   </head>
   <body>
-    <video id="splash-video" autoplay muted playsinline>
-      <source src="./splash-xiaomowang.mp4" type="video/mp4" />
-    </video>
+    <video id="splash-video" src="./opening-splash.mp4" muted playsinline></video>
   </body>
 </html>

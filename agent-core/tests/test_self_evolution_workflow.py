@@ -73,3 +73,14 @@ def test_targeted_regression_clarifies_without_a_unique_bound_preview():
     preview = types.SimpleNamespace(receipt_id='receipt-preview', title='\u9884\u89c8', stable_commit=None)
     choice = select_workflow(mismatched, preview)
     assert choice.action == 'clarify' and not choice.direct
+
+
+def test_external_handoff_routes_only_the_exact_listed_commit():
+    candidate = types.SimpleNamespace(commit='a' * 40, title='修复登录回跳')
+    intent = types.SimpleNamespace(action='handoff', target_id='a' * 40)
+    choice = select_workflow(intent, None, external_candidates=(candidate,))
+    assert choice.action == 'handoff' and choice.direct == 'handoff_external'
+    assert choice.reply == ''
+    assert select_workflow(intent, None, external_candidates=()).reply
+    unknown = types.SimpleNamespace(action='handoff', target_id='b' * 40)
+    assert select_workflow(unknown, None, external_candidates=(candidate,)).action == 'clarify'

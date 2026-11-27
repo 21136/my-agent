@@ -1917,6 +1917,18 @@ class ToolExecutor:
         name = tool_name.strip()
         args = dict(arguments or {})
         name, args = rewrite_proxy_tool_call(name, args)
+        # Canonicalize copy_move endpoints before evolution policy, validation,
+        # project-worker scopes, host authorization, confirmation, or dispatch.
+        if name == "run_evolved" and args.get("tool_name") in {"copy_move", "host_copy_move"}:
+            from tools.builtin.run_evolved import coalesce_tool_arguments
+            from host_tools import normalize_copy_move_payload
+            try:
+                normalized_copy_move = normalize_copy_move_payload(coalesce_tool_arguments(args))
+            except ValueError as exc:
+                rejected = tool_fail(name, ToolErrorCode.VALIDATION_ERROR, f"copy_move arguments are ambiguous: {exc}", duration_ms=_elapsed_ms(started))
+                self._log_tool_call(name, args, rejected, confirm="rejected", started=started)
+                return rejected
+            args = {**args, "arguments": normalized_copy_move}
         # Normalize host text targets before any approval-mode, host-scope,
         # confirmation, shared-lease, or execution decision can inspect them.
         try:
@@ -2331,6 +2343,37 @@ class ToolExecutor:
                     self._log_tool_call(name, args, result, confirm="rejected", started=started)
                     return result
         host_confirmation_binding = None
+        host_copy_move_binding = None
+        if name == "run_evolved" and evolved_target is not None and evolved_target.name in {"copy_move", "host_copy_move"}:
+            from tools.builtin.run_evolved import coalesce_tool_arguments
+            # run() canonicalizes before every policy/scope check; derive binding
+            # from that same child payload without rewriting it here.
+            copy_move_args = coalesce_tool_arguments(args)
+            source_arg = copy_move_args.get("source")
+            dest_arg = copy_move_args.get("dest") or copy_move_args.get("destination")
+            invalid_endpoints = [
+                field for field, value in (("source", source_arg), ("dest", dest_arg))
+                if not isinstance(value, str) or not value.strip()
+            ]
+            if invalid_endpoints:
+                result = tool_fail(
+                    name, ToolErrorCode.VALIDATION_ERROR,
+                    f"copy_move invalid or missing {', '.join(invalid_endpoints)}: "
+                    "source (alias src) and dest (alias destination) must be non-empty path strings. "
+                    "File operation was not executed. Correct the arguments and retry; "
+                    "normal path authorization and confirmation still apply.",
+                    duration_ms=_elapsed_ms(started),
+                )
+                self._log_tool_call(name, args, result, confirm="rejected", started=started)
+                return result
+            if (isinstance(source_arg, str) and source_arg.strip().lower().startswith("host:")) or (isinstance(dest_arg, str) and dest_arg.strip().lower().startswith("host:")):
+                try:
+                    from host_tools import host_copy_move_confirmation_binding
+                    host_copy_move_binding = host_copy_move_confirmation_binding(copy_move_args, paths=self.registry.agent_paths)
+                except Exception as exc:
+                    result = tool_fail(name, "host_target_denied", f"copy_move paths cannot be safely bound before confirmation ({type(exc).__name__})", duration_ms=_elapsed_ms(started))
+                    self._log_tool_call(name, args, result, confirm="rejected", started=started)
+                    return result
         if name == "run_evolved" and evolved_target is not None and evolved_target.name == "patch_file":
             from tools.builtin.run_evolved import coalesce_tool_arguments
             target_args = coalesce_tool_arguments(args)
@@ -2398,6 +2441,19 @@ class ToolExecutor:
                 assert_destination_binding(self.registry.agent_paths, download_image_binding)
             except Exception as exc:
                 result = tool_fail(name, "host_confirmation_stale", f"download host authorization changed during confirmation; no download performed ({type(exc).__name__})", duration_ms=_elapsed_ms(started))
+                self._log_tool_call(name, args, result, confirm="stale", started=started)
+                return result
+        if host_copy_move_binding is not None and confirm_decision not in {"n", "cancelled", "timeout", "stale"}:
+            try:
+                from tools.builtin.run_evolved import coalesce_tool_arguments
+                from host_tools import host_copy_move_confirmation_binding
+                refreshed = host_copy_move_confirmation_binding(
+                    coalesce_tool_arguments(args), paths=self.registry.agent_paths,
+                )
+                if refreshed != host_copy_move_binding:
+                    raise PermissionError("source, destination, identity, or host authorization changed while confirmation was pending")
+            except Exception as exc:
+                result = tool_fail(name, "host_confirmation_stale", f"copy_move confirmation is stale; no file operation performed ({type(exc).__name__})", duration_ms=_elapsed_ms(started))
                 self._log_tool_call(name, args, result, confirm="stale", started=started)
                 return result
         if host_confirmation_binding is not None and confirm_decision not in {"n", "cancelled", "timeout", "stale"}:
@@ -4220,6 +4276,21 @@ class ToolExecutor:
             if not needs:
                 return False
             return True
+        # copy_move always confirms host destinations, including workspace/_drops -> host.
+        if evolved is not None and evolved.name in {"copy_move", "host_copy_move"}:
+            from tools.builtin import run_evolved as _run_evolved_mod
+            inner = _run_evolved_mod.coalesce_tool_arguments(arguments)
+            if "destination" in inner and "dest" in inner and inner.get("destination") != inner.get("dest"):
+                return True
+            if bool(inner.get("dry_run")) or bool(arguments.get("dry_run")):
+                return False
+            source = inner.get("source")
+            dest = inner.get("dest") or inner.get("destination")
+            if not isinstance(source, str) or not source.strip() or not isinstance(dest, str) or not dest.strip():
+                return True
+            if source.strip().lower().startswith("host:") or dest.strip().lower().startswith("host:"):
+                return True
+            return bool(evolved.policy.confirm)
         # write_text / patch_file (Phase 42 H): layered confirm in project shell.
         if evolved is not None and evolved.name in {"write_text", "patch_file"}:
             from tools.builtin import run_evolved as _run_evolved_mod
@@ -5185,6 +5256,11 @@ def _arguments_use_host_scope(arguments: dict[str, Any]) -> bool:
     for value in nested.values():
         if isinstance(value, str) and value.strip().lower().startswith("host:"):
             return True
+    if isinstance(arguments.get("tool_name"), str) and arguments["tool_name"].strip() in {"copy_move", "host_copy_move"}:
+        return any(
+            isinstance(nested.get(key), str) and nested[key].strip().lower().startswith("host:")
+            for key in ("source", "dest", "destination")
+        )
     return False
 
 
@@ -5478,14 +5554,17 @@ def build_confirm_preview(
                 lines.append("Note: loopback may skip confirm; external always confirms")
             if evolved.name in {"host_copy_move", "copy_move"} and isinstance(inner, dict):
                 source = inner.get("source")
-                if isinstance(source, str) and source.strip().lower().startswith("host:"):
+                dest = inner.get("dest") or inner.get("destination")
+                if (isinstance(source, str) and source.strip().lower().startswith("host:")) or (isinstance(dest, str) and dest.strip().lower().startswith("host:")):
                     try:
                         from host_tools import host_path_confirm_line
-                        from paths import AgentPaths
-
-                        agent_paths = AgentPaths.discover()
-                        dest = inner.get("dest")
-                        lines.append(host_path_confirm_line(agent_paths, "Source", source, write=False))
+                        if agent_paths is None:
+                            from paths import AgentPaths
+                            agent_paths = AgentPaths.discover()
+                        if isinstance(source, str) and source.strip().lower().startswith("host:"):
+                            lines.append(host_path_confirm_line(agent_paths, "Source", source, write=False))
+                        elif isinstance(source, str):
+                            lines.append(f"Source: agent workspace ({source})")
                         if isinstance(dest, str):
                             lines.append(host_path_confirm_line(agent_paths, "Dest", dest, write=True))
                     except Exception as exc:

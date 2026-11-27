@@ -376,3 +376,41 @@ def test_exception_before_prepared_index_assignment_is_guarded(repositories):
     assert result.status == "failed"
     assert "injected before index byte assignment" in result.detail
     assert "UnboundLocalError" not in result.detail
+
+
+def test_mixed_eol_insertions_use_source_ending_and_keep_target_bytes():
+    target = b"head\r\nkeep\nend\r\n"
+    source = b"head\nnew\r\nkeep\nend\n"
+    merged = b"head\nnew\nkeep\nend\n"
+
+    result = StablePromoter._restore_mixed_line_endings(target, source, merged)
+
+    assert result == b"head\r\nnew\r\nkeep\nend\r\n"
+
+
+def test_mixed_eol_alignment_fails_closed_above_comparison_bound():
+    target = (b"same\r\n" * 1500) + b"lf\n"
+    source = target.replace(b"lf\n", b"source\n")
+    merged = source.replace(b"\r\n", b"\n")
+
+    with pytest.raises(RuntimeError, match="bounded line-alignment limit"):
+        StablePromoter._restore_mixed_line_endings(target, source, merged)
+
+
+def test_promotion_preserves_mixed_target_line_terminators(repositories):
+    stable, repo, policy = repositories
+    path = "agent-core/app.py"
+    original = b"A = 1\r\nB = 2\nC = 3\r\n"
+    expected = b"A = 9\r\nB = 2\nC = 3\r\n"
+    (stable / path).write_bytes(original)
+    git(stable, "add", path)
+    git(stable, "commit", "-m", "mixed line endings")
+    raw_blob = lambda: subprocess.run(["git", "-C", str(stable), "cat-file", "blob", f"HEAD:{path}"], env=GIT_ENV, check=True, stdout=subprocess.PIPE).stdout
+    assert raw_blob() == original
+    commit = worker_commit(repo)
+
+    result = StablePromoter(stable, policy).promote(repo, commit, cancelled=lambda: False)
+
+    assert result.status == "promoted", result.detail
+    assert raw_blob() == expected
+    assert (stable / path).read_bytes() == expected

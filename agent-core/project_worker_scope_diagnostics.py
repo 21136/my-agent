@@ -20,6 +20,7 @@ _TOOL_SCOPE_ERROR_CODES = frozenset({
     "path_denied",
     "path_out_of_bounds",
     "permission_denied",
+    "confirm_rejected",
     "project_read_failed",
 })
 _MATCH_RESULTS = frozenset({
@@ -39,6 +40,7 @@ _MATCH_RESULTS = frozenset({
     "executor_path_denied",
     "executor_path_out_of_bounds",
     "executor_permission_denied",
+    "user_confirmation_rejected",
     "write_binding_changed",
     "host_binding_changed",
     "write_identity_changed",
@@ -167,6 +169,11 @@ def _classify_mismatch(
 
 
 def _hint_for(match_result: str, *, target_kind: Literal["read", "write"]) -> str:
+    if match_result == "user_confirmation_rejected":
+        return (
+            "The user declined this write confirmation. Do not retry or bypass the refusal; "
+            "wait for new explicit authorization before any write."
+        )
     if match_result == "case_mismatch":
         return "Repeat the allowed target path with exact spelling and casing."
     if match_result == "leading_dot_segment":
@@ -406,7 +413,7 @@ def executor_scope_payload(
         "path_denied": "executor_path_denied",
         "path_out_of_bounds": "executor_path_out_of_bounds",
         "permission_denied": "executor_permission_denied",
-        "confirm_rejected": "executor_permission_denied",
+        "confirm_rejected": "user_confirmation_rejected",
     }
     error_code = executor_error_code if executor_error_code in match_map else "permission_denied"
     return build_worker_tool_scope_error(

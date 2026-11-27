@@ -88,6 +88,12 @@ def run_copy_move(payload: dict[str, Any]) -> dict[str, Any]:
 
     source_arg = payload.get("source")
     dest_arg = payload.get("dest")
+    if "destination" in payload:
+        alias = payload.get("destination")
+        if "dest" in payload and payload.get("dest") != alias:
+            return {"ok": False, "error": "dest and destination conflict; provide one matching destination"}
+        if "dest" not in payload:
+            dest_arg = alias
     if not isinstance(source_arg, str) or not source_arg.strip():
         return {"ok": False, "error": "source is required"}
     if not isinstance(dest_arg, str) or not dest_arg.strip():
@@ -102,8 +108,10 @@ def run_copy_move(payload: dict[str, Any]) -> dict[str, Any]:
 
     dry_run = bool(payload.get("dry_run", False))
 
-    # host: paths → delegate to host_tools
-    if source_arg.strip().lower().startswith("host:"):
+    # Any host endpoint uses the host-scope implementation. It also accepts a
+    # narrowly bounded workspace source when the destination is host-scoped.
+    if (source_arg.strip().lower().startswith("host:")
+            or dest_arg.strip().lower().startswith("host:")):
         from host_tools import run_host_copy_move
         return run_host_copy_move(payload, paths=paths)
 

@@ -23,7 +23,7 @@ from host_scope import (
     resolve_host_path,
     save_host_scope,
 )
-from paths import AgentPaths, PathOutOfBoundsError
+from paths import AgentPaths, PathDeniedForWriteError, PathOutOfBoundsError
 from tools.schema import ToolErrorCode
 
 MAX_BYTES = 512 * 1024
@@ -126,20 +126,70 @@ def _resolve_read(paths: AgentPaths, path_arg: str) -> tuple[ResolvedHostPath, s
     return resolved, display
 
 
+
+def normalize_copy_move_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalize common endpoint aliases once, rejecting ambiguous payloads."""
+    normalized = dict(payload)
+    for canonical, alias_name in (("source", "src"), ("dest", "destination")):
+        if alias_name not in normalized:
+            continue
+        alias = normalized.get(alias_name)
+        if canonical in normalized and normalized.get(canonical) != alias:
+            raise ValueError(f"{canonical} and {alias_name} conflict; provide one matching path")
+        if canonical not in normalized:
+            normalized[canonical] = alias
+        normalized.pop(alias_name, None)
+    return normalized
+
+
 def _resolve_host_endpoints(
     paths: AgentPaths,
     source_arg: str,
     dest_arg: str,
     *,
     source_must_exist: bool = True,
+    source_write: bool = False,
 ) -> tuple[ResolvedHostPath, ResolvedHostPath]:
     config = load_host_scope(paths)
-    source = resolve_host_path(
-        _host_uri(source_arg),
-        config=config,
-        write=False,
-        must_exist=source_must_exist,
-    )
+    if source_arg.strip().lower().startswith("host:"):
+        source = resolve_host_path(
+            _host_uri(source_arg),
+            config=config,
+            write=source_write,
+            must_exist=source_must_exist,
+        )
+    else:
+        # Host writes may read/copy only a bounded workspace source. Never let this
+        # bridge expose arbitrary agent-root files (evolve/, data/, code, etc.).
+        workspace_arg = source_arg.strip().replace("\\", "/")
+        if workspace_arg.lower() == "workspace":
+            workspace_arg = "."
+        elif workspace_arg.lower().startswith("workspace/"):
+            workspace_arg = workspace_arg[len("workspace/"):]
+        workspace_source = paths.resolve_under_workspace(workspace_arg, must_exist=source_must_exist)
+        if workspace_source.resolve() == paths.workspace.resolve():
+            raise PathOutOfBoundsError(
+                "copy_move cannot export the entire workspace; select a file or subdirectory",
+                path=source_arg,
+                boundary="workspace child",
+            )
+        if source_write:
+            writable_source = paths.resolve_under_agent_for_write(
+                f"workspace/{workspace_arg}", must_exist=source_must_exist
+            )
+            if not paths.is_under_workspace(writable_source):
+                raise PathOutOfBoundsError(
+                    f"agent-to-host move source must be under workspace: {source_arg!r}",
+                    path=source_arg,
+                    boundary="workspace",
+                )
+            workspace_source = writable_source
+        source = ResolvedHostPath(
+            host_id="agent-workspace",
+            host_root=paths.workspace.resolve(),
+            relative=paths.to_workspace_relative(workspace_source),
+            absolute=workspace_source,
+        )
     dest = resolve_host_path(
         _host_uri(dest_arg),
         config=config,
@@ -195,6 +245,108 @@ def _renamed_target(target: Path) -> Path:
         index += 1
 
 
+def _same_filesystem(source: Path, destination_parent: Path) -> bool | None:
+    """Return whether source and destination parent appear to share a device."""
+    try:
+        return source.stat().st_dev == destination_parent.stat().st_dev
+    except OSError:
+        return None
+
+
+def _path_state(path: Path) -> str:
+    try:
+        path.lstat()
+        return "present"
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unknown"
+
+
+def _move_failure(
+    exc: Exception,
+    *,
+    source: Path,
+    destination: Path,
+    stage: str,
+    log_fields: dict[str, str],
+    destination_preexisting: bool = False,
+    destination_removed_for_overwrite: bool = False,
+    on_conflict: str = "skip",
+) -> dict[str, Any]:
+    source_state = _path_state(source)
+    dest_state = _path_state(destination)
+    if stage in {"source_cleanup", "move"} and source.is_dir() and source_state == "present":
+        source_state = "present_or_partial"
+    if stage == "destination_conflict" and destination.is_dir() and dest_state == "present":
+        dest_state = "present_or_partial"
+    if stage in {"destination_copy", "source_cleanup", "move"} and dest_state == "present":
+        dest_state = "present_unverified"
+    if stage == "destination_conflict" and destination_preexisting:
+        destination_conflict_state = "overwrite_cleanup_incomplete"
+    elif destination_removed_for_overwrite:
+        destination_conflict_state = "removed_by_overwrite"
+    elif destination_preexisting and on_conflict == "overwrite" and stage in {
+        "destination_copy", "source_cleanup", "move"
+    }:
+        destination_conflict_state = "preexisting_may_be_changed"
+    elif destination_preexisting:
+        destination_conflict_state = "preexisting_preserved"
+    else:
+        destination_conflict_state = "not_present_before_operation"
+
+    conflict_may_have_changed_data = destination_conflict_state in {
+        "overwrite_cleanup_incomplete", "removed_by_overwrite", "preexisting_may_be_changed"
+    }
+    if conflict_may_have_changed_data:
+        operation_state = "partial"
+    elif source_state == "present" and dest_state == "missing":
+        operation_state = "not_completed"
+    elif source_state == "missing" and dest_state == "missing":
+        operation_state = "unknown"
+    else:
+        operation_state = "partial"
+    if isinstance(exc, PermissionError):
+        code = ToolErrorCode.PERMISSION_DENIED
+        error_kind = "filesystem_permission"
+    else:
+        code = "filesystem_error"
+        error_kind = "filesystem_error"
+    if stage == "source_cleanup" and isinstance(exc, PermissionError):
+        advice = (
+            "Host-scope authorization passed, but the operating system denied source cleanup. "
+            "The source may be partially changed if it is a directory; compare both paths before deciding what to keep. "
+            "No additional cleanup or attribute change was attempted."
+        )
+    elif source_state != "missing" and dest_state != "missing":
+        advice = (
+            "Both paths may contain data. Compare source and destination before deciding what to keep; "
+            "no automatic rollback or cleanup was attempted after the failure."
+        )
+    else:
+        advice = "Inspect both paths and confirm their contents before retrying; no automatic rollback or cleanup was attempted after the failure."
+    if destination_conflict_state == "removed_by_overwrite":
+        advice += " The pre-existing destination was removed for overwrite before failure; restore it from a backup if it must be retained."
+    elif destination_conflict_state == "overwrite_cleanup_incomplete":
+        advice += " Overwrite cleanup of the pre-existing destination failed and may have partially changed it; inspect it before retrying."
+    elif destination_conflict_state == "preexisting_may_be_changed":
+        advice += " The destination existed before overwrite and may have been changed; compare it with a backup."
+    return {
+        "ok": False,
+        "error": str(exc),
+        "code": code,
+        "error_kind": error_kind,
+        "failure_stage": stage,
+        "destination_original_state": "present" if destination_preexisting else "missing",
+        "destination_conflict_state": destination_conflict_state,
+        "operation_state": operation_state,
+        "source_state": source_state,
+        "dest_state": dest_state,
+        "recovery_advice": advice,
+        **log_fields,
+    }
+
+
 def _resolve_dest(
     source: Path,
     dest: Path,
@@ -224,8 +376,65 @@ def _resolve_dest(
     return dest, False
 
 
+
+def host_copy_move_confirmation_binding(
+    payload: dict[str, Any], *, paths: AgentPaths,
+) -> tuple[Any, ...]:
+    """Resolve and bind both endpoints and their roots before a host write confirm."""
+    payload = normalize_copy_move_payload(payload)
+    operation = str(payload.get("operation") or "copy").strip().lower()
+    if operation not in _VALID_OPS:
+        raise ValueError(f"operation must be one of {sorted(_VALID_OPS)}")
+    conflict = str(payload.get("on_conflict") or "skip").strip().lower()
+    if conflict not in _VALID_CONFLICTS:
+        raise ValueError(f"on_conflict must be one of {sorted(_VALID_CONFLICTS)}")
+    source_arg = payload.get("source")
+    dest_arg = payload.get("dest")
+    if not isinstance(source_arg, str) or not isinstance(dest_arg, str):
+        raise ValueError("source and dest are required")
+    source_resolved, dest_resolved = _resolve_host_endpoints(
+        paths, source_arg, dest_arg, source_must_exist=True,
+        source_write=operation == "move",
+    )
+    source_path = source_resolved.absolute
+    dest_path, skipped = _resolve_dest(
+        source_path, dest_resolved.absolute,
+        on_conflict=conflict,
+    )
+    if source_path.is_dir():
+        try:
+            dest_resolved.absolute.resolve().relative_to(source_path.resolve())
+            raise ValueError("dest cannot be inside source")
+        except ValueError as exc:
+            if str(exc) == "dest cannot be inside source":
+                raise
+    if source_path.resolve() == dest_resolved.absolute.resolve():
+        raise ValueError("source and dest must differ")
+
+    def identity(path: Path) -> tuple[int, int, int] | None:
+        try:
+            stat_result = path.lstat()
+            return stat_result.st_dev, stat_result.st_ino, stat_result.st_mode
+        except OSError:
+            return None
+
+    return (
+        source_resolved.host_id, source_resolved.relative, source_path.as_posix(),
+        identity(source_resolved.host_root), identity(source_path), identity(source_path.parent),
+        dest_resolved.host_id, dest_resolved.relative, dest_resolved.absolute.as_posix(),
+        identity(dest_resolved.host_root), identity(dest_resolved.absolute), identity(dest_resolved.absolute.parent),
+        None if dest_path is None else dest_path.as_posix(),
+        skipped,
+    )
+
+
 def run_host_copy_move(payload: dict[str, Any], *, paths: AgentPaths | None = None) -> dict[str, Any]:
     paths = paths or AgentPaths.discover()
+
+    try:
+        payload = normalize_copy_move_payload(payload)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "code": ToolErrorCode.VALIDATION_ERROR}
 
     operation = payload.get("operation")
     if not isinstance(operation, str) or operation.strip().lower() not in _VALID_OPS:
@@ -258,9 +467,13 @@ def run_host_copy_move(payload: dict[str, Any], *, paths: AgentPaths | None = No
 
     try:
         source_resolved, dest_resolved = _resolve_host_endpoints(
-            paths, source_arg, dest_arg, source_must_exist=True
+            paths,
+            source_arg,
+            dest_arg,
+            source_must_exist=True,
+            source_write=operation == "move",
         )
-    except (ValueError, HostPathDeniedError, HostRootNotFoundError, HostScopePermissionError, PathOutOfBoundsError, FileNotFoundError) as exc:
+    except (ValueError, HostPathDeniedError, HostRootNotFoundError, HostScopePermissionError, PathOutOfBoundsError, PathDeniedForWriteError, FileNotFoundError) as exc:
         return _error_dict(exc, path=source_arg)
 
     source = source_resolved.absolute
@@ -284,8 +497,10 @@ def run_host_copy_move(payload: dict[str, Any], *, paths: AgentPaths | None = No
     log_fields = _host_log_fields(source_resolved, dest_resolved)
     src_uri = (
         f"host:{source_resolved.host_id}"
-        if source_resolved.relative == "."
+        if source_resolved.host_id != "agent-workspace" and source_resolved.relative == "."
         else f"host:{source_resolved.host_id}/{source_resolved.relative}"
+        if source_resolved.host_id != "agent-workspace"
+        else f"workspace/{source_resolved.relative}"
     )
     if resolved_dest is None or skipped:
         return {
@@ -298,7 +513,11 @@ def run_host_copy_move(payload: dict[str, Any], *, paths: AgentPaths | None = No
         }
 
     dest_rel = resolved_dest.relative_to(dest_resolved.host_root.resolve()).as_posix()
+    log_fields["host_dst_rel"] = dest_rel
+    log_fields["dest_absolute"] = resolved_dest.as_posix()
     dest_uri = f"host:{dest_resolved.host_id}/{dest_rel}"
+    destination_preexisting = resolved_dest.exists()
+    destination_removed_for_overwrite = False
 
     if dry_run:
         return {
@@ -313,22 +532,96 @@ def run_host_copy_move(payload: dict[str, Any], *, paths: AgentPaths | None = No
 
     try:
         resolved_dest.parent.mkdir(parents=True, exist_ok=True)
-        if operation == "copy":
+    except (OSError, shutil.Error) as exc:
+        return _move_failure(
+            exc, source=source, destination=resolved_dest,
+            stage="destination_prepare", log_fields=log_fields,
+            destination_preexisting=destination_preexisting,
+            destination_removed_for_overwrite=destination_removed_for_overwrite,
+            on_conflict=on_conflict,
+        )
+    if operation == "copy":
+        if source.is_dir() and resolved_dest.exists() and on_conflict == "overwrite":
+            try:
+                shutil.rmtree(resolved_dest)
+                destination_removed_for_overwrite = True
+            except (OSError, shutil.Error) as exc:
+                return _move_failure(
+                    exc, source=source, destination=resolved_dest,
+                    stage="destination_conflict", log_fields=log_fields,
+                    destination_preexisting=destination_preexisting,
+                    destination_removed_for_overwrite=destination_removed_for_overwrite,
+                    on_conflict=on_conflict,
+                )
+        try:
             if source.is_dir():
-                if resolved_dest.exists() and on_conflict == "overwrite":
-                    shutil.rmtree(resolved_dest)
                 shutil.copytree(source, resolved_dest)
             else:
                 shutil.copy2(source, resolved_dest)
-        else:
+        except (OSError, shutil.Error) as exc:
+            return _move_failure(
+                exc, source=source, destination=resolved_dest,
+                stage="destination_copy", log_fields=log_fields,
+                destination_preexisting=destination_preexisting,
+                destination_removed_for_overwrite=destination_removed_for_overwrite,
+                on_conflict=on_conflict,
+            )
+    else:
+        try:
             if resolved_dest.exists() and on_conflict == "overwrite":
                 if resolved_dest.is_dir():
                     shutil.rmtree(resolved_dest)
                 else:
                     resolved_dest.unlink()
-            shutil.move(str(source), str(resolved_dest))
-    except OSError as exc:
-        return {"ok": False, "error": str(exc), "code": ToolErrorCode.PERMISSION_DENIED, **log_fields}
+                destination_removed_for_overwrite = True
+        except (OSError, shutil.Error) as exc:
+            return _move_failure(
+                exc, source=source, destination=resolved_dest,
+                stage="destination_conflict", log_fields=log_fields,
+                destination_preexisting=destination_preexisting,
+                destination_removed_for_overwrite=destination_removed_for_overwrite,
+                on_conflict=on_conflict,
+            )
+
+        same_filesystem = _same_filesystem(source, resolved_dest.parent)
+        if same_filesystem is not False:
+            try:
+                shutil.move(str(source), str(resolved_dest))
+            except (OSError, shutil.Error) as exc:
+                return _move_failure(
+                    exc, source=source, destination=resolved_dest,
+                    stage="move", log_fields=log_fields,
+                    destination_preexisting=destination_preexisting,
+                    destination_removed_for_overwrite=destination_removed_for_overwrite,
+                    on_conflict=on_conflict,
+                )
+        else:
+            try:
+                if source.is_dir():
+                    shutil.copytree(source, resolved_dest)
+                else:
+                    shutil.copy2(source, resolved_dest)
+            except (OSError, shutil.Error) as exc:
+                return _move_failure(
+                    exc, source=source, destination=resolved_dest,
+                    stage="destination_copy", log_fields=log_fields,
+                    destination_preexisting=destination_preexisting,
+                    destination_removed_for_overwrite=destination_removed_for_overwrite,
+                    on_conflict=on_conflict,
+                )
+            try:
+                if source.is_dir():
+                    shutil.rmtree(source)
+                else:
+                    source.unlink()
+            except OSError as exc:
+                return _move_failure(
+                    exc, source=source, destination=resolved_dest,
+                    stage="source_cleanup", log_fields=log_fields,
+                    destination_preexisting=destination_preexisting,
+                    destination_removed_for_overwrite=destination_removed_for_overwrite,
+                    on_conflict=on_conflict,
+                )
 
     return {
         "ok": True,

@@ -131,6 +131,49 @@ def test_executor_path_out_of_bounds_payload():
     assert payload["match_result"] == "executor_path_out_of_bounds"
 
 
+def test_executor_confirmation_rejection_preserves_code_in_valid_serializable_diagnostics():
+    payload = executor_scope_payload(
+        operation="write_project_file",
+        path="NOTES.md",
+        project_id=_PID,
+        read_targets=(),
+        write_targets=("NOTES.md",),
+        executor_error_code="confirm_rejected",
+    )
+
+    assert payload["error"] == "confirm_rejected"
+    assert payload["match_result"] == "user_confirmation_rejected"
+    assert "declined" in payload["hint"].casefold()
+    assert "do not retry" in payload["hint"].casefold()
+    assert "bypass" in payload["hint"].casefold()
+    assert payload["allowed_targets"] == ["NOTES.md"]
+    assert validate_scope_tool_error(payload)
+    detail = build_scope_error_detail(payload)
+    assert detail["error"] == "confirm_rejected"
+    assert validate_scope_error_detail(detail)
+    assert serialize_scope_error_detail(
+        type("Turn", (), {"scope_error_detail": detail})()
+    ) == (True, detail)
+    assert "content" not in json.dumps(detail)
+
+    for code, expected_match in (
+        ("path_denied", "executor_path_denied"),
+        ("path_out_of_bounds", "executor_path_out_of_bounds"),
+        ("permission_denied", "executor_permission_denied"),
+    ):
+        compatible = executor_scope_payload(
+            operation="write_project_file",
+            path="NOTES.md",
+            project_id=_PID,
+            read_targets=(),
+            write_targets=("NOTES.md",),
+            executor_error_code=code,
+        )
+        assert compatible["error"] == code
+        assert compatible["match_result"] == expected_match
+        assert validate_scope_tool_error(compatible)
+
+
 def test_permission_error_maps_binding_change():
     payload = permission_error_scope_payload(
         operation="write_project_file",

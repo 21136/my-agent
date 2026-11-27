@@ -1,7 +1,8 @@
 # Self-hosting Model Skill Compatibility
 
 > 版本：0.1.0 · 2026-10-17
-> 状态：**draft · D6 模型/Skill/Runtime 兼容性设计**
+> 状态：**draft · D6 模型/Skill/Runtime 兼容性设计**  
+> 现行 Skill 加载与任务绑定以 [LAYERS.md](./LAYERS.md) §2.3a 和 `skill_runtime.py` 为准；下文 §5「一个 Agent 回合内固定」是草案设想，不是当前实现。
 > 关联文档：`docs/SELF-HOSTING-ROADMAP.md`、`docs/SELF-HOSTING-VERIFICATION.md`
 
 ## 1. 目标

@@ -116,6 +116,9 @@ def test_rejects_unsupported_or_stale_recorded_changes(stable: Path, path, befor
     result = promote_preview(stable, {path: (before, after)}, verify=verifier_that(),
                              approve=lambda summary: True, cancelled=lambda: False)
     assert result["status"] in {"blocked", "no_change"}
+    if after is None:
+        assert result["status"] == "blocked"
+        assert "deletions are not enabled" in result["detail"]
     assert result["commit"] is None
     assert git(stable, "rev-parse", "HEAD") == head_before
 

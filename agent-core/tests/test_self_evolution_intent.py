@@ -380,3 +380,157 @@ def test_targeted_test_still_rejects_whole_quoted_or_directly_negated_test_instr
             complete=fake(response("test", target_id="preview-a")),
         )
         assert result.action == "clarify" and result.target_id == ""
+
+
+def test_external_handoff_uses_separate_exact_commit_candidates_and_title_selection():
+    candidates = [{"commit": "a" * 40, "title": "\u4fee\u590d\u767b\u5f55\u56de\u8df3"}]
+    calls = []
+    result = subject.classify_evolution_turn(
+        "\u628a\u4fee\u590d\u767b\u5f55\u56de\u8df3\u8fd9\u4e2a\u5916\u90e8\u5019\u9009\u5e26\u8fdb\u7a33\u5b9a\u7248\u3002", context="", target=None,
+        external_candidates=candidates,
+        complete=fake(response("handoff", target_id="a" * 40), calls),
+    )
+    assert result == subject.EvolutionIntent("handoff", "", None, "a" * 40)
+    payload = json.loads(calls[0][-1]["content"])
+    assert payload["target_context"] is None
+    assert payload["external_candidates"] == candidates
+
+
+@pytest.mark.parametrize("latest", ['不要把登录回跳带进稳定版。', '要把登录回跳带进稳定版吗？', '他说‘把登录回跳带进稳定版’，我只是在引用。', '把登录回跳带进稳定版，并重建实验区。'])
+def test_external_handoff_rejects_negated_quoted_question_or_mixed_intents(latest):
+    candidates = [{"commit": "a" * 40, "title": "\u4fee\u590d\u767b\u5f55\u56de\u8df3"}]
+    result = subject.classify_evolution_turn(
+        latest, context="", target=None, external_candidates=candidates,
+        complete=fake(response("handoff", target_id="a" * 40)),
+    )
+    assert result.action == "clarify" and result.target_id == ""
+
+
+def test_external_handoff_requires_exact_known_full_commit_and_separate_context():
+    candidates = [{"commit": "a" * 40, "title": "\u4fee\u590d\u767b\u5f55\u56de\u8df3"}]
+    for target_id in ("a" * 12, "b" * 40, ""):
+        result = subject.classify_evolution_turn(
+            "\u628a\u4fee\u590d\u767b\u5f55\u56de\u8df3\u8fd9\u4e2a\u5916\u90e8\u5019\u9009\u5e26\u8fdb\u7a33\u5b9a\u7248\u3002", context="", target=None,
+            external_candidates=candidates,
+            complete=fake(response("handoff", target_id=target_id)),
+        )
+        assert result.action == "clarify" and result.target_id == ""
+
+
+def test_external_handoff_allows_quotes_around_a_listed_title_only():
+    candidates = [{"commit": "a" * 40, "title": "\u64a4\u56de\u673a\u5236\u4fee\u590d"}]
+    accepted = subject.classify_evolution_turn(
+        "\u628a\u5916\u90e8\u5019\u9009\u300c\u64a4\u56de\u673a\u5236\u4fee\u590d\u300d\u5408\u5165\u7a33\u5b9a\u7248",
+        context="", target=None, external_candidates=candidates,
+        complete=fake(response("handoff", target_id="a" * 40)),
+    )
+    assert accepted.action == "handoff"
+    quoted_request = subject.classify_evolution_turn(
+        "\u201c\u628a\u5916\u90e8\u5019\u9009\u64a4\u56de\u673a\u5236\u4fee\u590d\u5408\u5165\u7a33\u5b9a\u7248\u201d",
+        context="", target=None, external_candidates=candidates,
+        complete=fake(response("handoff", target_id="a" * 40)),
+    )
+    assert quoted_request.action == "clarify"
+
+
+def test_external_handoff_rejects_duplicate_candidate_titles_as_ambiguous():
+    candidates = [
+        {"commit": "a" * 40, "title": "\u91cd\u590d\u6807\u9898"},
+        {"commit": "b" * 40, "title": "\u91cd\u590d\u6807\u9898"},
+    ]
+    result = subject.classify_evolution_turn(
+        "\u628a\u5916\u90e8\u5019\u9009\u91cd\u590d\u6807\u9898\u5408\u5165\u7a33\u5b9a\u7248",
+        context="", target=None, external_candidates=candidates,
+        complete=fake(response("handoff", target_id="a" * 40)),
+    )
+    assert result.action == "clarify" and result.target_id == ""
+
+
+def test_canonical_external_handoff_is_deterministic_and_does_not_wait_for_model():
+    candidates = [{"commit": "a" * 40, "title": "\u64a4\u56de\u673a\u5236\u4fee\u590d"}]
+    def unavailable(_messages):
+        raise AssertionError("canonical handoff must not depend on model availability")
+    result = subject.classify_evolution_turn(
+        "\u628a\u5916\u90e8\u5019\u9009\u300c\u64a4\u56de\u673a\u5236\u4fee\u590d\u300d\u5408\u5165\u7a33\u5b9a\u7248",
+        context="", target=None, external_candidates=candidates, complete=unavailable,
+    )
+    assert result == subject.EvolutionIntent("handoff", "", None, "a" * 40)
+
+
+def test_explicit_external_handoff_cannot_fall_through_to_preview_or_expose_list_without_match():
+    candidates = [{"commit": "a" * 40, "title": "\u64a4\u56de\u673a\u5236\u4fee\u590d"}]
+    calls = []
+    result = subject.classify_evolution_turn(
+        "\u8bf7\u628a\u5916\u90e8\u5019\u9009\u64a4\u56de\u673a\u5236\u4fee\u590d\u653e\u5230\u7a33\u5b9a\u7248",
+        context="", target=None, external_candidates=candidates,
+        complete=fake(response("preview"), calls),
+    )
+    assert result.action == "clarify" and result.target_id == ""
+    ordinary_calls = []
+    ordinary = subject.classify_evolution_turn(
+        "\u4fee\u590d\u4e00\u4e2a\u666e\u901a\u95ee\u9898", context="", target=None,
+        external_candidates=candidates, complete=fake(response("preview"), ordinary_calls),
+    )
+    assert ordinary.action == "preview"
+    assert json.loads(ordinary_calls[0][-1]["content"])["external_candidates"] == []
+
+
+def test_missing_explicit_external_target_never_routes_to_preview_and_fallback_is_chinese():
+    calls = []
+    result = subject.classify_evolution_turn(
+        "\u628a\u5916\u90e8\u5019\u9009\u5408\u5165\u7a33\u5b9a\u7248", context="", target=None,
+        external_candidates=(), complete=fake(response("preview"), calls),
+    )
+    assert result.action == "clarify" and calls == []
+    failed = subject.classify_evolution_turn(
+        "\u4fee\u590d\u666e\u901a\u95ee\u9898", context="", target=None,
+        complete=lambda _messages: (_ for _ in ()).throw(RuntimeError("provider unavailable")),
+    )
+    assert failed.action == "clarify" and "\u8bf7" in failed.question
+
+
+def test_large_host_candidate_list_only_sends_exact_latest_title_matches():
+    candidates = [{"commit": f"{index:040x}", "title": f"candidate-{index}"} for index in range(40)]
+    calls = []
+    result = subject.classify_evolution_turn(
+        "\u628a\u5916\u90e8\u5019\u9009 candidate-39 merge stable", context="", target=None,
+        external_candidates=candidates, complete=fake(response("handoff", target_id=f"{39:040x}"), calls),
+    )
+    assert result.action == "handoff"
+    payload = json.loads(calls[0][-1]["content"])
+    assert payload["external_candidates"] == [candidates[39]]
+
+
+def test_semantic_external_handoff_also_clarifies_when_same_title_matches_preview_receipt():
+    title = "\u64a4\u56de\u673a\u5236\u4fee\u590d"
+    receipt = [{"id": "receipt-1", "title": title, "adopted": False}]
+    external = [{"commit": "a" * 40, "title": title}]
+    result = subject.classify_evolution_turn(
+        "\u8bf7\u628a\u5916\u90e8\u5019\u9009\u64a4\u56de\u673a\u5236\u4fee\u590d\u653e\u5230\u7a33\u5b9a\u7248",
+        context="", target=json.dumps(receipt), external_candidates=external,
+        complete=fake(response("handoff", target_id="a" * 40)),
+    )
+    assert result.action == "clarify" and result.target_id == ""
+
+
+def test_unavailable_external_listing_fails_closed_for_stable_merge_but_keeps_ordinary_route():
+    calls = []
+    blocked = subject.classify_evolution_turn(
+        "\u628a\u64a4\u56de\u673a\u5236\u4fee\u590d\u5408\u5165\u7a33\u5b9a\u7248", context="", target=None,
+        external_candidates=None, complete=fake(response("preview"), calls),
+    )
+    assert blocked.action == "clarify" and calls == []
+    ordinary = subject.classify_evolution_turn(
+        "\u4fee\u590d\u666e\u901a\u95ee\u9898", context="", target=None,
+        external_candidates=None, complete=fake(response("preview")),
+    )
+    assert ordinary.action == "preview"
+
+
+def test_invalid_external_candidate_context_fails_closed():
+    for candidates in ([{"commit": "a" * 12, "title": "short"}], [{"commit": "a" * 40, "title": ""}], [{"id": "a" * 40, "title": "wrong shape"}]):
+        result = subject.classify_evolution_turn(
+            "\u628a\u8fd9\u4e2a\u5916\u90e8\u5019\u9009\u5e26\u8fdb\u7a33\u5b9a\u7248\u3002", context="", target=None,
+            external_candidates=candidates, complete=fake(response("handoff", target_id="a" * 40)),
+        )
+        assert result.action == "clarify"

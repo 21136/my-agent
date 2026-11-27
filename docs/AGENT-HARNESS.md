@@ -5,7 +5,7 @@
 ## 一轮请求
 
 1. `agent-core/turn_intent.py` 解析本轮用户意图；项目普通工作将意图传给 `project_mode.py`。
-2. `agent-core/agent.py` 组装可用工具与本轮上下文。Skill Registry 提供按请求加载的工作流指导，不授予工具权限。
+2. `agent-core/agent.py` 组装可用工具与本轮上下文。`skill_runtime.py` 为当前任务维护常驻轻量目录和已加载正文；用户显式加载失败时在进入工具循环前阻断。Agent 可用 `load_workflow_skill` 按需加载正文。Skill 不授予工具权限。
 3. `agent-core/tools/executor.py` 处理调用：校验参数、项目根路径/目标、工具级风险及需要的用户确认，再调度具体工具。
 4. 执行状态由 `agent-core/execution_lifecycle.py` 提供；Goal Runtime 在动手回合接入轻量目标与预算状态，不替代工具权限或验证。
 5. 工具结果、失败和实际测试结果回到对话；报告须与实际证据相符。
@@ -24,4 +24,4 @@
 
 ## 当前代码入口
 
-`agent-core/agent.py` · `agent-core/turn_intent.py` · `agent-core/project_mode.py` · `agent-core/tools/executor.py` · `agent-core/write_policy.py` · `agent-core/host_scope.py` · `agent-core/execution_lifecycle.py` · `agent-core/goal_runtime.py` · `agent-core/subagent.py` · `agent-core/skill_registry.py`。
+`agent-core/agent.py` · `agent-core/turn_intent.py` · `agent-core/project_mode.py` · `agent-core/tools/executor.py` · `agent-core/write_policy.py` · `agent-core/host_scope.py` · `agent-core/execution_lifecycle.py` · `agent-core/goal_runtime.py` · `agent-core/subagent.py` · `agent-core/skill_registry.py` · `agent-core/skill_runtime.py` · `agent-core/tools/builtin/load_workflow_skill.py`。

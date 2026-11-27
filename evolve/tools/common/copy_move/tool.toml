@@ -1,7 +1,7 @@
 [tool]
 name = "copy_move"
-description = "在 agent root 或托管区间复制/移动文件/目录；source/dest 相对 agent root 或 host:<id>/…；冲突默认 skip"
-version = "1.0.0"
+description = "在 workspace 与已授权 host 目录间或各自范围内复制/移动文件/目录；host 写每次确认；冲突默认 skip；兼容 destination 别名但冲突拒绝"
+version = "1.0.1"
 status = "active"
 topics = ["common"]
 
@@ -11,7 +11,7 @@ path = "main.py"
 
 [schema.input]
 type = "object"
-required = ["operation", "source", "dest"]
+required = ["operation", "source"]
 [schema.input.properties.operation]
 type = "string"
 enum = ["copy", "move"]
@@ -19,6 +19,9 @@ enum = ["copy", "move"]
 type = "string"
 [schema.input.properties.dest]
 type = "string"
+[schema.input.properties.destination]
+type = "string"
+description = "Compatibility alias for dest; if both are provided they must match"
 [schema.input.properties.on_conflict]
 type = "string"
 enum = ["skip", "overwrite", "rename"]

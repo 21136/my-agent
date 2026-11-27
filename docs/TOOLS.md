@@ -474,7 +474,7 @@ stderr: 人类可读日志（通常为空；错误优先在 stdout JSON）
 | 工具 | 目录 | 作用 |
 |------|------|------|
 | `write_text` | `evolve/tools/common/write_text/` | 写 workspace；无此工具则 LLM 只能读不能改 |
-| `copy_move` | `evolve/tools/common/copy_move/` | workspace 内复制/移动文件或目录（T-505） |
+| `copy_move` | `evolve/tools/common/copy_move/` | workspace 内复制/移动；支持 workspace（含 `_drops` 附件）复制到已授权 host 写目录，host 写每次确认；兼容 `destination` 作为 `dest` 别名（冲突时报错）；不开放任意 agent root 整树 |
 | `move_to_trash` | `evolve/tools/common/move_to_trash/` | 移入 `_trash/` 软删除（T-505） |
 | `write_evolve` | `evolve/tools/common/write_evolve/` | 向 `evolve/tools/<scope>/<name>/` 写 `tool.toml` / `main.py`（T-508；进化落地） |
 | `git_clone` | `evolve/tools/common/git_clone/` | 浅克隆 https 公开仓到 `workspace/` 或 `evolve/tools/`（T-1115） |

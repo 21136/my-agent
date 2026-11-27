@@ -1,6 +1,6 @@
 # Skills Registry and Runtime Design
 
-> Current implementation authority: `agent-core/skill_registry.py`; a Skill supplies workflow guidance and does not grant tool permission. The dated status below is not a fresh test report.
+> Current implementation authority: `agent-core/skill_registry.py` and `agent-core/skill_runtime.py`; a Skill supplies workflow guidance and does not grant tool permission. Current behavior is summarized in `docs/LAYERS.md` §2.3a. The dated status below is not a fresh test report.
 
 > 版本：0.1.0 · 2026-10-16
 > 状态：**current · 已确认 · implemented**
@@ -27,7 +27,7 @@ evolve/skills/<skill-id>/
 - `SkillRegistry` 只扫描受信任的内置目录；解析失败的 Skill 进入 diagnostics，不阻塞主 Agent。
 - system prompt **常驻**轻量 Skill 目录（`skill_catalog`）；正文按任务按需加载（`skill_context`，有数量上限），详见 `skill_runtime.py`。
 - Skill 的 `allowed_tools` 是提示/审计元数据，不替代 Executor 的真实权限判断。
-- Skill 选择属于当前回合，不写入 `SessionMeta`，不形成 sticky mode。
+- Skill 正文按**任务**缓存，不写入 `SessionMeta`，进程退出即丢失；没有稳定工作项时须由用户明确开新任务才会切换，短回复不会重开任务。
 - Skill 正文、脚本和 references 按文件大小/路径边界读取；不执行第三方脚本。
 
 ## 4. 第一批内置 Skill
@@ -40,4 +40,4 @@ evolve/skills/<skill-id>/
 
 ## 5. 验证
 
-Registry 单测覆盖 frontmatter、坏包隔离、触发匹配、正文按需加载和路径穿越拒绝；loader 单测确认 `skill_index`/`skill_context` 只在 overlay 中出现，且不影响 `include_overlay=False` 的静态 prompt。
+Registry / runtime 单测见 `test_skill_registry.py`、`test_skill_runtime.py`、`test_project_worker_skill_load.py`；loader 单测确认 `skill_catalog`/`skill_context` 只在 overlay 中出现，且不影响 `include_overlay=False` 的静态 prompt。

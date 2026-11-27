@@ -5,10 +5,11 @@
 > 版本：0.1.0 · 2026-10-17
 > 状态：**implemented · local directory source**
 > 范围：在现有内置 Skill Registry 之上增加可替换来源、版本选择、回合固定和评测/回滚边界。
+> 现行运行时已改为任务级目录与按需正文，见 `docs/LAYERS.md` §2.3a 与 `skill_runtime.py`。本文是可替换 Provider 的设计稿，不是当前加载规则全文。
 
 ## 1. 背景与问题
 
-当前 Skill 已能从 `evolve/skills/<skill-id>/SKILL.md` 被发现、按触发词选择并注入当前请求的 system prompt。现有 `SkillRegistry` 直接面向受信任的本地目录，适合第一批内置 Skill，但不适合长期承载以下变化：
+设计稿撰写时，Skill 已能从 `evolve/skills/<skill-id>/SKILL.md` 被发现并注入 system prompt。现行加载规则已改为任务级目录与按需正文（见 `docs/LAYERS.md` §2.3a）；下文讨论可替换 Provider，而不把“按当前请求触发词灌全文”重新定为现状。现有 `SkillRegistry` 直接面向受信任的本地目录，适合第一批内置 Skill，但不适合长期承载以下变化：
 
 - Skill 正文和流程会随模型能力、工具契约和项目阶段迭代；
 - 同一 Skill 需要保留多个版本并支持回滚；

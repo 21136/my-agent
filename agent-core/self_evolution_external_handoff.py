@@ -100,7 +100,9 @@ def _commit_oid(promoter: StablePromoter, root: Path, commit: object) -> str:
 def _title(promoter: StablePromoter, root: Path, commit: str) -> str:
     raw = _git(promoter, root, "show", "-s", "--format=%s", commit)
     try:
-        title = raw.decode("utf-8", "strict").rstrip("\r\n")
+        title = raw.decode("utf-8", "strict")
+        if title.endswith("\n"):
+            title = title[:-1]
     except UnicodeDecodeError as exc:
         raise _Blocked("candidate title is not plain UTF-8") from exc
     return _checked_title(title)

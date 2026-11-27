@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { clampMusicViewBounds } from '../electron/music-view-bounds.ts';
-import { musicPageZoomFactor, bindMusicPageZoom } from '../electron/music-view-zoom.ts';
+import { musicPageZoomFactor } from '../electron/music-view-zoom.ts';
 
 test('clamps an in-project web view rectangle to the workbench content area', () => {
   assert.deepEqual(
@@ -14,17 +14,18 @@ test('rejects invalid or fully offscreen view bounds', () => {
   assert.equal(clampMusicViewBounds({ x: 990, y: 0, width: 100, height: 100 }, { width: 960, height: 720 }), null);
   assert.equal(clampMusicViewBounds({ x: 0, y: 0, width: Number.NaN, height: 100 }, { width: 960, height: 720 }), null);
 });
-
-test('music page zoom is bounded to the Bilibili viewport and resizes with the view', () => {
+test('scales only narrow Bilibili page viewports while keeping a legible floor', () => {
   assert.equal(musicPageZoomFactor(870), 0.725);
   assert.equal(musicPageZoomFactor(1200), 1);
+  assert.equal(musicPageZoomFactor(1440), 1);
   assert.equal(musicPageZoomFactor(640), 0.7);
   assert.equal(musicPageZoomFactor(Number.NaN), 1);
 });
+import { bindMusicPageZoom } from '../electron/music-view-zoom.ts';
 
-test('music page zoom is restored after navigation and uses the current view width', () => {
+test('reapplies Bilibili zoom after navigations and uses the latest view width', () => {
   const listeners = new Map<string, Array<() => void>>();
-  let zoom = 1;
+  let currentZoomFactor = 1;
   let width = 870;
   const contents = {
     on: (event: string, listener: () => void) => {
@@ -32,18 +33,23 @@ test('music page zoom is restored after navigation and uses the current view wid
       entries.push(listener);
       listeners.set(event, entries);
     },
-    setZoomFactor: (factor: number) => { zoom = factor; },
+    setZoomFactor: (factor: number) => { currentZoomFactor = factor; },
   };
   const sync = bindMusicPageZoom(contents, () => width);
   const emit = (event: string) => listeners.get(event)?.forEach(listener => listener());
 
   assert.deepEqual([...listeners.keys()].sort(), ['did-finish-load', 'did-navigate']);
+  currentZoomFactor = 1; // Electron resets zoom on a top-level navigation.
   emit('did-navigate');
-  assert.equal(zoom, 0.725);
+  assert.equal(currentZoomFactor, 0.725);
+  currentZoomFactor = 1; // Verify the completed-load event also restores it.
+  emit('did-finish-load');
+  assert.equal(currentZoomFactor, 0.725);
+
   width = 1000;
   sync();
-  assert.equal(zoom, 0.833);
-  zoom = 1;
+  assert.equal(currentZoomFactor, 0.833);
+  currentZoomFactor = 1;
   emit('did-finish-load');
-  assert.equal(zoom, 0.833);
+  assert.equal(currentZoomFactor, 0.833);
 });

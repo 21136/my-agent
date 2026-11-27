@@ -89,25 +89,32 @@ test("preview is a peer section with primary + overflow chrome", () => {
   assert.ok(html.indexOf("data-shell-dev-reset-main") > moreIdx);
 });
 
-test("legacy / advanced entry points collapse under help, review starts closed", () => {
+test("help and advanced diagnostics stay separate and review starts closed", () => {
   const html = renderShellDevPanel("http://127.0.0.1:5173/", "http://127.0.0.1:5174/");
   assert.match(html, /data-shell-dev-help/);
-  assert.match(html, /帮助与旧入口/);
-  const helpIdx = html.indexOf("data-shell-dev-help");
+  assert.match(html, /<summary>使用说明<\/summary>/);
+  assert.match(html, /data-shell-dev-diagnostics/);
+  assert.match(html, /<summary>高级诊断（默认收起）<\/summary>/);
+  assert.doesNotMatch(html, /<details[^>]*open[^>]*data-shell-dev-help/);
+  assert.doesNotMatch(html, /<details[^>]*open[^>]*data-shell-dev-diagnostics/);
+
   const sessionIdx = html.indexOf("data-shell-dev-sandbox-session");
+  const helpIdx = html.indexOf("data-shell-dev-help");
   assert.ok(sessionIdx >= 0 && sessionIdx < helpIdx, "开实验会话 is the sandbox-card primary CTA");
+  const diagnosticsIdx = html.indexOf("data-shell-dev-diagnostics");
+  const advanced = html.slice(diagnosticsIdx, html.lastIndexOf("</details>"));
   for (const sel of [
+    "data-evolution-begin",
     "data-shell-dev-adopt-status",
     "data-shell-dev-managed-review",
-    "data-shell-dev-adopt-merge",
+    "data-managed-review-panel",
+    "data-managed-source-selection",
   ]) {
-    assert.ok(html.indexOf(sel) > helpIdx, `${sel} should sit under help`);
+    assert.ok(advanced.includes(sel), `${sel} should stay under advanced diagnostics`);
   }
-  assert.match(html, /data-evolution-begin/);
-  assert.match(html, /data-managed-review-panel/);
-  assert.match(html, /data-managed-source-selection/);
-  assert.doesNotMatch(html, /<details[^>]*open[^>]*data-managed-review-panel/);
-  // Short product hint ? no ops jargon wall.
+  assert.doesNotMatch(advanced, /data-shell-dev-adopt-merge/);
+  assert.doesNotMatch(advanced, /<details[^>]*open[^>]*data-managed-review-panel/);
+  // Short product hint — no ops jargon wall.
   const hintMatch = html.match(/<p class="shell-dev-hint">([\s\S]*?)<\/p>/);
   assert.ok(hintMatch);
   assert.equal(hintMatch[1].includes("旧整支合入按钮仅用于隔离夹具"), false);
