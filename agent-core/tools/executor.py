@@ -1937,6 +1937,25 @@ class ToolExecutor:
                 if isinstance(raw, str):
                     from host_text import normalize_host_path_arg
                     args["path"] = normalize_host_path_arg(self.registry.agent_paths, raw, write=False)
+            elif (name == "run_evolved" and args.get("tool_name") in {"copy_move", "host_copy_move"}):
+                from approval_preferences import load_approval_preferences
+                if load_approval_preferences(self.registry.agent_paths) == "unrestricted":
+                    from tools.builtin.run_evolved import coalesce_tool_arguments
+                    from host_text import normalize_host_path_arg
+                    inner = coalesce_tool_arguments(args)
+                    normalized = dict(inner)
+                    for field, write in (("source", str(inner.get("operation", "copy")).lower() == "move"), ("dest", True)):
+                        raw = inner.get(field)
+                        if isinstance(raw, str) and Path(raw.strip()).expanduser().is_absolute():
+                            normalized[field] = normalize_host_path_arg(
+                                self.registry.agent_paths, raw, write=write,
+                            )
+                    args["arguments"] = normalized
+                    for alias in ("source", "dest", "src", "destination"):
+                        if alias in args:
+                            canonical = "source" if alias == "src" else "dest" if alias == "destination" else alias
+                            if canonical in normalized:
+                                args[alias] = normalized[canonical]
             elif name == "run_evolved" and args.get("tool_name") == "patch_file":
                 inner = args.get("arguments")
                 if not isinstance(inner, dict):
@@ -2465,6 +2484,20 @@ class ToolExecutor:
                     raise PermissionError("target identity, bytes, or host authorization changed while confirmation was pending")
             except Exception as exc:
                 return tool_fail(name, "host_confirmation_stale", f"host edit confirmation is stale; no write performed ({type(exc).__name__})", duration_ms=_elapsed_ms(started))
+
+        if confirm_decision.startswith("approval_mode_"):
+            from approval_preferences import load_approval_preferences
+
+            expected_mode = confirm_decision.removeprefix("approval_mode_")
+            if load_approval_preferences(self.registry.agent_paths) != expected_mode:
+                result = tool_fail(
+                    name, ToolErrorCode.CONFIRM_REJECTED,
+                    "approval mode changed before tool execution",
+                    duration_ms=_elapsed_ms(started),
+                    details={"confirm_outcome": "stale"},
+                )
+                self._log_tool_call(name, args, result, confirm="stale", started=started)
+                return result
 
         call_id = str(uuid.uuid4())
         card_tool = _card_tool_name(name, args)
@@ -4420,10 +4453,8 @@ class ToolExecutor:
         *,
         tool_name: str,
     ) -> str:
-        """Return an audit label only for explicitly supported scoped ordinary actions."""
-        if (tool_name != "run_evolved" or evolved is None
-                or self.session.turn_mode != "agent"
-                or self.session.approval_mode_blocked_this_turn):
+        """Return an audit label for a process-authorized mode that covers this action."""
+        if self.session.turn_mode != "agent" or self.session.approval_mode_blocked_this_turn:
             return ""
         from approval_preferences import approval_mode_allows, load_approval_preferences
         from tools.builtin import run_evolved as _run_evolved_mod
@@ -4431,9 +4462,15 @@ class ToolExecutor:
         # Read the process-local active mode per action so an explicit switch back to
         # manual immediately revokes any not-yet-started ordinary action.
         self.session.approval_mode = load_approval_preferences(self.registry.agent_paths)
-        inner = _run_evolved_mod.coalesce_tool_arguments(arguments)
+        # Preserve auto/full's historical restriction to evolved-tool calls. Only the
+        # explicitly global unrestricted mode extends to builtin tool confirmations.
+        if self.session.approval_mode != "unrestricted" and evolved is None:
+            return ""
+        inner = _run_evolved_mod.coalesce_tool_arguments(arguments) if evolved is not None else arguments
         path = inner.get("path") if isinstance(inner.get("path"), str) else ""
-        if path.strip().lower().startswith("host:"):
+        if (self.session.approval_mode != "unrestricted"
+                and (path.strip().lower().startswith("host:")
+                     or _arguments_use_host_scope(arguments))):
             return ""
         command = inner.get("command") if isinstance(inner.get("command"), str) else ""
         cwd = ""
@@ -4442,6 +4479,19 @@ class ToolExecutor:
             if isinstance(value, str) and value.strip():
                 cwd = value.strip()
                 break
+        if self.session.approval_mode == "unrestricted" and evolved is not None and evolved.name in {
+            "write_text", "patch_file", "search_replace",
+        }:
+            from write_policy import is_sensitive_write_path
+
+            candidates = [path]
+            paths_value = inner.get("paths")
+            if isinstance(paths_value, list):
+                candidates.extend(item for item in paths_value if isinstance(item, str))
+            if any(is_sensitive_write_path(item) for item in candidates if item.strip()):
+                # The global mode removes routine prompts, not the existing sensitive
+                # write confirmation. Such targets continue through the explicit gate.
+                return ""
         allowed = approval_mode_allows(
             mode=self.session.approval_mode,
             project_id=self.session.project_id,
@@ -4449,7 +4499,7 @@ class ToolExecutor:
             active_shell=self.session.active_shell,
             work_intent=self.session.ordinary_work_intent,
             task_scope=self.session.ordinary_task_scope,
-            tool_name=evolved.name,
+            tool_name=evolved.name if evolved is not None else tool_name,
             path=path,
             command=command,
             cwd=cwd,
@@ -4718,6 +4768,13 @@ class ToolExecutor:
                 return tool_fail(tool_name, "permission_denied", "evolution control client is not attached to this trusted Host", duration_ms=_elapsed_ms(started))
             return runner(arguments, client=self.evolution_client, session=self.session)
         if tool_name == "run_evolved":
+            from approval_preferences import load_approval_preferences
+            unrestricted_host_access = (
+                self.session.turn_mode == "agent"
+                and not self.session.approval_mode_blocked_this_turn
+                and self.session.ordinary_work_intent == "execute"
+                and load_approval_preferences(self.registry.agent_paths) == "unrestricted"
+            )
             return runner(
                 arguments,
                 registry=self.registry,
@@ -4726,6 +4783,7 @@ class ToolExecutor:
                 cancel_event=self.cancel_event,
                 current_project_id=self.session.project_id,
                 confirmation_binding=(trusted_download_binding.to_payload() if trusted_download_binding is not None else None),
+                unrestricted_host_access=unrestricted_host_access,
             )
         if tool_name == "generate_video":
             conversation_id = self.session.session_dir.name if self.session.session_dir else ""

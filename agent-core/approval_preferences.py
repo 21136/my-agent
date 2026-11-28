@@ -11,8 +11,8 @@ from typing import Any, Literal
 
 from paths import AgentPaths
 
-ApprovalMode = Literal["manual", "auto", "full"]
-APPROVAL_MODES: tuple[str, ...] = ("manual", "auto", "full")
+ApprovalMode = Literal["manual", "auto", "full", "unrestricted"]
+APPROVAL_MODES: tuple[str, ...] = ("manual", "auto", "full", "unrestricted")
 DEFAULT_APPROVAL_MODE: ApprovalMode = "manual"
 _LOCK = threading.RLock()
 # Persisted mode is a preference, not a durable grant. Every process starts fail-closed.
@@ -68,6 +68,12 @@ def load_approval_preferences(paths: AgentPaths | None = None) -> ApprovalMode:
             # This includes process restart, malformed storage, or an out-of-band edit.
             # A saved preference never reactivates or changes permissions on its own.
             _ACTIVE_MODE = DEFAULT_APPROVAL_MODE
+        return _ACTIVE_MODE
+
+
+def active_approval_mode() -> ApprovalMode:
+    """Read the process-local selection without consulting another AgentPaths root."""
+    with _LOCK:
         return _ACTIVE_MODE
 
 
@@ -160,6 +166,13 @@ def approval_mode_allows(
     commands can access secrets, use the network, delete data, or bypass dedicated
     tools' confirmation paths. The UI must make that risk prominent.
     """
+    if mode == "unrestricted":
+        if turn_mode != "agent" or work_intent != "execute":
+            return False
+        # Once this mode is explicitly selected, it covers the executor's ordinary
+        # per-call confirmation for any tool. Tool authorization, validation and each
+        # tool's non-confirmation safety checks remain enforced by their own entrypoints.
+        return True
     if mode not in {"auto", "full"}:
         return False
     if (turn_mode != "agent" or not project_id.strip() or not project_root.strip()

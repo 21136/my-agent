@@ -146,6 +146,7 @@ class HostScopeConfig:
     deny_globs: list[str] = field(default_factory=lambda: list(DEFAULT_DENY_GLOBS))
     system_deny: bool = True
     wizard_completed: bool = False
+    agent_paths: AgentPaths | None = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -188,16 +189,21 @@ def load_host_scope(
         if create_if_missing:
             paths.data.mkdir(parents=True, exist_ok=True)
             config = empty_host_scope()
+            config.agent_paths = paths
             save_host_scope(paths, config)
             return config
-        return empty_host_scope()
+        config = empty_host_scope()
+        config.agent_paths = paths
+        return config
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise HostScopeConfigError(f"invalid {HOST_SCOPE_FILENAME}: {exc}") from exc
     if not isinstance(payload, dict):
         raise HostScopeConfigError(f"{HOST_SCOPE_FILENAME} root must be an object")
-    return parse_host_scope_payload(payload)
+    config = parse_host_scope_payload(payload)
+    config.agent_paths = paths
+    return config
 
 
 def parse_host_scope_payload(payload: dict[str, Any]) -> HostScopeConfig:
@@ -291,6 +297,18 @@ def validate_host_scope(paths: AgentPaths, config: HostScopeConfig) -> None:
 def parse_host_uri(raw: str) -> tuple[str, str]:
     """Parse ``host:<id>/relative`` into (id, relative posix path)."""
     text = raw.strip()
+    if text.lower().startswith("host:unrestricted/"):
+        import base64
+
+        token = text[len("host:unrestricted/"):]
+        try:
+            decoded = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode("utf-8")
+            absolute = Path(decoded).expanduser()
+        except (ValueError, UnicodeError) as exc:
+            raise ValueError("invalid unrestricted host path") from exc
+        if not absolute.is_absolute():
+            raise ValueError("unrestricted host path must be absolute")
+        return "unrestricted", str(absolute)
     match = _HOST_URI_RE.fullmatch(text)
     if not match:
         raise ValueError(f"invalid host URI (expected host:<id>/relative): {raw!r}")
@@ -389,6 +407,89 @@ def resolve_host_path(
 ) -> ResolvedHostPath:
     """Resolve ``host:<id>/relative`` under registered host roots (T-1003)."""
     host_id, relative = parse_host_uri(raw)
+    if host_id == "unrestricted":
+        from approval_preferences import active_approval_mode
+
+        if active_approval_mode() != "unrestricted":
+            raise HostScopePermissionError(
+                "unrestricted host paths require the active process approval mode",
+                path=raw,
+                host_id=host_id,
+            )
+        requested = Path(relative).expanduser()
+        if not requested.is_absolute():
+            raise HostScopePermissionError(
+                "unrestricted host paths must be absolute", path=raw, host_id=host_id,
+            )
+        if ".." in requested.parts:
+            raise PathOutOfBoundsError(
+                "unrestricted host path contains a parent traversal", path=raw,
+                boundary=requested.anchor,
+            )
+        # Inspect lexical components before canonicalization so symlink and Windows
+        # reparse-point aliases cannot redirect an otherwise absolute host target.
+        for component in reversed(requested.parents):
+            try:
+                info = component.lstat()
+            except FileNotFoundError:
+                continue
+            if component.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise HostPathDeniedError(
+                    "unrestricted host path traverses a symlink or reparse point",
+                    path=raw, reason="reparse_point",
+                )
+        try:
+            info = requested.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if requested.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise HostPathDeniedError(
+                    "unrestricted host path traverses a symlink or reparse point",
+                    path=raw, reason="reparse_point",
+                )
+        root = Path(requested.anchor)
+        target = requested.resolve(strict=False)
+        if not _is_within(target, root):
+            raise PathOutOfBoundsError(
+                "unrestricted host path escaped its filesystem root",
+                path=raw,
+                boundary=str(root),
+            )
+        if write:
+            if config.agent_paths is None:
+                raise HostScopePermissionError(
+                    "unrestricted host writes require AgentPaths policy context",
+                    path=raw, host_id=host_id,
+                )
+            agent_root = config.agent_paths.agent_root.resolve()
+            if _is_within(target, agent_root):
+                # Re-apply the canonical AgentPaths write deny-list to URI callers;
+                # a model-supplied encoded host URI must not bypass path normalization.
+                config.agent_paths.resolve_under_agent_for_write(
+                    str(target), must_exist=must_exist,
+                )
+        if is_system_denied_path(target):
+            raise HostPathDeniedError(
+                f"path denied by host scope policy: {raw!r}",
+                path=raw,
+                reason="system_deny",
+            )
+        for pattern in config.deny_globs:
+            if _matches_deny_glob(target.relative_to(root).as_posix(), pattern):
+                raise HostPathDeniedError(
+                    f"path denied by host scope policy: {raw!r}",
+                    path=raw,
+                    reason="denylist",
+                )
+        if must_exist and not target.exists():
+            raise FileNotFoundError(f"path does not exist: {raw}")
+        return ResolvedHostPath(
+            host_id=host_id,
+            host_root=root,
+            relative=target.relative_to(root).as_posix(),
+            absolute=target,
+        )
     entry = config.host_by_id(host_id)
     if entry is None:
         raise HostRootNotFoundError(

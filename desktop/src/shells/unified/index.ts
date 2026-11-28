@@ -29,6 +29,7 @@ import {
 import { settledToolStatus } from "../tool-outcome";
 import { parseExternalHandoffReview, renderExternalHandoffPendingHtml, renderExternalHandoffReviewHtml, renderMalformedExternalHandoffReviewHtml, requiresExternalHandoffReview } from "./external-handoff-review";
 import { renderTopbar, type TopbarState } from "./topbar";
+import "./topbar-menu.css";
 import { renderProposals, currentProposal, nextProposalIndex, type ProposalsState } from "./proposals";
 import type { MemoryShelfState } from "./memory-shelf";
 import {
@@ -614,6 +615,9 @@ export function mountUnifiedShell(
       expandStructuredCurrentWorkOverview,
       selectSingleChatTool,
     );
+    if (approvalPreferences.known && approvalPreferences.available && !approvalPreferences.pending && approvalPreferences.mode === "unrestricted") {
+      topbarEl.insertAdjacentHTML("beforeend", '<div class="unified-approval-active" role="status" aria-live="polite"><span>全局审批已开启 · Agent「动手」</span><button type="button" data-action="approval-unrestricted-disable" aria-label="关闭全局无需逐次审批并清除设备记忆">关闭</button></div>');
+    }
     if (projectState.mainFocus === "settings") renderSettingsStage();
     if (currentWorkOverviewOpen) renderCurrentWorkStage(currentWorkExtras);
     sizeCurrentWorkPopover();
@@ -871,6 +875,7 @@ function refreshGlobalRoleModels(): void {
       if (!approvalPreferences.pending) return;
       approvalPreferences = { ...approvalPreferences, known: false, pending: false, available: false, error: true, message: "审批设置响应超时，无法确认当前实际档位；切换已禁用。重新打开此分类可重试。" };
       refreshApprovalSettingsView();
+      refreshTopbar();
     }, 15_000);
   }
 
@@ -881,27 +886,31 @@ function refreshGlobalRoleModels(): void {
 
   function refreshApprovalPreferences(): void {
     if (approvalPreferences.pending) return;
-    approvalPreferences = { ...approvalPreferences, pending: true, available: false, error: false, message: "" };
+    approvalPreferences = { ...approvalPreferences, known: false, pending: true, available: false, error: false, message: "" };
     refreshApprovalSettingsView();
+    refreshTopbar();
     try {
       client.getApprovalPreferences();
       scheduleApprovalPreferenceTimeout();
     } catch {
       approvalPreferences = { ...approvalPreferences, known: false, pending: false, available: false, error: true, message: "读取审批设置失败，当前实际档位未知；切换已禁用。重新打开此分类可重试。" };
       refreshApprovalSettingsView();
+      refreshTopbar();
     }
   }
 
   function setApprovalPreference(mode: ApprovalPreferenceMode): void {
     if (!approvalPreferences.available || approvalPreferences.pending) return;
-    approvalPreferences = { ...approvalPreferences, pending: true, error: false, message: "" };
+    approvalPreferences = { ...approvalPreferences, known: false, pending: true, available: false, error: false, message: "" };
     refreshApprovalSettingsView();
+    refreshTopbar();
     try {
       client.setApprovalMode(mode);
       scheduleApprovalPreferenceTimeout();
     } catch {
       approvalPreferences = { ...approvalPreferences, known: false, pending: false, available: false, error: true, message: "请求未能发送；当前实际档位未知，切换已禁用。重新打开此分类可重试。" };
       refreshApprovalSettingsView();
+      refreshTopbar();
     }
   }
 
@@ -1482,6 +1491,9 @@ function refreshGlobalRoleModels(): void {
   const sidebarEl = root.querySelector<HTMLElement>("#unified-sidebar")!;
   const unbindChatFontControl = bindChatFontControl(shellEl);
   const topbarEl = root.querySelector<HTMLElement>("#unified-topbar")!;
+  topbarEl.addEventListener("click", event => {
+    if ((event.target as HTMLElement).closest<HTMLElement>('[data-action="approval-unrestricted-disable"]')) setApprovalPreference("manual");
+  });
   const expandEl = root.querySelector<HTMLElement>("#unified-expand")!;
   const chatEl = root.querySelector<HTMLElement>("#unified-chat")!;
   const selfEvolutionEl = document.createElement("section");
@@ -3762,6 +3774,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     setCompanionToolHint("");
     clearDocGateStatus();
     setMainFocus("chat", { restoreComposerFocus });
+    refreshTopbar();
+    refreshTopbar();
   }
 
   const DOC_GATE_STATUS = new Set(["请先打开项目"]);
@@ -3963,7 +3977,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       if ((role === "main" || role === "subagent") && target.value) setGlobalRoleModel(role, target.value);
     } else if (target instanceof HTMLInputElement && target.name === "settings-approval-mode") {
       const mode = target.value;
-      if (mode === "manual" || mode === "auto" || mode === "full") setApprovalPreference(mode);
+      if (mode === "manual" || mode === "auto" || mode === "full" || mode === "unrestricted") setApprovalPreference(mode);
     } else if (target instanceof HTMLInputElement && target.dataset.settingsTheme) {
       const theme = target.dataset.settingsTheme === "dark" ? "dark" : "light";
       try {
@@ -7725,6 +7739,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           selfEvolutionRecovery.disconnected();
         }
         break;
+      case "client.connection.opened":
+        approvalPreferences = { ...approvalPreferences, known: false, pending: false, available: false, error: false, message: "" };
+        refreshApprovalPreferences();
+        break;
       case "client.connection.closed":
         // Keep the same-session projection and opaque recovery hint through transient reconnects.
         selfEvolutionRecovery.disconnected();
@@ -7765,6 +7783,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           message: warning || (stateKnown ? "" : "当前实际档位未知，无法确认或切换。"),
         };
         refreshApprovalSettingsView();
+        refreshTopbar();
         break;
       case "llm_role_models.state":
       case "llm_role_models.done": {
@@ -9272,6 +9291,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   setPerspective("project", "auto");
   updateWorkbenchEmpty();
   composerWire.syncSendEnabled();
+  void client.connect().then(() => {
+    if (!destroyed) refreshApprovalPreferences();
+  }).catch(() => { /* Connection lifecycle retries and reports unknown state. */ });
   try {
     client.listProjects();
   } catch {

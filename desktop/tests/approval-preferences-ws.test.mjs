@@ -17,7 +17,7 @@ function loadClient(Socket, desktopApi = {}) {
       if (name === "../shells/unified/schedule-launch") return { SCHEDULE_PARALLEL_BATCH_MAX: 6 };
       assert.fail(`Unexpected ws.ts test dependency: ${name}`);
     },
-    { myAgentDesktop: desktopApi }, Socket,
+    { myAgentDesktop: desktopApi, setTimeout: () => 1, clearTimeout: () => {} }, Socket,
   );
   return exports.AgentWsClient;
 }
@@ -30,7 +30,7 @@ class Socket {
   send(payload) { this.sent.push(JSON.parse(payload)); }
   close() { this.readyState = 3; this.emit("close", {}); }
 }
-const AVAILABLE_MODES = ["manual", "auto", "full"];
+const AVAILABLE_MODES = ["manual", "auto", "full", "unrestricted"];
 
 test("approval preferences are routed through trusted desktop IPC, never ordinary WebSocket", async () => {
   const calls = [];
@@ -46,7 +46,8 @@ test("approval preferences are routed through trusted desktop IPC, never ordinar
   assert.deepEqual(calls, [["get"], ["set", "auto"]]);
   assert.equal(client.ws.sent.some((event) => event.type.startsWith("approval_preferences.")), false);
   assert.deepEqual(received.map((event) => event.type), ["approval_preferences.state", "approval_preferences.done"]);
-  assert.throws(() => client.setApprovalMode("unrestricted"), /invalid approval mode/);
+  client.setApprovalMode("unrestricted");
+  assert.deepEqual(calls.at(-1), ["set", "unrestricted"]);
   client.destroy();
 });
 
@@ -61,5 +62,16 @@ test("approval preference state and done events are forwarded only with valid co
   socket.emit("message", { data: JSON.stringify({ type: "approval_preferences.state", ...base, approval_mode: "unrestricted" }) });
   socket.emit("message", { data: JSON.stringify({ type: "approval_preferences.done", status: "rejected", approval_mode: "manual", saved_approval_mode: "manual", available_modes: AVAILABLE_MODES, message: "保存失败" }) });
   assert.deepEqual(received.filter((event) => event.type.startsWith("approval_preferences.")), []);
+  client.destroy();
+});
+
+
+test("WebSocket lifecycle reports initial connection readiness and disconnect to mounted listeners", async () => {
+  const Client = loadClient(Socket), client = new Client("127.0.0.1", 8765), received = [];
+  client.onEvent(event => received.push(event.type));
+  await client.connect();
+  assert.deepEqual(received, ["client.connection.opened"]);
+  client.ws.close();
+  assert.deepEqual(received, ["client.connection.opened", "client.connection.closed"]);
   client.destroy();
 });

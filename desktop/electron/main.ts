@@ -1793,13 +1793,13 @@ ipcMain.handle("approval-preferences:get", async (event): Promise<ApprovalPrefer
 });
 ipcMain.handle("approval-preferences:set", async (event, rawMode: unknown): Promise<ApprovalPreferencesPayload> => serializeApprovalPreferenceChange(async () => {
   if (!assertShellDevWorkbenchSender(event)) throw new Error("审批设置仅允许可信工作台主页面修改");
-  if (rawMode !== "manual" && rawMode !== "auto" && rawMode !== "full") throw new Error("审批档位无效");
+  if (rawMode !== "manual" && rawMode !== "auto" && rawMode !== "full" && rawMode !== "unrestricted") throw new Error("审批档位无效");
   const control = approvalControl;
   if (!control) return unavailableApprovalPreferences("当前 sidecar 未提供可信审批控制接口，无法确认当前实际审批档位；切换已禁用。");
   const mode = rawMode as ApprovalPreferenceMode;
   const description = mode === "manual" ? "恢复所有操作均需逐项确认"
     : mode === "auto" ? "启用受限的自动审批；勾选后才会在本设备重启后沿用，直到切回手动审批。"
-      : "启用完整自动审批：命令可能删除文件、访问网络或密钥，并越过项目目录与专用工具保护。勾选后此设备、本工作目录会在重启后沿用，直到切回手动审批。";
+      : mode === "full" ? "启用项目内命令自动放行：命令可能删除文件、访问网络或密钥。仅在已绑定项目且动手意图时生效。" : "启用全局无需逐次审批：在 Agent 模式且意图为「动手」时，普通工具操作不再逐项确认；特定高风险工具仍由后端硬性拦截。可跳过审批的操作仍可能删除数据、访问网络或密钥。只有一次明确高风险确认后才启用；勾选记住设备会在重启后尝试恢复此授权。";
   const parent = workbenchWindow;
   if (!parent || parent.isDestroyed()) return unavailableApprovalPreferences("工作台窗口已关闭，设置未更改。");
   const dialogOwner = sidecar;
@@ -1807,7 +1807,7 @@ ipcMain.handle("approval-preferences:set", async (event, rawMode: unknown): Prom
   const rememberAllowed = mode !== "manual" && !!dialogOwner && !!dialogRoot && rememberEligibleForRoot(dialogRoot, dialogOwner);
   const answer = await dialog.showMessageBox(parent, {
     type: "warning", title: "确认更改审批设置",
-    message: `是否将审批设置切换为“${mode}”？`, detail: `${description}。只有点击“确认切换”后才会保存。`,
+    message: mode === "unrestricted" ? "是否启用全局无需逐次审批？" : `是否将审批设置切换为“${mode}”？`, detail: `${description}。只有点击“确认切换”后才会保存。`,
     buttons: ["确认切换", "取消"], defaultId: 1, cancelId: 1, noLink: true,
     ...(rememberAllowed ? { checkboxLabel: "记住此设备（重启后自动沿用）", checkboxChecked: false } : {}),
   });
@@ -1856,7 +1856,7 @@ ipcMain.handle("approval-preferences:set", async (event, rawMode: unknown): Prom
   return applied;
 }));
 function unavailableApprovalPreferences(message: string): ApprovalPreferencesPayload {
-  return { type: "approval_preferences.done", status: "rejected", approval_mode: "manual", saved_approval_mode: "manual", available_modes: ["manual", "auto", "full"], state_known: false, message };
+  return { type: "approval_preferences.done", status: "rejected", approval_mode: "manual", saved_approval_mode: "manual", available_modes: ["manual", "auto", "full", "unrestricted"], state_known: false, message };
 }
 const legacySandboxLaneIpc = createTrustedLegacyLaneHandlers({
   isTrusted: (event: IpcMainInvokeEvent) => Boolean(legacySessionWorkbenchOrigin)

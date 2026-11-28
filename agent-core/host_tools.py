@@ -151,6 +151,12 @@ def _resolve_host_endpoints(
     source_write: bool = False,
 ) -> tuple[ResolvedHostPath, ResolvedHostPath]:
     config = load_host_scope(paths)
+    from approval_preferences import load_approval_preferences
+    if load_approval_preferences(paths) == "unrestricted":
+        from host_text import normalize_host_path_arg
+
+        source_arg = normalize_host_path_arg(paths, source_arg, write=source_write)
+        dest_arg = normalize_host_path_arg(paths, dest_arg, write=True)
     if source_arg.strip().lower().startswith("host:"):
         source = resolve_host_path(
             _host_uri(source_arg),

@@ -371,6 +371,10 @@ class AgentPaths:
                 if _is_within(resolved, root.path.resolve())
             ]
             if not roots:
+                from approval_preferences import load_approval_preferences
+                if load_approval_preferences(self) == "unrestricted":
+                    from host_text import normalize_host_path_arg
+                    return normalize_host_path_arg(self, str(resolved), write=False)
                 raise agent_error
 
             # Prefer the most specific registered root if host roots overlap.

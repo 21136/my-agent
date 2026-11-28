@@ -52,7 +52,7 @@ def test_preferences_default_to_manual_and_get_contract(paths):
         "status": "ok",
         "approval_mode": "manual",
         "saved_approval_mode": "manual",
-        "available_modes": ["manual", "auto", "full"],
+        "available_modes": ["manual", "auto", "full", "unrestricted"],
     }
 
 
@@ -67,13 +67,89 @@ def test_set_is_validated_and_durably_persisted(paths):
     assert stored == {"format": 1, "approval_mode": "auto"}
     assert load_approval_preferences(paths) == "auto"
 
-    rejected = dispatch_approval_preferences_message(paths, {
+    accepted_unrestricted = dispatch_approval_preferences_message(paths, {
         "type": "approval_preferences.set", "approval_mode": "unrestricted",
     })[0]
-    assert rejected["status"] == "rejected"
-    assert rejected["approval_mode"] == "auto"
-    assert load_approval_preferences(paths) == "auto"
-    assert APPROVAL_MODES == ("manual", "auto", "full")
+    assert accepted_unrestricted["status"] == "ok"
+    assert accepted_unrestricted["approval_mode"] == "unrestricted"
+    assert load_approval_preferences(paths) == "unrestricted"
+    assert APPROVAL_MODES == ("manual", "auto", "full", "unrestricted")
+
+
+def test_unrestricted_is_an_independent_process_authorized_mode(paths):
+    response = dispatch_approval_preferences_message(paths, {
+        "type": "approval_preferences.set", "approval_mode": "unrestricted",
+    })[0]
+    assert response["status"] == "ok"
+    assert response["approval_mode"] == "unrestricted"
+    assert response["available_modes"] == ["manual", "auto", "full", "unrestricted"]
+    assert load_approval_preferences(paths) == "unrestricted"
+    assert json.loads((paths.data / "approval_preferences.json").read_text()) == {
+        "format": 1, "approval_mode": "unrestricted",
+    }
+    dispatch_approval_preferences_message(paths, {
+        "type": "approval_preferences.set", "approval_mode": "manual",
+    })
+    assert load_approval_preferences(paths) == "manual"
+
+
+def test_unrestricted_executor_uses_process_mode_and_preserves_external_confirms(paths):
+    from dataclasses import replace
+    from tools.executor import ExecutorSession, ToolExecutor
+    from tools.registry import ToolRegistry
+    with temporary_agent_paths(copy_tool_dirs=("common/run_command", "coding/search_replace")) as isolated:
+        registry = ToolRegistry.load(isolated)
+        executor = ToolExecutor(registry=registry, session=ExecutorSession(
+            approval_mode="unrestricted", active_shell="unified", turn_mode="agent",
+        ))
+        builtin = registry.get_builtin("run_evolved")
+        local = registry.get_evolved("run_command")
+        assert builtin and local
+        external = replace(local, name="http_request")
+        local_args = {"tool_name": "run_command", "arguments": {
+            "command": "python script.py", "working_dir": "..",
+        }}
+        external_args = {"tool_name": "http_request", "arguments": {
+            "url": "https://example.invalid", "method": "POST",
+        }}
+        assert executor._approval_mode_confirmation_source(
+            builtin, local, local_args, tool_name="run_evolved",
+        ) == ""
+        dispatch_approval_preferences_message(isolated, {
+            "type": "approval_preferences.set", "approval_mode": "unrestricted",
+        })
+        assert executor._approval_mode_confirmation_source(
+            builtin, local, local_args, tool_name="run_evolved",
+        ) == "approval_mode_unrestricted"
+        assert executor._approval_mode_confirmation_source(
+            builtin, external, external_args, tool_name="run_evolved",
+        ) == "approval_mode_unrestricted"
+        assert executor._approval_mode_confirmation_source(
+            registry.get_builtin("search_past_dialogue"), None,
+            {"query": "recent topic"}, tool_name="search_past_dialogue",
+        ) == "approval_mode_unrestricted"
+        search_replace = registry.get_evolved("search_replace")
+        assert search_replace is not None
+        sensitive_replace = {"tool_name": "search_replace", "arguments": {
+            "paths": ["workspace/.env"], "find": "secret", "replacement": "masked",
+        }}
+        assert executor._approval_mode_confirmation_source(
+            builtin, search_replace, sensitive_replace, tool_name="run_evolved",
+        ) == ""
+        for legacy_mode in ("auto", "full"):
+            dispatch_approval_preferences_message(isolated, {
+                "type": "approval_preferences.set", "approval_mode": legacy_mode,
+            })
+            assert executor._approval_mode_confirmation_source(
+                registry.get_builtin("search_past_dialogue"), None,
+                {"query": "recent topic"}, tool_name="search_past_dialogue",
+            ) == ""
+        dispatch_approval_preferences_message(isolated, {
+            "type": "approval_preferences.set", "approval_mode": "manual",
+        })
+        assert executor._approval_mode_confirmation_source(
+            builtin, local, local_args, tool_name="run_evolved",
+        ) == ""
 
 
 def test_corrupt_preference_fails_closed_and_explicit_set_repairs(paths):
@@ -160,7 +236,7 @@ def test_websocket_route_exposes_and_updates_global_approval_mode(paths):
     ]
     assert events[0]["approval_mode"] == "manual"
     assert events[0]["saved_approval_mode"] == "manual"
-    assert events[0]["available_modes"] == ["manual", "auto", "full"]
+    assert events[0]["available_modes"] == ["manual", "auto", "full", "unrestricted"]
     assert events[1]["status"] == "rejected"
     assert events[1]["approval_mode"] == "manual"
     assert events[1]["saved_approval_mode"] == "manual"
@@ -612,3 +688,14 @@ def test_full_mode_does_not_need_a_separate_single_turn_grant_but_requires_execu
     assert approval_mode_allows(**common)
     assert not approval_mode_allows(**{**common, "turn_mode": "ask"})
     assert not approval_mode_allows(**{**common, "work_intent": "read_only"})
+
+
+def test_unrestricted_covers_external_and_paid_tool_confirmation_labels():
+    common = dict(
+        mode="unrestricted", project_id="", project_root="", active_shell="unified",
+        work_intent="execute", task_scope="", turn_mode="agent",
+    )
+    for tool in ("git_push", "http_request", "generate_image", "generate_video", "download_image", "gh_pr"):
+        assert approval_mode_allows(**common, tool_name=tool), tool
+    assert not approval_mode_allows(**{**common, "turn_mode": "ask"}, tool_name="git_push")
+    assert not approval_mode_allows(**{**common, "work_intent": "read_only"}, tool_name="http_request")

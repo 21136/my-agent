@@ -120,6 +120,7 @@ def run(
     cancel_event: threading.Event | None = None,
     current_project_id: str = "",
     confirmation_binding: dict[str, Any] | None = None,
+    unrestricted_host_access: bool = False,
 ) -> ToolResult:
     """Invoke an evolved tool script with JSON stdin; wrap stdout in ToolResult."""
     _ = paths
@@ -197,15 +198,27 @@ def run(
         )
 
     try:
-        inner = execute_evolved_tool(
-            tool,
-            tool_args,
-            dry_run=dry_run,
-            dry_run_explicit=dry_run_explicit,
-            cancel_event=cancel_event,
-            bound_project_id=current_project_id,
-            trusted_binding=(confirmation_binding if tool.name == "download_image" else None),
-        )
+        inner = None
+        if (tool.name in {"copy_move", "host_copy_move"} and unrestricted_host_access
+                and any(str(tool_args.get(key, "")).strip().lower().startswith("host:unrestricted/")
+                        for key in ("source", "dest", "destination"))):
+            from host_tools import run_host_copy_move
+            direct_payload = dict(tool_args)
+            if dry_run_explicit:
+                # Match execute_evolved_tool: the wrapper's effective dry_run value
+                # is authoritative over any conflicting nested tool argument.
+                direct_payload["dry_run"] = dry_run
+            inner = run_host_copy_move(direct_payload, paths=paths or registry.agent_paths)
+        if inner is None:
+            inner = execute_evolved_tool(
+                tool,
+                tool_args,
+                dry_run=dry_run,
+                dry_run_explicit=dry_run_explicit,
+                cancel_event=cancel_event,
+                bound_project_id=current_project_id,
+                trusted_binding=(confirmation_binding if tool.name == "download_image" else None),
+            )
     except _EvolvedCancelledError:
         return _fail(
             f"tool {tool.name} cancelled",

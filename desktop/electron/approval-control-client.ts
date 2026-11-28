@@ -1,6 +1,6 @@
 import http from "node:http";
 
-export type ApprovalPreferenceMode = "manual" | "auto" | "full";
+export type ApprovalPreferenceMode = "manual" | "auto" | "full" | "unrestricted";
 export type ApprovalPreferencesPayload = {
   type: "approval_preferences.state" | "approval_preferences.done";
   status: "ok" | "rejected";
@@ -13,7 +13,7 @@ export type ApprovalPreferencesPayload = {
 export type ApprovalControlBootstrap = { port: number; token: string };
 
 const SECRET = /^[0-9a-f]{64}$/;
-const MODES = ["manual", "auto", "full"] as const;
+const MODES = ["manual", "auto", "full", "unrestricted"] as const;
 
 export function parseApprovalControlBootstrap(value: unknown): ApprovalControlBootstrap | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -32,8 +32,8 @@ function validPayload(value: unknown, eventType: ApprovalPreferencesPayload["typ
     && MODES.includes(item.approval_mode as ApprovalPreferenceMode)
     && MODES.includes(item.saved_approval_mode as ApprovalPreferenceMode)
     && (item.state_known === undefined || typeof item.state_known === "boolean")
-    && Array.isArray(modes) && modes.length === 3
-    && MODES.every((mode) => modes.includes(mode))
+    && Array.isArray(modes) && modes.length === 4 && new Set(modes).size === 4
+    && MODES.length === 4 && MODES.every((mode) => modes.includes(mode))
     && Object.keys(item).every((key) => ["type", "status", "state_known", "approval_mode", "saved_approval_mode", "available_modes", "message"].includes(key))
     && (item.message === undefined || typeof item.message === "string");
 }

@@ -57,8 +57,8 @@ export function createBrowserDesktopApi(config: BrowserDesktopBridgeConfig) {
   return {
     getSidecar: async () => ({ host: config.host, port: config.port }),
     getSessionLaneCapabilities: async () => ({ legacySessionLanes: false }),
-    getApprovalPreferences: async () => ({ type: "approval_preferences.state" as const, status: "rejected" as const, state_known: false, approval_mode: "manual" as const, saved_approval_mode: "manual" as const, available_modes: ["manual", "auto", "full"] as ("manual" | "auto" | "full")[], message: "浏览器预览不提供审批设置授权；请在可信 Electron 工作台中操作。" }),
-    setApprovalMode: async () => ({ type: "approval_preferences.done" as const, status: "rejected" as const, approval_mode: "manual" as const, saved_approval_mode: "manual" as const, available_modes: ["manual", "auto", "full"] as ("manual" | "auto" | "full")[], message: "浏览器预览不提供审批设置授权；请在可信 Electron 工作台中操作。" }),
+    getApprovalPreferences: async () => ({ type: "approval_preferences.state" as const, status: "rejected" as const, state_known: false, approval_mode: "manual" as const, saved_approval_mode: "manual" as const, available_modes: ["manual", "auto", "full", "unrestricted"] as ("manual" | "auto" | "full" | "unrestricted")[], message: "浏览器预览不提供审批设置授权；请在可信 Electron 工作台中操作。" }),
+    setApprovalMode: async () => ({ type: "approval_preferences.done" as const, status: "rejected" as const, approval_mode: "manual" as const, saved_approval_mode: "manual" as const, available_modes: ["manual", "auto", "full", "unrestricted"] as ("manual" | "auto" | "full" | "unrestricted")[], message: "浏览器预览不提供审批设置授权；请在可信 Electron 工作台中操作。" }),
     setEvolutionConversationId: async () => false,
     onSessionControl: () => () => undefined,
     switchToCli: async () => { throw new Error("This action is only available in Electron"); },

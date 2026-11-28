@@ -2,7 +2,7 @@ import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, ren
 import path from "node:path";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
-export type ApprovalRememberMode = "auto" | "full";
+export type ApprovalRememberMode = "auto" | "full" | "unrestricted";
 export type ApprovalRememberIdentity = { root: string; dataPath: string; profile: string; userDataPath: string };
 type Grant = { version: 1; identity: string; mode: ApprovalRememberMode };
 type SafeStorage = { isEncryptionAvailable(): boolean; encryptString(value: string): Buffer; decryptString(value: Buffer): string };
@@ -19,7 +19,7 @@ function identityDigest(identity: ApprovalRememberIdentity): string {
   const material = JSON.stringify({ root: canonical(identity.root), dataPath: canonical(identity.dataPath), profile: identity.profile, userDataPath: canonical(identity.userDataPath) });
   return createHash("sha256").update(material).digest("hex");
 }
-function validMode(value: unknown): value is ApprovalRememberMode { return value === "auto" || value === "full"; }
+function validMode(value: unknown): value is ApprovalRememberMode { return value === "auto" || value === "full" || value === "unrestricted"; }
 
 export function createApprovalModeRemember(options: { safeStorage: SafeStorage; userDataPath: string; platform: string }) {
   const protectedStorageAvailable = () => options.platform === "win32" && options.safeStorage.isEncryptionAvailable();

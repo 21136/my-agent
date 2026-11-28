@@ -15,7 +15,7 @@ export type LlmModelListItem = {
 };
 
 export type LlmRoleModelPreferences = { main: string; subagent: string };
-export type ApprovalPreferenceMode = "manual" | "auto" | "full";
+export type ApprovalPreferenceMode = "manual" | "auto" | "full" | "unrestricted";
 type SidecarConnectionInfo = { host: string; port: number; autoToken?: string };
 const SELF_EVOLUTION_AUTO_TOKEN_RE = /^[0-9a-f]{64}$/;
 function autoTokenForEndpoint(host: string, token: unknown): string | undefined {
@@ -279,6 +279,7 @@ export type ServerEvent =
   | { type: "self_evolution.snapshot.unavailable"; request_id: string; task_id: string; session_id: string }
   | LlmRoleModelsEvent
   | { type: "client.connection.closed" }
+  | { type: "client.connection.opened" }
   | { type: "user.message.persisted"; session_id: string; request_id: string }
   | { type: "chat.start"; request_id: string; work_run_id: string; session_id: string }
   | { type: "chat.delta"; request_id: string; work_run_id: string; session_id: string; text: string }
@@ -1316,7 +1317,8 @@ export class AgentWsClient {
       // snapshot after its event handler is mounted.
       try {
         this.send({ type: "terminal.list" });
-        settle();
+        settle()
+        for (const handler of this.handlers) handler({ type: "client.connection.opened" });
       } catch (error) {
         settle(error instanceof Error ? error : new Error(String(error)));
       }
@@ -1327,7 +1329,7 @@ export class AgentWsClient {
       try {
         const data = JSON.parse(String(ev.data)) as ServerEvent;
         if (data && typeof data === "object" && "type" in data) {
-          if (data.type === "client.connection.closed") return; // internal notification cannot arrive from server
+          if (data.type === "client.connection.closed" || data.type === "client.connection.opened") return; // internal lifecycle events cannot arrive from server
           if (data.type === "session.history" && data.session_id !== undefined
             && data.session_id !== this.currentConversationId) return;
           if (data.type === "user.message.persisted" && (
@@ -1339,12 +1341,12 @@ export class AgentWsClient {
           )) return;
           if ((data.type === "approval_preferences.state" || data.type === "approval_preferences.done") && (
             (data.status !== "ok" && data.status !== "rejected")
-            || !["manual", "auto", "full"].includes(data.approval_mode)
-            || !["manual", "auto", "full"].includes(data.saved_approval_mode)
+            || !["manual", "auto", "full", "unrestricted"].includes(data.approval_mode)
+            || !["manual", "auto", "full", "unrestricted"].includes(data.saved_approval_mode)
             || !Array.isArray(data.available_modes)
-            || data.available_modes.length !== 3
-            || new Set(data.available_modes).size !== 3
-            || !["manual", "auto", "full"].every(mode => data.available_modes.includes(mode as ApprovalPreferenceMode))
+            || data.available_modes.length !== 4
+            || new Set(data.available_modes).size !== 4
+            || !["manual", "auto", "full", "unrestricted"].every(mode => data.available_modes.includes(mode as ApprovalPreferenceMode))
             || Object.keys(data).some(key => !["type", "status", "approval_mode", "saved_approval_mode", "available_modes", "message"].includes(key))
             || (data.message !== undefined && typeof data.message !== "string")
           )) return;
@@ -1432,7 +1434,9 @@ export class AgentWsClient {
     this.scheduleDispatchPending.clear();
       settle(new Error("WebSocket closed before connection opened"));
       if (this.destroyed) return;
+      const hadConversation = Boolean(this.currentConversationId);
       this.updateEvolutionConversationId(null);
+      if (!hadConversation) for (const handler of this.handlers) handler({ type: "client.connection.closed" });
       this.scheduleReconnect();
     });
     return promise;
@@ -2587,16 +2591,16 @@ export class AgentWsClient {
     const api = window.myAgentDesktop?.getApprovalPreferences;
     if (!api) throw new Error("trusted Electron approval control is unavailable");
     void api().then((event) => this.handlers.forEach((handler) => handler(event))).catch(() => {
-      this.handlers.forEach((handler) => handler({ type: "approval_preferences.state", status: "rejected", state_known: false, approval_mode: "manual", saved_approval_mode: "manual", available_modes: ["manual", "auto", "full"], message: "可信审批控制接口不可用；当前实际审批档位未知，切换已禁用，请重新打开设置重试。" }));
+      this.handlers.forEach((handler) => handler({ type: "approval_preferences.state", status: "rejected", state_known: false, approval_mode: "manual", saved_approval_mode: "manual", available_modes: ["manual", "auto", "full", "unrestricted"], message: "可信审批控制接口不可用；当前实际审批档位未知，切换已禁用，请重新打开设置重试。" }));
     });
   }
 
   setApprovalMode(mode: ApprovalPreferenceMode): void {
-    if (mode !== "manual" && mode !== "auto" && mode !== "full") throw new Error("invalid approval mode");
+    if (mode !== "manual" && mode !== "auto" && mode !== "full" && mode !== "unrestricted") throw new Error("invalid approval mode");
     const api = window.myAgentDesktop?.setApprovalMode;
     if (!api) throw new Error("trusted Electron approval control is unavailable");
     void api(mode).then((event) => this.handlers.forEach((handler) => handler(event))).catch(() => {
-      this.handlers.forEach((handler) => handler({ type: "approval_preferences.done", status: "rejected", approval_mode: "manual", saved_approval_mode: "manual", available_modes: ["manual", "auto", "full"], message: "可信审批控制接口不可用；设置结果未能确认，当前实际档位未知，切换已禁用，请重新打开设置重试。" }));
+      this.handlers.forEach((handler) => handler({ type: "approval_preferences.done", status: "rejected", approval_mode: "manual", saved_approval_mode: "manual", available_modes: ["manual", "auto", "full", "unrestricted"], message: "可信审批控制接口不可用；设置结果未能确认，当前实际档位未知，切换已禁用，请重新打开设置重试。" }));
     });
   }
 

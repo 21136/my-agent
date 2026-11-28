@@ -66,11 +66,11 @@ test('models section accurately scopes approval and preserves a manual reset', a
   assert.match(defaultHtml, /data-approval-mode="manual"[^>]*checked/);
   assert.match(defaultHtml, /data-action="settings-approval-reset"/);
   assert.match(defaultHtml, /技术说明/);
-  assert.match(defaultHtml, /不是沙箱/);
+  assert.match(defaultHtml, /不等于沙箱/);
   assert.match(defaultHtml, /run_command/);
   assert.doesNotMatch(defaultHtml, /settings-approval-shell-warning/);
-  assert.match(defaultHtml, /终端命令可能在项目外/);
-  assert.match(defaultHtml, /不会限制终端命令/);
+  assert.match(defaultHtml, /终端命令可能访问网络或密钥、删除数据/);
+  assert.match(defaultHtml, /后端保留特定高风险工具的硬性拦截/);
   assert.doesNotMatch(defaultHtml, /项目外路径.*仍按原规则拦截/);
   const fullHtml = p.renderSettingsPane({...data,section:'models',approvalPolicy:{mode:'full',savedMode:'auto',pending:false,available:true,error:false}});
   assert.match(fullHtml, /data-approval-mode="full"[^>]*checked/);
@@ -78,7 +78,7 @@ test('models section accurately scopes approval and preserves a manual reset', a
   assert.doesNotMatch(fullHtml, /重启后回到默认逐项确认/);
   assert.match(fullHtml, /不要求单独任务范围/);
   assert.match(fullHtml, /普通终端命令可自动放行/);
-  assert.match(fullHtml, /终端命令可能在项目外/);
+  assert.match(fullHtml, /终端命令可能访问网络或密钥、删除数据/);
   assert.match(defaultHtml, /默认逐项确认/);
   assert.match(defaultHtml, /范围内的自动放行/);
   assert.match(fullHtml, /data-action="settings-approval-apply-saved"/);
@@ -98,6 +98,18 @@ test('models section accurately scopes approval and preserves a manual reset', a
   assert.match(invalidHtml, /data-approval-mode="manual"[^>]*checked/);
 });
 
+test('unrestricted approval is opt-in and unknown state is never displayed as effective', async () => {
+  const p = await panel();
+  const unknown = p.renderSettingsPane({...data,section:'models',approvalPolicy:{mode:'manual',known:false,pending:false,available:false,error:true,message:'状态未知'}});
+  assert.match(unknown,/全局无需逐次审批/);
+  assert.doesNotMatch(unknown,/settings-approval-unrestricted-warning/);
+  assert.doesNotMatch(unknown,/data-approval-mode="manual"[^>]*checked/);
+  const enabled = p.renderSettingsPane({...data,section:'models',approvalPolicy:{mode:'unrestricted',savedMode:'unrestricted',known:true,pending:false,available:true,error:false}});
+  assert.match(enabled,/data-approval-mode="unrestricted"[^>]*checked/);
+  assert.match(enabled,/role="alert"><strong>全局无需逐次审批已生效/);
+  assert.match(enabled,/最高风险 · 全局授权/);
+});
+
 test('saved approval tier explains native remember opt-in and reset without claiming automatic persistence', async () => {
   const p = await panel();
   const html = p.renderSettingsPane({...data,section:'models',approvalPolicy:{mode:'full',savedMode:'auto',pending:false,available:true,error:false}});
@@ -107,7 +119,7 @@ test('saved approval tier explains native remember opt-in and reset without clai
   assert.match(html, /恢复默认/);
   assert.doesNotMatch(html, /重启后回到默认逐项确认/);
   assert.match(html, /项目内命令自动放行/);
-  assert.match(html, /终端命令可能在项目外读写文件、访问网络或使用密钥/);
+  assert.match(html, /终端命令可能访问网络或密钥、删除数据/);
 
   const alreadyEffective = p.renderSettingsPane({...data,section:'models',approvalPolicy:{mode:'auto',savedMode:'auto',pending:false,available:true,error:false}});
   assert.doesNotMatch(alreadyEffective, /data-action="settings-approval-apply-saved"/);
@@ -154,7 +166,7 @@ test('approval settings use trusted Electron IPC with security rejection and set
   const browserBridge = readFileSync(new URL('../src/browser-desktop-bridge.ts', import.meta.url), 'utf8');
 
   assert.match(preload, /getApprovalPreferences: \(\) => ipcRenderer\.invoke\("approval-preferences:get"\)/);
-  assert.match(preload, /setApprovalMode: \(mode: "manual" \| "auto" \| "full"\) => ipcRenderer\.invoke\("approval-preferences:set", mode\)/);
+  assert.match(preload, /setApprovalMode: \(mode: "manual" \| "auto" \| "full" \| "unrestricted"\) => ipcRenderer\.invoke\("approval-preferences:set", mode\)/);
   const getStart = main.indexOf('ipcMain.handle("approval-preferences:get"');
   const setStart = main.indexOf('ipcMain.handle("approval-preferences:set"');
   const unavailableStart = main.indexOf('function unavailableApprovalPreferences', setStart);
@@ -165,7 +177,7 @@ test('approval settings use trusted Electron IPC with security rejection and set
   assert.match(getHandler, /审批设置仅允许可信工作台主页面读取/);
   assert.match(setHandler, /assertShellDevWorkbenchSender\(event\)/);
   assert.match(setHandler, /审批设置仅允许可信工作台主页面修改/);
-  assert.match(setHandler, /rawMode !== "manual" && rawMode !== "auto" && rawMode !== "full"/);
+  assert.match(setHandler, /rawMode !== "manual" && rawMode !== "auto" && rawMode !== "full" && rawMode !== "unrestricted"/);
   assert.match(setHandler, /审批档位无效/);
   assert.match(setHandler, /dialog\.showMessageBox\(parent/);
   assert.match(setHandler, /buttons: \["确认切换", "取消"\], defaultId: 1, cancelId: 1/);

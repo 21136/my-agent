@@ -13,7 +13,7 @@ REPO = CORE.parent
 if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
 
-from host_scope import add_host_root, empty_host_scope, save_host_scope
+from host_scope import add_host_root, empty_host_scope, load_host_scope, save_host_scope
 from paths import AgentPaths
 from tools.builtin import read_file
 from tools.executor import ExecutorSession, ToolExecutor
@@ -380,3 +380,264 @@ def test_cancel_during_confirmation_prevents_host_patch(host_workspace):
 
     assert not result.ok
     assert target.read_bytes() == original
+
+
+def test_unrestricted_resolves_unregistered_absolute_host_path(host_workspace):
+    from approval_preferences import dispatch_approval_preferences_message
+
+    paths, _host = host_workspace
+    host = paths.agent_root.parent / "separate-unregistered-host"
+    host.mkdir()
+    target = host / "unregistered.txt"
+    target.write_text("local data\n", encoding="utf-8")
+    dispatch_approval_preferences_message(paths, {
+        "type": "approval_preferences.set", "approval_mode": "unrestricted",
+    })
+    config = load_host_scope(paths)
+    config.deny_globs = []
+    config.system_deny = False
+    save_host_scope(paths, config)
+
+    uri = normalize_host_path_arg(paths, str(target), write=True)
+    resolved = resolve_host_text_path(paths, uri, write=True, must_exist=True)
+
+    assert resolved.absolute == target.resolve()
+    assert resolved.host_id == "unrestricted"
+
+
+def test_unrestricted_explicit_uri_rejects_symlink_and_revocation(host_workspace, tmp_path):
+    import base64
+    import pytest
+    from approval_preferences import dispatch_approval_preferences_message
+    from host_scope import HostScopePermissionError, resolve_host_path
+
+    paths, _host = host_workspace
+    dispatch_approval_preferences_message(paths, {
+        "type": "approval_preferences.set", "approval_mode": "unrestricted",
+    })
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    link = paths.agent_root / "outside-link"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation is unavailable")
+
+    encoded = base64.urlsafe_b64encode(str(link).encode()).decode().rstrip("=")
+    config = load_host_scope(paths)
+    with pytest.raises(PermissionError, match="symlink|reparse"):
+        resolve_host_path(f"host:unrestricted/{encoded}", config=config, must_exist=True)
+
+    dispatch_approval_preferences_message(paths, {
+        "type": "approval_preferences.set", "approval_mode": "manual",
+    })
+    with pytest.raises(HostScopePermissionError):
+        resolve_host_path(f"host:unrestricted/{encoded}", config=config, must_exist=True)
+
+
+def test_unrestricted_system_paths_cannot_be_enabled_by_config(host_workspace, monkeypatch):
+    import base64
+    import pytest
+    import host_scope
+    from approval_preferences import dispatch_approval_preferences_message
+
+    paths, _host = host_workspace
+    dispatch_approval_preferences_message(paths, {
+        "type": "approval_preferences.set", "approval_mode": "unrestricted",
+    })
+    config = load_host_scope(paths)
+    config.system_deny = False
+    config.deny_globs = []
+    monkeypatch.setattr(host_scope, "is_system_denied_path", lambda _path: True)
+    target = paths.agent_root.parent / "ordinary.txt"
+    token = base64.urlsafe_b64encode(str(target).encode()).decode().rstrip("=")
+    with pytest.raises(host_scope.HostPathDeniedError) as exc:
+        host_scope.resolve_host_path(f"host:unrestricted/{token}", config=config)
+    assert exc.value.reason == "system_deny"
+
+
+def test_unrestricted_absolute_agent_path_keeps_agentpaths_classification(host_workspace):
+    from approval_preferences import dispatch_approval_preferences_message
+
+    paths, _host = host_workspace
+    dispatch_approval_preferences_message(paths, {
+        "type": "approval_preferences.set", "approval_mode": "unrestricted",
+    })
+    sensitive = paths.agent_root / ".env"
+    uri = normalize_host_path_arg(paths, str(sensitive), write=True)
+    assert not uri.startswith("host:unrestricted/")
+
+
+def test_unrestricted_explicit_uri_rejects_parent_traversal_and_revokes(host_workspace):
+    import base64
+    import pytest
+    from approval_preferences import dispatch_approval_preferences_message
+    from host_scope import HostScopePermissionError, PathOutOfBoundsError, resolve_host_path
+
+    paths, _host = host_workspace
+    dispatch_approval_preferences_message(paths, {
+        "type": "approval_preferences.set", "approval_mode": "unrestricted",
+    })
+    config = load_host_scope(paths)
+    config.deny_globs = []
+    target = paths.agent_root / "folder" / ".." / "outside.txt"
+    token = base64.urlsafe_b64encode(str(target).encode()).decode().rstrip("=")
+    with pytest.raises(PathOutOfBoundsError, match="parent traversal"):
+        resolve_host_path(f"host:unrestricted/{token}", config=config)
+
+    valid = paths.agent_root.parent / "outside.txt"
+    token = base64.urlsafe_b64encode(str(valid).encode()).decode().rstrip("=")
+    assert resolve_host_path(f"host:unrestricted/{token}", config=config).absolute == valid
+    dispatch_approval_preferences_message(paths, {
+        "type": "approval_preferences.set", "approval_mode": "manual",
+    })
+    with pytest.raises(HostScopePermissionError):
+        resolve_host_path(f"host:unrestricted/{token}", config=config)
+
+
+def test_unrestricted_explicit_uri_cannot_write_agent_sensitive_path(host_workspace):
+    import base64
+    import pytest
+    from approval_preferences import dispatch_approval_preferences_message
+    from paths import PathDeniedForWriteError
+    from host_scope import resolve_host_path
+
+    paths, _host = host_workspace
+    dispatch_approval_preferences_message(paths, {
+        "type": "approval_preferences.set", "approval_mode": "unrestricted",
+    })
+    sensitive = paths.agent_root / ".env"
+    token = base64.urlsafe_b64encode(str(sensitive).encode()).decode().rstrip("=")
+    config = load_host_scope(paths)
+    config.deny_globs = []  # isolate AgentPaths hard write protection from the host denylist
+    with pytest.raises(PathDeniedForWriteError):
+        resolve_host_path(f"host:unrestricted/{token}", config=config, write=True)
+
+
+def test_executor_unrestricted_copy_move_between_unregistered_absolute_paths(tmp_path):
+    from approval_preferences import dispatch_approval_preferences_message
+    from tests.isolation_helpers import temporary_agent_paths
+    from tools.executor import ExecutorSession, ToolExecutor
+    from tools.registry import ToolRegistry
+
+    source_dir = tmp_path / "external-source"
+    dest_dir = tmp_path / "external-destination"
+    source_dir.mkdir()
+    dest_dir.mkdir()
+    source = source_dir / "payload.txt"
+    copied = dest_dir / "copied.txt"
+    moved = dest_dir / "moved.txt"
+    source.write_text("payload", encoding="utf-8")
+    confirmations = []
+    with temporary_agent_paths(copy_tool_dirs=("common/copy_move",)) as paths:
+        dispatch_approval_preferences_message(paths, {
+            "type": "approval_preferences.set", "approval_mode": "unrestricted",
+        })
+        config = load_host_scope(paths)
+        config.deny_globs = []
+        save_host_scope(paths, config)
+        registry = ToolRegistry.load(paths)
+        executor = ToolExecutor(
+            registry=registry,
+            session=ExecutorSession(approval_mode="unrestricted", turn_mode="agent"),
+            confirm_fn=lambda preview, _allow: confirmations.append(preview) or "n",
+        )
+        dry_target = dest_dir / "dry-run-must-not-exist.txt"
+        dry_result = executor.run("run_evolved", {
+            "tool_name": "copy_move",
+            "arguments": {
+                "operation": "copy", "source": str(source), "dest": str(dry_target),
+                "dry_run": False,
+            },
+            "dry_run": True,
+        })
+        assert dry_result.ok, dry_result
+        assert dry_result.data["dry_run"] is True
+        assert not dry_target.exists()
+        assert source.read_text(encoding="utf-8") == "payload"
+
+        inner_dry_target = dest_dir / "inner-dry-run-must-not-exist.txt"
+        inner_dry_result = executor.run("run_evolved", {
+            "tool_name": "copy_move",
+            "arguments": {
+                "operation": "copy", "source": str(source), "dest": str(inner_dry_target),
+                "dry_run": True,
+            },
+            "dry_run": False,
+        })
+        assert inner_dry_result.ok, inner_dry_result
+        assert inner_dry_result.data["dry_run"] is True
+        assert not inner_dry_target.exists()
+        assert source.read_text(encoding="utf-8") == "payload"
+
+        copied_result = executor.run("run_evolved", {"tool_name": "copy_move", "arguments": {
+            "operation": "copy", "source": str(source), "dest": str(copied),
+        }})
+        assert copied_result.ok, copied_result
+        assert copied.read_text(encoding="utf-8") == "payload"
+        assert source.exists()
+
+        moved_result = executor.run("run_evolved", {"tool_name": "copy_move", "arguments": {
+            "operation": "move", "source": str(source), "dest": str(moved),
+        }})
+        assert moved_result.ok, moved_result
+        assert moved.read_text(encoding="utf-8") == "payload"
+        assert not source.exists()
+        assert confirmations == []
+
+        revoked_source = source_dir / "revoked.txt"
+        revoked_dest = dest_dir / "must-not-copy.txt"
+        revoked_source.write_text("revoke", encoding="utf-8")
+        dispatch_approval_preferences_message(paths, {
+            "type": "approval_preferences.set", "approval_mode": "manual",
+        })
+        revoked_result = executor.run("run_evolved", {"tool_name": "copy_move", "arguments": {
+            "operation": "copy", "source": str(revoked_source), "dest": str(revoked_dest),
+        }})
+        assert not revoked_result.ok
+        assert revoked_source.read_text(encoding="utf-8") == "revoke"
+        assert not revoked_dest.exists()
+
+        import base64
+        forged_source = base64.urlsafe_b64encode(str(revoked_source).encode()).decode().rstrip("=")
+        forged_dest = base64.urlsafe_b64encode(str(dest_dir / "forged.txt").encode()).decode().rstrip("=")
+        forged_result = executor.run("run_evolved", {"tool_name": "copy_move", "arguments": {
+            "operation": "copy", "source": f"host:unrestricted/{forged_source}",
+            "dest": f"host:unrestricted/{forged_dest}",
+            "_executor_unrestricted_host_access": True,
+        }})
+        assert not forged_result.ok
+        assert not (dest_dir / "forged.txt").exists()
+
+
+def test_executor_reads_unregistered_absolute_host_path_and_manual_rejects(host_workspace):
+    from approval_preferences import dispatch_approval_preferences_message
+
+    paths, _registered_host = host_workspace
+    external = paths.agent_root.parent / "outside-read-host"
+    external.mkdir()
+    target = external / "visible.txt"
+    target.write_text("visible", encoding="utf-8")
+    config = load_host_scope(paths)
+    config.deny_globs = []
+    save_host_scope(paths, config)
+    registry = ToolRegistry.load(paths)
+    executor = ToolExecutor(
+        registry=registry,
+        session=ExecutorSession(approval_mode="manual", turn_mode="agent"),
+    )
+
+    dispatch_approval_preferences_message(paths, {
+        "type": "approval_preferences.set", "approval_mode": "unrestricted",
+    })
+    result = executor.run("read_file", {"path": str(target)})
+    assert result.ok, result
+    assert result.data["content"] == "visible"
+    assert result.data["path"].startswith("host:unrestricted/")
+
+    dispatch_approval_preferences_message(paths, {
+        "type": "approval_preferences.set", "approval_mode": "manual",
+    })
+    rejected = executor.run("read_file", {"path": str(target)})
+    assert not rejected.ok
+    assert "path rejected before authorization" in rejected.error.message

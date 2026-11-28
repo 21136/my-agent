@@ -22,3 +22,8 @@
   .unified-topbar-shortcut { padding-inline: 0.35rem; font-size: 0.69rem; }
   .unified-topbar-project { max-width: 18vw; }
 }
+
+.unified-approval-active { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.25rem 0.5rem; border: 1px solid var(--danger, #b5473c); border-radius: 999px; color: var(--danger, #b5473c); font-size: 0.72rem; font-weight: 650; white-space: nowrap; }
+.unified-approval-active button { border: 0; border-radius: 999px; padding: 0.18rem 0.48rem; color: inherit; background: color-mix(in srgb, currentColor 10%, transparent); font: inherit; cursor: pointer; }
+.unified-approval-active button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (max-width: 760px) { .unified-approval-active { gap: 0.25rem; padding: 0.2rem 0.35rem; font-size: 0.62rem; } }

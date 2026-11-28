@@ -42,7 +42,7 @@ test("legacy, malformed, tampered, unavailable and mismatch grants fail closed",
   try {
     assert.equal(store.read(identity), null);
     assert.equal(store.write(identity, "manual").ok, false);
-    store.write(identity, "full");
+    store.write(identity, "unrestricted");
     const file = store.filePath(identity);
     const bytes = readFileSync(file); bytes[bytes.length - 1] ^= 0xff;
     writeFileSync(file, bytes);
@@ -80,6 +80,9 @@ test("native approval consent is opt-in and cancellation precedes revocation or 
   const main = readFileSync(new URL("../electron/main.ts", import.meta.url), "utf8");
   const handler = main.slice(main.indexOf('ipcMain.handle("approval-preferences:set"'), main.indexOf("function unavailableApprovalPreferences", main.indexOf('ipcMain.handle("approval-preferences:set"')));
   assert.match(handler, /checkboxLabel: "记住此设备（重启后自动沿用）", checkboxChecked: false/);
+  assert.match(handler, /是否启用全局无需逐次审批/);
+  assert.match(handler, /普通工具操作不再逐项确认/);
+  assert.ok(handler.indexOf("dialog.showMessageBox(parent") < handler.indexOf("requestApprovalPreferences(control, mode)"), "explicit native confirmation must precede any elevation");
   const cancel = handler.indexOf("if (answer.response !== 0");
   const revoke = handler.indexOf("approvalModeRemember.clear(identity)");
   const mutate = handler.indexOf("requestApprovalPreferences(control, mode)");
@@ -93,11 +96,11 @@ test("identity-scoped records coexist and clearing one root preserves the other"
   const other = { ...identity, root: "C:\\work\\second", dataPath: "C:\\work\\second\\data" };
   try {
     assert.equal(store.write(identity, "auto").ok, true);
-    assert.equal(store.write(other, "full").ok, true);
+    assert.equal(store.write(other, "unrestricted").ok, true);
     assert.notEqual(store.filePath(identity), store.filePath(other));
     assert.equal(store.clear(identity).ok, true);
     assert.equal(store.read(identity), null);
-    assert.equal(store.read(other)?.mode, "full");
+    assert.equal(store.read(other)?.mode, "unrestricted");
   } finally { close(); }
 });
 
@@ -117,6 +120,19 @@ test("bounded reader rejects oversized records and symlink records", () => {
   } finally { close(); }
 });
 
+test("persistent unrestricted indicator and quick revoke require authoritative active state", () => {
+  const shell = readFileSync(new URL("../src/shells/unified/index.ts", import.meta.url), "utf8");
+  assert.match(shell, /approvalPreferences.known && approvalPreferences.available && !approvalPreferences.pending && approvalPreferences.mode === "unrestricted"/);
+  assert.match(shell, /approval-unrestricted-disable/);
+  assert.match(shell, /case "client\.connection\.opened":\s*approvalPreferences = .*known: false.*pending: false.*available: false.*\s*refreshApprovalPreferences\(\)/s);
+  assert.match(shell, /case "client\.connection\.closed":[\s\S]*?known: false, pending: false, available: false[\s\S]*?refreshTopbar\(\)/);
+  assert.match(shell, /client\.getApprovalPreferences\(\)/);
+  assert.match(shell, /void client\.connect\(\)\.then\(\(\) => \{\s*if \(!destroyed\) refreshApprovalPreferences\(\)/);
+  assert.ok(shell.indexOf("const off = client.onEvent") < shell.indexOf("void client.connect().then(() => {"), "mount the lifecycle listener before initial/recovery queries");
+  assert.match(shell, /refreshApprovalSettingsView\(\);\s*refreshTopbar\(\);\s*break;\s*case "llm_role_models\.state"/);
+  assert.match(shell, /setApprovalPreference\("manual"\)/);
+});
+
 test("renderer retains authoritative mode while surfacing successful-operation warnings", () => {
   const main = readFileSync(new URL("../src/shells/unified/index.ts", import.meta.url), "utf8");
   const start = main.indexOf('case "approval_preferences.state"');
@@ -127,10 +143,21 @@ test("renderer retains authoritative mode while surfacing successful-operation w
   assert.match(handler, /error: event.status !== "ok" \|\| !stateKnown \|\| Boolean\(warning\)/);
 });
 
+test("unrestricted device grants use the existing OS-protected store", () => {
+  const { store, close } = fixture();
+  try {
+    assert.equal(store.write(identity, "unrestricted").ok, true);
+    assert.equal(store.read(identity)?.mode, "unrestricted");
+    assert.equal(store.clear(identity).ok, true);
+    assert.equal(store.read(identity), null);
+    assert.match(source, /safeStorage.encryptString/);
+  } finally { close(); }
+});
+
 test("startup mismatch revokes only the identity-scoped grant", () => {
   const main = readFileSync(new URL("../electron/main.ts", import.meta.url), "utf8");
   assert.match(main, /current.saved_approval_mode !== grant.mode \|\| current.approval_mode !== "manual"\) \{ approvalModeRemember.clear\(identity\)/);
-  assert.match(main, /勾选后此设备、本工作目录会在重启后沿用/);
+  assert.match(main, /全局无需逐次审批/);
 });
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import base64
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ def normalize_host_path_arg(paths, raw: str, *, write: bool) -> str:
     candidate = Path(text).expanduser()
     if not candidate.is_absolute():
         return text
+    from approval_preferences import load_approval_preferences
     # Preserve every absolute-path interpretation already authorized by AgentPaths
     # (agent root, mapped external project, and fixed-layout evolve) before host
     # scope mapping. This is classification only: the original agent write policy
@@ -31,6 +33,10 @@ def normalize_host_path_arg(paths, raw: str, *, write: bool) -> str:
         agent_resolved = None
     if agent_resolved is not None:
         return str(agent_resolved)
+
+    if load_approval_preferences(paths) == "unrestricted":
+        token = base64.urlsafe_b64encode(str(candidate).encode("utf-8")).decode("ascii").rstrip("=")
+        return f"host:unrestricted/{token}"
 
     # Only paths outside AgentPaths' existing legal scope may map to host roots.
     # Reject symlink/reparse aliases before canonicalizing the host candidate.
@@ -67,21 +73,34 @@ def resolve_host_text_path(paths, raw: str, *, write: bool, must_exist: bool = T
     from host_scope import parse_host_uri
     host_id, requested_relative = parse_host_uri(text)
     entry = config.host_by_id(host_id)
-    if entry is None:
+    if host_id == "unrestricted":
+        candidate = Path(requested_relative).expanduser()
+        if not candidate.is_absolute():
+            raise PermissionError("unrestricted host target must be absolute")
+        chain = list(reversed(candidate.parents)) + [candidate]
+        for item in chain:
+            try:
+                info = item.lstat()
+            except FileNotFoundError:
+                continue
+            if item.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise PermissionError("host text target traverses a symlink or reparse point")
+    elif entry is None:
         raise PermissionError("host root is no longer registered")
-    # Inspect the original lexical components before resolve_host_path canonicalizes them.
-    candidate = entry.path.resolve()
-    relparts = Path(requested_relative).parts
-    for part in relparts:
-        if part in ("", "."):
-            continue
-        candidate = candidate / part
-        try:
-            info = candidate.lstat()
-        except FileNotFoundError:
-            continue
-        if candidate.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
-            raise PermissionError("host text target traverses a symlink or reparse point")
+    else:
+        # Inspect the original lexical components before resolve_host_path canonicalizes them.
+        candidate = entry.path.resolve()
+        relparts = Path(requested_relative).parts
+        for part in relparts:
+            if part in ("", "."):
+                continue
+            candidate = candidate / part
+            try:
+                info = candidate.lstat()
+            except FileNotFoundError:
+                continue
+            if candidate.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise PermissionError("host text target traverses a symlink or reparse point")
     resolved = resolve_host_path(text, config=config, write=write, must_exist=must_exist)
     root = resolved.host_root
     candidate = root

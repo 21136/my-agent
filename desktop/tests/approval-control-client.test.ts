@@ -19,7 +19,7 @@ test("approval requests send the credential only in the main-process Authorizati
     req.on("end", () => {
       observed = { url: req.url, headers: req.headers, body };
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ type: "approval_preferences.done", status: "ok", approval_mode: "auto", saved_approval_mode: "auto", available_modes: ["manual", "auto", "full"] }));
+      res.end(JSON.stringify({ type: "approval_preferences.done", status: "ok", approval_mode: "auto", saved_approval_mode: "auto", available_modes: ["manual", "auto", "full", "unrestricted"] }));
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -31,5 +31,17 @@ test("approval requests send the credential only in the main-process Authorizati
     assert.equal(observed.headers.origin, undefined);
     assert.equal(observed.url, "/approval-preferences");
     assert.equal(observed.body.includes(token), false);
+  } finally { server.close(); }
+});
+
+
+test("approval control rejects legacy three-mode payloads instead of silently downgrading schema", async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ type: "approval_preferences.state", status: "ok", approval_mode: "manual", saved_approval_mode: "manual", available_modes: ["manual", "auto", "full"] }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    await assert.rejects(requestApprovalPreferences({ port: server.address().port, token }), /响应格式无效/);
   } finally { server.close(); }
 });
