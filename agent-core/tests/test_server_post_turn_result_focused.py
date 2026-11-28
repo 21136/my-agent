@@ -10,7 +10,7 @@ import server, llm_client
 from paths import AgentPaths
 from session import Session, SessionMeta
 
-@pytest.mark.parametrize('status,expected', [('recorded','recorded'), ('storage_uncertain','uncertain'), ('append_not_allowed','append_not_allowed'), ('not_authorized','not_recorded')])
+@pytest.mark.parametrize('status,expected', [('recorded','recorded'), ('storage_uncertain','uncertain'), ('append_not_allowed','append_not_allowed'), ('not_authorized','not_recorded'), ('storage_not_authorized','not_recorded'), ('stale_context','not_recorded'), ('request_conflict','not_recorded'), ('unavailable','not_recorded'), ('unknown-private-status','uncertain')])
 def test_background_result_has_original_identity_and_no_preview(tmp_path, monkeypatch, status, expected):
     paths=AgentPaths(tmp_path,tmp_path/'workspace',tmp_path/'data',tmp_path/'evolve')
     d=paths.data/'sessions'/'synthetic'; d.mkdir(parents=True)
@@ -20,6 +20,7 @@ def test_background_result_has_original_identity_and_no_preview(tmp_path, monkey
     repl=SimpleNamespace(session=session,agent=SimpleNamespace(executor=SimpleNamespace(session=SimpleNamespace())),last_turn_finish_reason=None)
     handler=object.__new__(server.WsSessionHandler); handler.paths=paths; handler.managed_readonly_context=None
     handler._file_stage=SimpleNamespace(take=lambda *_: []); handler._post_turn_commit_ready=True
+    handler._auto_stable_launcher=False; handler.self_evolution_auto_policy=None; handler.self_evolution_auto=None
     request=str(uuid.uuid4()); candidate=server._FrozenPostTurnCandidate(session,'private preview',request,uuid.uuid4().hex,3,'completed',())
     async def fake_run(*args, **kwargs): return candidate
     monkeypatch.setattr(server,'_run_line',fake_run)
@@ -29,7 +30,17 @@ def test_background_result_has_original_identity_and_no_preview(tmp_path, monkey
         await handler._handle_incoming({'type':'user.message','text':'private preview','request_id':request},repl,bridge)
         await asyncio.gather(*list(bridge._post_turn_tasks))
     asyncio.run(run())
-    assert [e for e in events if e.get('type')=='work-record.post-turn.result'] == [{'type':'work-record.post-turn.result','session_id':'synthetic','request_id':request,'outcome':expected}]
+    result = next(e for e in events if e.get('type')=='work-record.post-turn.result')
+    assert result['session_id']=='synthetic' and result['request_id']==request and result['outcome']==expected
+    assert result['status'] == (status if status in {'recorded','storage_uncertain','append_not_allowed','not_authorized','storage_not_authorized','stale_context','request_conflict','unavailable'} else 'uncertain')
+    assert result['message'] and 'private preview' not in result['message']
+    if status == 'not_authorized': assert '授权未通过' in result['message'] and '工作记录未写入' in result['message'] and '未调用分类服务' not in result['message']
+    if status == 'storage_not_authorized': assert '保存授权' in result['message']
+    if status == 'stale_context': assert '快照' in result['message']
+    if status == 'request_conflict': assert '请求编号' in result['message']
+    if status == 'unavailable': assert '无法安全校验' in result['message']
+    if status == 'unknown-private-status': assert result['outcome'] == 'uncertain'
+
 
 def test_synthetic_ws_real_capture_emits_scoped_result(tmp_path, monkeypatch):
     import json
@@ -76,6 +87,9 @@ def test_synthetic_ws_real_capture_emits_scoped_result(tmp_path, monkeypatch):
         return ws.events, approved
     events,approved=asyncio.run(run())
     result=[e for e in events if e.get('type')=='work-record.post-turn.result']
-    assert result==[{'type':'work-record.post-turn.result','session_id':session.conversation_id,'request_id':request,'outcome':'recorded'}]
+    assert len(result)==1
+    assert result[0]['type']=='work-record.post-turn.result' and result[0]['session_id']==session.conversation_id
+    assert result[0]['request_id']==request and result[0]['outcome']=='recorded'
+    assert result[0]['status']=='recorded' and result[0]['message'] and 'synthetic task' not in result[0]['message']
     assert len(approved)==2 and len(WorkRecordStore(session).list_items())==1
     assert handler._post_turn_commit_ready is True  # synthetic opt-in only

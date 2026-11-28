@@ -4962,6 +4962,50 @@ class _AutoRecognitionResultIdentity:
     request_id: str
 
 
+class _DispatchDisposition:
+    """Private result for this one _dispatch invocation; never stored on the handler."""
+    ATTACHMENT_POLICY_EXCLUDED = object()
+    EXPLICIT_SHORT_CIRCUIT = object()
+
+
+@dataclass
+class _RunTerminalEvidence:
+    """Mutable only within one _dispatch call; populated from _run_line's final_snapshot."""
+    snapshot: Any | None = None
+
+
+@dataclass(frozen=True)
+class _DispatchResult:
+    """Private, connection-turn-local _dispatch result; never stored on the handler."""
+    candidate: Any = None
+    disposition: str = "completed"
+    terminal_snapshot: Any | None = None
+
+
+def _auto_record_fallback_reason(*, dispatch_status: str, terminal_snapshot: Any, request_id_valid: bool) -> str:
+    """Classify fallback only from _run_line's independently returned evidence."""
+    if dispatch_status == "exception":
+        return "uncertain"
+    if dispatch_status == "attachment_excluded":
+        return "attachment_excluded"
+    if dispatch_status == "known_skip":
+        return "skipped"
+    if dispatch_status == "skipped_explicit":
+        return "skipped_explicit"
+    if dispatch_status == "early_return":
+        return "unknown"
+    if not request_id_valid or terminal_snapshot is None:
+        return "no_terminal"
+    if getattr(terminal_snapshot, "state", None) not in {"settled", "paused", "failed"}:
+        return "no_terminal"
+    if (getattr(terminal_snapshot, "state", None) != "settled"
+            or getattr(terminal_snapshot, "ok", None) is not True):
+        return "uncertain"
+    # A settled run without a frozen candidate has no proven exclusion reason.
+    # Do not silently turn it into a normal no-candidate chat.
+    return "unknown"
+
+
 def _emit_auto_recognition_result(bridge: WsBridge, candidate: Any, status: str) -> None:
     with bridge._result_view_write_lock:
         if (bridge._connection_closed.is_set() or bridge._session_binding_transitions
@@ -4973,7 +5017,7 @@ def _emit_auto_recognition_result(bridge: WsBridge, candidate: Any, status: str)
                          'request_id': candidate.request_id, 'status': status})
             # Existing desktop understands this session-scoped result protocol.
             # Ordinary no-candidate chat is deliberately quiet in the UI.
-            if status in {'not_recorded', 'skipped_explicit'}:
+            if status in {'not_recorded', 'skipped_explicit', 'no_candidate', 'skipped'}:
                 return
             messages = {
                 'recorded': '工作记录已保存并关联原回合；事项仍为未知、未经验证。',
@@ -4981,15 +5025,18 @@ def _emit_auto_recognition_result(bridge: WsBridge, candidate: Any, status: str)
                 'append_not_allowed': '候选需要追加已有事项；当前仅允许新建，未写入。',
                 'queue_full': '识别队列已满，本条消息未识别；普通工作不会重做。',
                 'capacity_exhausted': '本连接的识别请求保护已达上限，本条消息未识别；普通对话仍会继续。',
-                'no_terminal': '缺少可核验的回合终态或请求编号；仅工作记录未识别、未写入，不代表聊天消息没有保存；聊天消息是否保存请以消息保存回执为准。',
+                'no_terminal': '缺少可核验的回合终态或请求编号；工作记录结果未知，请核对；聊天消息是否保存请以消息保存回执为准。',
+                'unknown': '工作记录结果未知，无法确认是否识别或写入；请核对记录，不要重做原工作。',
+                'attachment_excluded': '当前策略不对带附件的消息进行自动工作记录识别；附件仍按原聊天流程处理，不代表回合缺少终态。',
                 'cancelled': '本条识别已取消或会话已变；已启动的外发无法撤回，不会重做原工作。',
                 'storage_not_authorized': '本条候选未获保存授权，未写入。',
+                'not_authorized': '本次授权未通过；工作记录未写入。',
                 'stale_context': '本条候选的会话或记录快照已变化，未写入。',
                 'uncertain': '识别或保存结果无法确认，请核对记录，不要重做原工作。',
                 'storage_uncertain': '保存结果无法确认，请核对记录，不要重做原工作。',
             }
             outcome = (status if status in {'recorded', 'already_recorded', 'append_not_allowed'} else
-                       'uncertain' if status in {'uncertain', 'storage_uncertain'} else 'not_recorded')
+                       'uncertain' if status in {'uncertain', 'storage_uncertain', 'no_terminal', 'unknown'} else 'not_recorded')
             text = messages.get(status, '本条识别未完成或未保存；不会重做原工作。')
             if candidate.request_id:
                 bridge.emit({'type': 'work-record.post-turn.result',
@@ -5541,6 +5588,7 @@ async def _run_line(
     external_user_message_request_id: str | None = None,
     external_user_message_attachment_session_id: str | None = None,
     main_request_id: str | None = None,
+    terminal_evidence: _RunTerminalEvidence | None = None,
     self_evolution_dispatch_factory: Any | None = None,
     self_evolution_chat_factory: Any | None = None,
 ) -> _FrozenPostTurnCandidate | _FrozenExplicitRunExcerpt | None:
@@ -6308,6 +6356,14 @@ async def _run_line(
                 bridge, run_id=run_snapshot.run_id,
                 finish_reason=finish_reason, ok=ok,
             )
+            if terminal_evidence is not None:
+                terminal_evidence.snapshot = (
+                    final_snapshot if final_snapshot is not None
+                    and final_snapshot.run_id == run_snapshot.run_id
+                    and final_snapshot.state in {"settled", "paused", "failed"}
+                    and final_snapshot.sequence > run_snapshot.sequence
+                    else None
+                )
             bridge.finish_work_instructions(
                 run_snapshot.run_id, bound_session.conversation_id, finish_reason,
             )
@@ -9466,11 +9522,32 @@ class WsSessionHandler:
                     bridge._auto_recognition_turn_generation = (
                         auto_generation if auto_enabled and bridge._auto_recognition_session is auto_session
                         and bridge._post_turn_generation == auto_generation else None)
+                dispatch_status = "unknown"
+                terminal_snapshot = None
                 try:
-                    candidate = await self._dispatch(message, repl, bridge)
+                    dispatch_result = await self._dispatch(message, repl, bridge)
+                    if isinstance(dispatch_result, _DispatchResult):
+                        candidate = dispatch_result.candidate
+                        terminal_snapshot = dispatch_result.terminal_snapshot
+                        dispatch_status = dispatch_result.disposition
+                    elif dispatch_result is _DispatchDisposition.EXPLICIT_SHORT_CIRCUIT:
+                        candidate = None
+                        dispatch_status = "known_skip"
+                    elif dispatch_result is _DispatchDisposition.ATTACHMENT_POLICY_EXCLUDED:
+                        # Compatibility for a private sentinel returned by a caller.
+                        candidate = None
+                        dispatch_status = "attachment_excluded"
+                    else:
+                        # A None from an old/mocked dispatch has no terminal evidence.
+                        candidate = dispatch_result
+                        dispatch_status = "early_return"
                 except SessionError as exc:
+                    dispatch_status = "exception"
+                    terminal_snapshot = None
                     emit_error(bridge, user_facing_session_error_message(str(exc)))
                 except Exception as exc:  # pragma: no cover
+                    dispatch_status = "exception"
+                    terminal_snapshot = None
                     emit_error(bridge, str(exc))
                 finally:
                     bridge._auto_recognition_turn_generation = None
@@ -9482,9 +9559,13 @@ class WsSessionHandler:
                     safe_request = raw_request if type(raw_request) is str and str(uuid.UUID(raw_request)) == raw_request else ''
                 except (ValueError, TypeError, AttributeError):
                     safe_request = ''
-                from work_records_service import is_explicit_record_request
-                reason = ('skipped_explicit' if is_explicit_record_request(message.get('text'))
-                          else 'no_terminal')
+                # Fallback classification uses only the private per-dispatch result.
+                # Client text, declarations, and lifecycle snapshots are not evidence.
+                reason = _auto_record_fallback_reason(
+                    dispatch_status=dispatch_status,
+                    terminal_snapshot=terminal_snapshot,
+                    request_id_valid=bool(safe_request),
+                )
                 _emit_auto_recognition_result(bridge, _AutoRecognitionResultIdentity(auto_session, safe_request), reason)
             if type(candidate) is _FrozenExplicitRunExcerpt and getattr(self, '_explicit_run_excerpt_ready', False):
                 async def run_explicit_excerpt() -> None:
@@ -9519,16 +9600,40 @@ class WsSessionHandler:
                     except Exception:
                         # Never restart the ordinary work or claim a write succeeded.
                         status = "uncertain"
-                    if status in {"recorded", "already_recorded", "append_not_allowed"}:
-                        outcome = status
-                    elif status in {"not_recorded", "not_authorized", "storage_not_authorized", "stale_context", "invalid_request", "request_conflict", "unavailable"}:
+                    known_outcomes = {
+                        "recorded", "already_recorded", "append_not_allowed", "not_recorded",
+                        "not_authorized", "storage_not_authorized", "stale_context",
+                        "invalid_request", "request_conflict", "unavailable",
+                        "uncertain", "storage_uncertain",
+                    }
+                    safe_status = status if type(status) is str and status in known_outcomes else "uncertain"
+                    if safe_status in {"recorded", "already_recorded", "append_not_allowed"}:
+                        outcome = safe_status
+                    elif safe_status in {"not_recorded", "not_authorized", "storage_not_authorized",
+                                         "stale_context", "invalid_request", "request_conflict", "unavailable"}:
                         outcome = "not_recorded"
                     else:
+                        # An unknown or uncertain commit status must never imply no write.
                         outcome = "uncertain"
+                    messages = {
+                        "recorded": "工作记录已保存；事项仍为未知、未经验证。",
+                        "already_recorded": "本条消息此前已记录，本次未重复写入。",
+                        "append_not_allowed": "候选要求追加已有事项；当前授权策略不允许，未写入。",
+                        "not_recorded": "本次未得到唯一、明确的记录候选，未写入工作记录。",
+                        "not_authorized": "本次授权未通过；工作记录未写入。",
+                        "storage_not_authorized": "未获本地保存授权；未执行工作记录写入。",
+                        "stale_context": "会话或记录快照已变化，候选作废；未执行工作记录写入。",
+                        "invalid_request": "请求信息不完整或无效；未执行工作记录写入。",
+                        "request_conflict": "请求编号与既有请求绑定内容冲突；未执行工作记录写入，请核对。",
+                        "unavailable": "当前无法安全校验请求或记录状态；请核对工作记录。",
+                        "uncertain": "记录提交结果无法确认；请核对工作记录，不要重做原工作。",
+                        "storage_uncertain": "记录保存结果无法确认；请核对工作记录，不要重做原工作。",
+                    }
                     if not bridge._connection_closed.is_set():
                         bridge.emit({"type": "work-record.post-turn.result",
                                      "session_id": candidate.session.conversation_id,
-                                     "request_id": candidate.request_id, "outcome": outcome})
+                                     "request_id": candidate.request_id, "outcome": outcome,
+                                     "status": safe_status, "message": messages[safe_status]})
                 task = asyncio.create_task(run_post_turn())
                 bridge._post_turn_tasks.add(task)
                 task.add_done_callback(bridge._post_turn_tasks.discard)
@@ -12940,7 +13045,7 @@ class WsSessionHandler:
                 await self._handle_day_journal_summary(
                     text, repl, bridge, request_id=message.get("request_id"),
                 )
-                return
+                return _DispatchDisposition.EXPLICIT_SHORT_CIRCUIT
             from file_stage import compose_user_message
 
             attachment_session = repl.session
@@ -13000,13 +13105,15 @@ class WsSessionHandler:
             prestarted_run_id: str | None = None
             work_record_binding: tuple[Any, Any] | None = None
             post_turn_candidate: _FrozenPostTurnCandidate | None = None
+            run_terminal_evidence = _RunTerminalEvidence()
+            explicit_record_requested = False
             if not dedicated_evolution_chat and not attachments and _looks_like_unsupported_day_journal_query(text):
                 day = _parse_day_journal_request(text)
                 if day is not None:
                     await self._handle_day_journal_recall(
                         text, day, repl, bridge, request_id=message.get("request_id"),
                     )
-                    return
+                    return _DispatchDisposition.EXPLICIT_SHORT_CIRCUIT
                 intent = await self._classify_day_journal_intent(text, repl, bridge)
                 if intent.get("action") == "recall":
                     await self._handle_day_journal_recall(
@@ -13014,12 +13121,12 @@ class WsSessionHandler:
                         start_date=intent.get("start_date"), end_date=intent.get("end_date"),
                         request_id=message.get("request_id"),
                     )
-                    return
+                    return _DispatchDisposition.EXPLICIT_SHORT_CIRCUIT
                 if intent.get("action") == "uncertain":
                     await self._handle_day_journal_recall(
                         text, None, repl, bridge, request_id=message.get("request_id"),
                     )
-                    return
+                    return _DispatchDisposition.EXPLICIT_SHORT_CIRCUIT
                 # A confidently non-journal utterance continues through ordinary chat.
             # Only a clear local one-shot recording phrase starts the separate
             # record-classification consent flow. Normal chat and recall stay quiet.
@@ -13032,13 +13139,14 @@ class WsSessionHandler:
                     )
                     if (is_explicit_record_request(text)
                             and not is_explicit_worker_batch_record_request(text)):
+                        explicit_record_requested = True
                         # Begin this message's run before consent: this clears a
                         # stale cancel_event from an older run and makes a new
                         # turn.cancel stop both capture and the follow-up _run_line.
                         capture_session = repl.session
                         prestarted_run_id = _begin_work_record_capture_turn(repl, bridge)
                         if prestarted_run_id is None:
-                            return
+                            return _DispatchResult(disposition="skipped_explicit")
                         from llm_client import LLMClient
                         client = LLMClient(paths=self.paths)
                         client.set_cancel_event(bridge.cancel_event)
@@ -13070,7 +13178,7 @@ class WsSessionHandler:
                                 bridge, prestarted_run_id, finish_reason="error", repl=repl,
                             )
                             prestarted_run_id = None
-                            return
+                            return _DispatchResult(disposition="skipped_explicit")
                         if getattr(outcome, "status", None) == "not_authorized":
                             notice = (
                                 "本次未获分类外发授权，本回合已安全停止："
@@ -13101,7 +13209,7 @@ class WsSessionHandler:
                                 bridge, prestarted_run_id, finish_reason="stopped", repl=repl,
                             )
                             prestarted_run_id = None
-                            return
+                            return _DispatchResult(disposition="skipped_explicit")
                         emit_work_record_outcome_notice(bridge.emit, outcome)
                         if getattr(outcome, "status", None) == "recorded":
                             work_record_binding = _begin_work_record_run_binding(
@@ -13115,7 +13223,7 @@ class WsSessionHandler:
                                     bridge, prestarted_run_id, finish_reason="error", repl=repl,
                                 )
                                 prestarted_run_id = None
-                                return
+                                return _DispatchResult(disposition="skipped_explicit")
                 except asyncio.CancelledError:
                     if prestarted_run_id is not None:
                         if cancelled_capture and not _capture_requires_reconciliation(cancelled_capture[-1]):
@@ -13146,7 +13254,7 @@ class WsSessionHandler:
                             bridge, prestarted_run_id, finish_reason="error", repl=repl,
                         )
                         prestarted_run_id = None
-                        return
+                        return _DispatchResult(disposition="skipped_explicit")
                     # No lifecycle run began; keep the existing fallback and avoid
                     # exposing source text, provider diagnostics, paths, or credentials.
                     bridge.emit({
@@ -13180,7 +13288,8 @@ class WsSessionHandler:
                         repl.agent.executor.session.turn_mode = repl.session.meta.turn_mode
                     except SessionError as exc:
                         emit_error(bridge, str(exc))
-                        return
+                        return (_DispatchResult(disposition="skipped_explicit")
+                                if explicit_record_requested else None)
                 from companion_world_context import (
                     format_companion_world_context,
                     is_companion_world_context_allowed,
@@ -13277,6 +13386,7 @@ class WsSessionHandler:
                         explicit_result_capture=(getattr(self, '_explicit_run_excerpt_ready', False)
                             and work_record_binding is not None),
                         main_request_id=message.get("request_id"),
+                        terminal_evidence=run_terminal_evidence,
                         self_evolution_chat_factory=chat_factory,
                         self_evolution_dispatch_factory=(
                             lambda session, agent, run: (
@@ -13329,7 +13439,19 @@ class WsSessionHandler:
                         work_record_binding=work_record_binding,
                         current_session=repl.session, repl=repl,
                     )
-            return post_turn_candidate
+            if attachments and bridge._auto_recognition_turn_generation is not None:
+                # _file_stage.take above resolved every submitted id against this
+                # session. This private return is scoped to this invocation only.
+                return _DispatchResult(
+                    candidate=None, disposition="attachment_excluded",
+                    terminal_snapshot=run_terminal_evidence.snapshot,
+                )
+            disposition = ("skipped_explicit" if explicit_record_requested
+                           and type(post_turn_candidate) is not _FrozenPostTurnCandidate else "completed")
+            return _DispatchResult(
+                candidate=post_turn_candidate, disposition=disposition,
+                terminal_snapshot=run_terminal_evidence.snapshot,
+            )
 
         if msg_type == "file.stage":
             raw_paths = message.get("paths")

@@ -138,6 +138,22 @@ def test_deferred_capture_commits_item_requirement_and_terminal_unknown_run_toge
     assert len(item["history"]) == 3
 
 
+def test_classified_candidate_commit_not_authorized_does_not_claim_no_outbound(tmp_path, monkeypatch):
+    session, provider, prompts, service, request_id, prepared = prepare_capture(tmp_path, monkeypatch)
+    assert prepared.status == "awaiting_host_run"
+    assert len(provider.calls) == 1  # read-only classification already ran
+    assert prepared.prepared_capture is not None
+    service._prepared_owner_token = object()  # invalidate authorization at the guarded commit boundary
+
+    result = service.commit_prepared_capture(
+        prepared.prepared_capture, receipt=make_receipt(session, request_id),
+    )
+
+    assert result.status == "not_authorized"
+    assert len(provider.calls) == 1
+    assert WorkRecordStore(session).list_items() == []
+
+
 def test_deferred_commit_rechecks_binding_inside_host_critical_section(tmp_path, monkeypatch):
     binding = {"value": True, "inside": False}
 

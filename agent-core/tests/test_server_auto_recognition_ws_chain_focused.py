@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server, llm_client
+import pytest
 from tests.test_server_post_turn_freeze_focused import make_fixture
 from work_records import WorkRecordStore
 from llm_models import ModelEntry
@@ -412,13 +413,13 @@ def test_missing_host_terminal_is_reported_without_provider_call(tmp_path,monkey
         ws,task=await begin();rid=await message(ws,'synthetic work')
         result=await wait(ws,lambda e:e.get('type')=='work-record.auto-recognition.result' and e.get('request_id')==rid)
         assert result['status']=='no_terminal' and provider.calls==0
+        assert held['bridge'].lifecycle.snapshot().state == 'settled'
         notice=await wait(ws,lambda e:e.get('type')=='work-record.post-turn.result' and e.get('request_id')==rid)
-        assert notice['outcome']=='not_recorded'
+        assert notice['outcome']=='uncertain'
         assert '\u7f3a\u5c11\u53ef\u6838\u9a8c\u7684\u56de\u5408\u7ec8\u6001\u6216\u8bf7\u6c42\u7f16\u53f7' in notice['message']
         assert '\u5de5\u4f5c\u8bb0\u5f55' in notice['message']
-        assert '\u4e0d\u4ee3\u8868\u804a\u5929\u6d88\u606f\u6ca1\u6709\u4fdd\u5b58' in notice['message']
-        assert '\u4ee5\u6d88\u606f\u4fdd\u5b58\u56de\u6267\u4e3a\u51c6' in notice['message']
-        assert '\u804a\u5929\u6d88\u606f\u5df2\u4fdd\u5b58' not in notice['message']
+        assert '\u5de5\u4f5c\u8bb0\u5f55\u7ed3\u679c\u672a\u77e5' in notice['message']
+        assert '\u672a\u5199\u5165' not in notice['message']
         assert WorkRecordStore(session).list_items()==[]
         await finish(ws,task)
     asyncio.run(run())
@@ -598,3 +599,134 @@ def test_cancel_reports_active_and_queued_without_waiting_for_network(tmp_path,m
         await finish(ws,task)
     try:asyncio.run(run())
     finally:release.set()
+
+
+def test_loopback_registered_screenshot_attachment_skips_auto_recognition_only_after_server_take(tmp_path, monkeypatch):
+    import base64
+    import websockets
+    from websockets.asyncio.server import serve
+    from tests.test_user_message_persisted import _loopback, _connect, _stage_synthetic_file, _send_attachment_turn
+
+    paths, handler = _loopback(tmp_path, monkeypatch)
+    # A real image file and file.stage handshake provide a screenshot-equivalent
+    # attachment; the client's subsequent ID is not itself trusted as receipt.
+    image = tmp_path / "screenshot.png"
+    image.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p1sAAAAASUVORK5CYII="))
+    classifier_calls = []
+    monkeypatch.setattr(server, "_auto_recognition_target", lambda *_: (classifier_calls.append(True), (None, None))[1])
+
+    async def exercise():
+        listener, ws, session_id = await _connect(handler)
+        try:
+            await ws.send(json.dumps({"type":"work-record.auto-recognition.set", "session_id":session_id, "request_id":str(uuid.uuid4()), "action":"enable"}))
+            while True:
+                event=json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if event.get("type")=="work-record.auto-recognition.done" and event.get("enabled"): break
+            staged = await _stage_synthetic_file(ws, image)
+            rid=str(uuid.uuid4())
+            events=await _send_attachment_turn(ws, "请检查这张截图", [staged["id"]], rid)
+            for _ in range(100):
+                result=next((e for e in events if e.get("type")=="work-record.auto-recognition.result" and e.get("request_id")==rid), None)
+                if result: break
+                event=json.loads(await asyncio.wait_for(ws.recv(), 5));events.append(event)
+            assert result and result["status"] == "attachment_excluded"
+            notice=next((e for e in events if e.get("type")=="work-record.post-turn.result" and e.get("request_id")==rid), None)
+            if notice is None:
+                notice=json.loads(await asyncio.wait_for(ws.recv(), 5)); events.append(notice)
+            assert notice and notice.get("request_id")==rid
+            assert notice["outcome"] == "not_recorded"  # legacy result protocol remains compatible
+            assert "\u9644\u4ef6" in notice["message"]
+            assert "\u5f53\u524d\u7b56\u7565" in notice["message"]
+            assert "\u56de\u5408\u7f3a\u5c11\u7ec8\u6001" in notice["message"]
+            assert classifier_calls == []
+            assert any(e.get("type")=="user.message.persisted" and e.get("request_id")==rid for e in events)
+            assert any(e.get("type")=="assistant.delta" for e in events)
+            invalid_rid=str(uuid.uuid4())
+            early=await _send_attachment_turn(ws, "replay expired attachment", [staged["id"]], invalid_rid)
+            assert any(e.get("type")=="error" for e in early)
+            for _ in range(20):
+                found=next((e for e in early if e.get("type")=="work-record.auto-recognition.result" and e.get("request_id")==invalid_rid), None)
+                if found: break
+                early.append(json.loads(await asyncio.wait_for(ws.recv(), 5)))
+            assert found and found["status"] == "unknown"
+            assert classifier_calls == []
+        finally:
+            await ws.close(); listener.close(); await listener.wait_closed()
+    asyncio.run(exercise())
+
+
+def test_loopback_new_run_without_verified_terminal_reports_no_terminal(tmp_path, monkeypatch):
+    class Provider:
+        paths=None
+        def chat(self,*args,**kwargs): raise AssertionError("recognition must not start without terminal")
+    session,repl,held,handler,wait,begin,message,finish=harness(tmp_path,monkeypatch,Provider())
+    async def broken_run(repl, bridge, *args, **kwargs):
+        assert bridge.begin_turn(mode="ordinary")
+        snapshot=bridge.lifecycle.snapshot()
+        bridge.finish_execution("error", ok=False, run_id=snapshot.run_id)
+        return None
+    monkeypatch.setattr(server,"_run_line",broken_run)
+    async def run():
+        ws,task=await begin()
+        rid=await message(ws,"ordinary chat whose host run fails")
+        result=await wait(ws,lambda e:e.get("type")=="work-record.auto-recognition.result" and e.get("request_id")==rid)
+        assert result["status"]=="no_terminal"
+        notice=await wait(ws,lambda e:e.get("type")=="work-record.post-turn.result" and e.get("request_id")==rid)
+        assert notice["outcome"]=="uncertain"
+        assert "未写入" not in notice["message"]
+        await finish(ws,task)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text_points", [
+    (0x603b,0x7ed3,0x4eca,0x5929,0x7684,0x9879,0x76ee,0x65e5,0x8bb0),
+    (0x67e5,0x4eca,0x5929,0x7684,0x9879,0x76ee,0x65e5,0x8bb0),
+])
+def test_day_journal_known_short_circuits_are_quiet_skips(tmp_path, monkeypatch, text_points):
+    import websockets
+    from websockets.asyncio.server import serve
+    from tests.test_user_message_persisted import _loopback, _connect
+
+    _paths, handler = _loopback(tmp_path, monkeypatch)
+    recognition_calls=[]
+    monkeypatch.setattr(server, "_auto_recognition_target", lambda *_: (recognition_calls.append(True), (None,None))[1])
+    async def exercise():
+        listener,ws,session_id=await _connect(handler)
+        try:
+            await ws.send(json.dumps({"type":"work-record.auto-recognition.set", "session_id":session_id, "request_id":str(uuid.uuid4()), "action":"enable"}))
+            while True:
+                event=json.loads(await asyncio.wait_for(ws.recv(),5))
+                if event.get("type")=="work-record.auto-recognition.done" and event.get("enabled"): break
+            text="".join(map(chr,text_points)); rid=str(uuid.uuid4())
+            await ws.send(json.dumps({"type":"user.message", "text":text, "request_id":rid}))
+            events=[]
+            while True:
+                event=json.loads(await asyncio.wait_for(ws.recv(),10));events.append(event)
+                if event.get("type")=="turn.end": break
+            while not any(e.get("type")=="work-record.auto-recognition.result" and e.get("request_id")==rid for e in events):
+                events.append(json.loads(await asyncio.wait_for(ws.recv(),5)))
+            result=next(e for e in events if e.get("type")=="work-record.auto-recognition.result" and e.get("request_id")==rid)
+            assert result["status"]=="skipped"
+            assert not any(e.get("type")=="work-record.post-turn.result" and e.get("request_id")==rid for e in events)
+            assert not any(e.get("type")=="work-record.notice" and e.get("request_id")==rid for e in events)
+            assert recognition_calls==[]
+        finally:
+            await ws.close();listener.close();await listener.wait_closed()
+    asyncio.run(exercise())
+
+
+def test_explicit_record_start_failure_keeps_skipped_explicit_status(tmp_path, monkeypatch):
+    class Provider:
+        paths=None
+        def chat(self,*args,**kwargs): raise AssertionError("explicit record route must not auto-classify")
+    session,repl,held,handler,wait,begin,message,finish=harness(tmp_path,monkeypatch,Provider())
+    monkeypatch.setattr(server,"_begin_work_record_capture_turn",lambda *_args,**_kwargs:None)
+    async def run():
+        ws,task=await begin()
+        text="".join(map(chr,(0x628a,0x8fd9,0x4e2a,0x8981,0x6c42,0x8bb0,0x5230,0x5de5,0x4f5c,0x8bb0,0x5f55,0x91cc)))
+        rid=await message(ws,text)
+        result=await wait(ws,lambda e:e.get("type")=="work-record.auto-recognition.result" and e.get("request_id")==rid)
+        assert result["status"]=="skipped_explicit"
+        assert not [e for e in ws.events if e.get("type")=="work-record.post-turn.result" and e.get("request_id")==rid]
+        await finish(ws,task)
+    asyncio.run(run())

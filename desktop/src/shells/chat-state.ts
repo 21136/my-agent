@@ -2065,8 +2065,8 @@ export function createChatSession(
             typeof event.request_id !== "string" || !event.request_id.trim() ||
             !Object.hasOwn(messages, event.outcome) || postTurnResults.has(event.request_id)) return false;
         postTurnResults.add(event.request_id);
-        const resultMessage = typeof event.message === "string" && event.message.trim() ? event.message : messages[event.outcome];
-        const message = `${resultMessage}（这是工作记录状态；聊天保存状态另行确认，以用户消息保存回执为准。）`;
+        const serverMessage = typeof event.message === "string" && event.message.trim() ? event.message : null;
+        const message = serverMessage ?? `工作记录状态：${messages[event.outcome]}`;
         model.blocks.push({ kind: "notice", text: message, plainText: true });
         notify();
         break;
