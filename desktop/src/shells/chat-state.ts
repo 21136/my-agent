@@ -225,6 +225,20 @@ export function isHarnessChatText(text: string): boolean {
   return trimmed.startsWith("[狂奔续接]") || trimmed.slice(0, 40).includes("[狂奔续接]");
 }
 
+/** Host kernel routing lines persisted as user rows for the model, not real chat. */
+export function isInternalHostUserChatText(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.startsWith("[内核");
+}
+
+function assistantTextsRedundant(prior: string, newer: string): boolean {
+  const left = prior.trim();
+  const right = newer.trim();
+  if (!left || !right) return false;
+  if (left === right) return true;
+  return right.startsWith(`${left}\n\n`) || right.startsWith(`${left.replace(/\s+$/, "")}\n\n`);
+}
+
 export type SessionHistoryItem =
   | {
       role: "user";
@@ -275,7 +289,7 @@ export function historyFromItems(
       continue;
     }    if (item.role === "user") {
       const text = item.text.trim();
-      if (isHarnessChatText(text)) {
+      if (isHarnessChatText(text) || isInternalHostUserChatText(text)) {
         continue;
       }
       turnIndex += 1;
@@ -959,7 +973,9 @@ export function createChatSession(
     }
     for (const assistant of keptAssistants) {
       const present = model.blocks.some(
-        (block) => block.kind === "assistant" && block.text === assistant.text,
+        (block) => block.kind === "assistant"
+          && (block.text === assistant.text || assistantTextsRedundant(block.text, assistant.text)
+            || assistantTextsRedundant(assistant.text, block.text)),
       );
       if (!present) model.blocks.push(assistant);
     }

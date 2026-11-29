@@ -2016,7 +2016,58 @@ def build_anchor_message(session: Session) -> dict[str, str]:
 
 
 SEED_PREFIX = "[上下文衔接]"
-_UI_SKIP_USER_PREFIXES = (ANCHOR_HEADER, "[内核]", SEED_PREFIX, "[Harness]")
+_KERNEL_HOST_USER_PREFIX = "[内核"
+_RECOVERY_CONTINUATION_USER_PREFIX = "[内核恢复机会"
+_UI_SKIP_USER_PREFIXES = (ANCHOR_HEADER, _KERNEL_HOST_USER_PREFIX, SEED_PREFIX, "[Harness]")
+
+
+def is_kernel_host_user_content(text: str) -> bool:
+    """Host-injected user rows for the model; never surface in Desktop chat history."""
+    stripped = text.strip()
+    return stripped.startswith(_KERNEL_HOST_USER_PREFIX)
+
+
+def is_recovery_continuation_user_content(text: str) -> bool:
+    """Tool-failure recovery nudge injected as a user message inside one parent turn."""
+    stripped = text.strip()
+    return stripped.startswith(_RECOVERY_CONTINUATION_USER_PREFIX)
+
+
+def pending_recovery_continuation_after_messages(messages: list[dict[str, Any]]) -> bool:
+    """True when the latest visible user row is a recovery nudge awaiting the next model call."""
+    for message in reversed(messages):
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role == "user":
+            content = message.get("content")
+            return isinstance(content, str) and is_recovery_continuation_user_content(content)
+        if role == "assistant":
+            return False
+    return False
+
+
+_STREAM_INCOMPLETE_HISTORY_SUFFIX = (
+    "\n\n（流式回复中断；以上仅为此前已显示的片段，不代表完整答复。）"
+)
+
+
+def _assistant_history_compare_text(display_text: str) -> str:
+    text = display_text.strip()
+    if text.endswith(_STREAM_INCOMPLETE_HISTORY_SUFFIX):
+        return text[: -len(_STREAM_INCOMPLETE_HISTORY_SUFFIX)].strip()
+    return text
+
+
+def _assistant_history_text_superseded(prior_text: str, newer_text: str) -> bool:
+    prior = prior_text.strip()
+    newer = newer_text.strip()
+    if not prior or not newer:
+        return False
+    if prior == newer:
+        return True
+    # Recovery and interrupted streams can persist a partial row and later a settled concat.
+    return newer.startswith(prior + "\n\n") or newer.startswith(prior.rstrip() + "\n\n")
 
 
 def build_seed_message(
@@ -2041,7 +2092,9 @@ def build_seed_message(
 
 def _ui_skip_chat_text(text: str) -> bool:
     """Hide kernel/harness routing lines from Desktop chat history."""
-    if any(text.startswith(prefix) for prefix in _UI_SKIP_USER_PREFIXES):
+    if is_kernel_host_user_content(text):
+        return True
+    if any(text.startswith(prefix) for prefix in _UI_SKIP_USER_PREFIXES if prefix != _KERNEL_HOST_USER_PREFIX):
         return True
     try:
         from active_work_multi_project import COMPANION_ORCHESTRATION_UI_SKIP_PREFIX
@@ -2232,9 +2285,7 @@ def _build_chat_history_from_messages(
             item: dict[str, Any] = {"role": "assistant", "text": text}
             host_meta = message.get(HOST_INTERNAL_METADATA_KEY)
             if isinstance(host_meta, dict) and host_meta.get("stream_incomplete") is True:
-                item["text"] = (
-                    text + "\n\n（流式回复中断；以上仅为此前已显示的片段，不代表完整答复。）"
-                )
+                item["text"] = text + _STREAM_INCOMPLETE_HISTORY_SUFFIX
             if pending_images:
                 item["inline_images"] = list(pending_images)
                 pending_images = []
@@ -2244,8 +2295,18 @@ def _build_chat_history_from_messages(
             if pending_files:
                 item["inline_files"] = list(pending_files)
                 pending_files = []
-            total += 1
-            _append_chat_history_item(items, item, max_items=max_items)
+            if (
+                items
+                and items[-1].get("role") == "assistant"
+                and _assistant_history_text_superseded(
+                    _assistant_history_compare_text(str(items[-1].get("text", ""))),
+                    text,
+                )
+            ):
+                items[-1] = item
+            else:
+                total += 1
+                _append_chat_history_item(items, item, max_items=max_items)
 
     return items, total
 

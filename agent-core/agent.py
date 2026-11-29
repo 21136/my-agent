@@ -5483,7 +5483,13 @@ class Agent:
 
                 if final_text:
                     if recovery_prior_text:
-                        final_text = recovery_prior_text + "\n\n" + final_text
+                        prior = recovery_prior_text.strip()
+                        settled = final_text.strip()
+                        if prior and prior != settled:
+                            if settled.startswith(prior + "\n\n") or settled.startswith(prior):
+                                final_text = settled
+                            else:
+                                final_text = prior + "\n\n" + settled
                         recovery_prior_text = ""
                     if ordinary_verify is not None:
                         verification = self._finish_ordinary_verification(ordinary_verify)

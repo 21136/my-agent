@@ -481,6 +481,42 @@ test("userMessagePersistenceLabel keeps successful saves silent", () => {
 });
 
 
+test("historyFromItems drops kernel recovery nudges masquerading as user rows", () => {
+  const { historyFromItems } = load(new URL("../src/shells/chat-state.ts", import.meta.url));
+  const recovery =
+    "[内核恢复机会：前面的工具失败尚未证明任务已完成。\n银狼 LV.999";
+  const { blocks } = historyFromItems([
+    { role: "user", text: "查银狼" },
+    { role: "user", text: recovery },
+    { role: "assistant", text: "银狼 LV.999\n\n最终答复" },
+  ]);
+  assert.deepEqual(
+    blocks.filter((block) => block.kind === "user").map((block) => block.text),
+    ["查银狼"],
+  );
+});
+
+test("history refresh does not re-append a live assistant superseded by persisted history", () => {
+  const chat = chatHarness();
+  chat.handleEvent({ type: "session.banner", session_id: SESSION, topics: [], turn_mode: "agent", turn_mode_label: "动手", phase: "S4" });
+  chat.handleEvent({ type: "turn.start", run_id: "run-recover" });
+  chat.handleEvent({ type: "assistant.delta", run_id: "run-recover", text: "银狼 LV.999 草稿" });
+  chat.handleEvent({ type: "assistant.done", run_id: "run-recover", text: "银狼 LV.999 草稿" });
+  const partialCount = chat.model.blocks.filter((block) => block.kind === "assistant").length;
+  chat.handleEvent({
+    type: "session.history",
+    session_id: SESSION,
+    items: [
+      { role: "user", text: "查银狼" },
+      { role: "assistant", text: "银狼 LV.999 草稿\n\n补全后的最终答复" },
+    ],
+  });
+  const assistants = chat.model.blocks.filter((block) => block.kind === "assistant");
+  assert.equal(partialCount, 1);
+  assert.equal(assistants.length, 1);
+  assert.equal(assistants[0].text, "银狼 LV.999 草稿\n\n补全后的最终答复");
+});
+
 test("an exact chat persistence receipt remains saved across a model timeout", () => {
   const chat = chatHarness();
   tracked(chat);
