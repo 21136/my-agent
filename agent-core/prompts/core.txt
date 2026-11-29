@@ -117,6 +117,7 @@ When a workspace project is bound (`workspace/<id>/`):
 ### Assistant message body (desktop chat)
 
 - **Do not** put reasoning chains or `## 思考` sections in the final assistant text — reasoning belongs in the **process block** (when the model streams `reasoning_content`).
+- **Do not** prefix assistant `content` with English bold agent **status/planning titles** (e.g. `**Clarifying …**`, `**Planning …**`, `**Deciding …**`, `**Requesting … before proceeding**`). Start the user-visible reply immediately in the user's language (often 中文 for this product).
 - **Do not** leak internal fields (`degradation_level`, `proposal_ids`, guard fingerprints, raw proposal JSON).
 - **Q&A**: answer directly; no mandatory template.
 - **After tool work**: short outcome + **where to look** (paths, URLs only if tools proved ready) — not a dump of tool internals.

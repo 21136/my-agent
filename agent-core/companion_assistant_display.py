@@ -1,6 +1,7 @@
-"""Strip model/host English status preambles from companion assistant bubbles.
+"""OUTPUT-FORMAT §3 delivery enforcement (English planning titles in ``content``).
 
-Mirrors ``desktop/src/shells/unified/system-notice-copy.ts``; keep logic in sync.
+Used at desktop write boundaries, ``build_llm_messages`` (model context), and
+desktop history UI. Keep logic in sync with ``system-notice-copy.ts``.
 """
 
 from __future__ import annotations
@@ -13,12 +14,23 @@ _ENGLISH_STATUS_TAIL = re.compile(
     r"(?:before proceeding|please wait|in progress)\b",
     re.IGNORECASE,
 )
-_ENGLISH_STATUS_VERB = re.compile(
-    r"^(?:Requesting|Verifying|Checking|Validating|Confirming|Waiting)\b",
+_ENGLISH_STATUS_LEAD = re.compile(
+    r"^(?:"
+    r"Requesting|Verifying|Checking|Validating|Confirming|Waiting|"
+    r"Clarifying|Planning|Deciding|Investigating|Analyzing|Analysing|"
+    r"Exploring|Reviewing|Considering|Preparing|Gathering|Reading|Searching|"
+    r"Fetching|Assessing|Evaluating|Summarizing|Summarising|Drafting|"
+    r"Composing|Reflecting|Thinking|Examining|Identifying|Determining|"
+    r"Researching|Scanning|Parsing|Processing|Resolving|Selecting|"
+    r"Comparing|Refining|Adjusting|Continuing|Starting|Beginning|"
+    r"Looking|Working|Updating|Loading|Outlining|Mapping|Tracing|Tracking|Noting"
+    r")\b",
     re.IGNORECASE,
 )
+_ENGLISH_STATUS_VERB = _ENGLISH_STATUS_LEAD
 _BEFORE_PROCEED_PARTIAL = re.compile(r"\bbefore proceed", re.IGNORECASE)
 _BOLD_GLUED_CJK = re.compile(r"^\*\*([^*\n]+)\*\*(?=[\u4e00-\u9fff])")
+_BOLD_GLUED_JSON = re.compile(r"^\*\*([^*\n]+)\*\*(?=[\{\[])")
 _BOLD_LINE = re.compile(r"^\*\*([^*\n]+)\*\*(?:[ \t]*\n+)?")
 _INCOMPLETE_BOLD = re.compile(r"^\*\*([^*\n]+)$")
 _LATIN_GLUED_CJK = re.compile(r"^([A-Za-z][^\n\u4e00-\u9fff]{8,200})(?=[\u4e00-\u9fff])")
@@ -47,7 +59,15 @@ def is_english_status_fragment(text: str) -> bool:
         return False
     if _ENGLISH_STATUS_TAIL.search(core):
         return True
-    if _ENGLISH_STATUS_VERB.search(core):
+    if _ENGLISH_STATUS_LEAD.search(core):
+        return True
+    # Cursor-style titles: ``**Debugging session wiring**`` without a fixed verb list.
+    if (
+        len(core) <= 200
+        and re.search(r"\b[A-Za-z]+ing\b", core)
+        and _latin_ratio(core) >= 0.75
+        and not re.search(r"[.!?]\s+[a-z]", core)
+    ):
         return True
     return False
 
@@ -80,11 +100,6 @@ def strip_companion_assistant_status_preamble(text: str) -> str:
     whole = text.replace("\r\n", "\n")
     if not whole.strip():
         return text
-    if not _has_cjk(whole):
-        if is_english_status_stream_buffer(whole):
-            return ""
-        if _latin_ratio(whole) > 0.7:
-            return text
 
     rest = whole
     any_changed = False
@@ -95,6 +110,12 @@ def strip_companion_assistant_status_preamble(text: str) -> str:
         if match and is_english_status_fragment(match.group(1)):
             rest = rest[match.end() :]
             step = True
+
+        if not step:
+            match = _BOLD_GLUED_JSON.match(rest)
+            if match and is_english_status_fragment(match.group(1)):
+                rest = rest[match.end() :]
+                step = True
 
         if not step:
             match = _BOLD_LINE.match(rest)
@@ -133,4 +154,19 @@ def strip_companion_assistant_status_preamble(text: str) -> str:
             break
         any_changed = True
 
-    return rest if any_changed else text
+    if any_changed:
+        if not rest.strip():
+            return ""
+        if not _has_cjk(rest) and (
+            is_english_status_stream_buffer(rest)
+            or (rest.strip() and rest.lstrip()[0] in "{[")
+        ):
+            return ""
+        return rest
+
+    if not _has_cjk(whole):
+        if is_english_status_stream_buffer(whole):
+            return ""
+        if _latin_ratio(whole) > 0.7:
+            return text
+    return text

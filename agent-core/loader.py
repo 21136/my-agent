@@ -107,6 +107,7 @@ _DYNAMIC_SYSTEM_SECTIONS = frozenset(
         "skill_context",
         "companion_world",
         "companion_sync",
+        "companion_delivery",
     }
 )
 
@@ -1372,6 +1373,11 @@ def build_system_prompt(
         turn_discipline = format_turn_discipline_overlay(session)
         if turn_discipline:
             sections.append(("turn_discipline", turn_discipline))
+        from assistant_delivery import format_companion_delivery_discipline_overlay
+
+        companion_delivery = format_companion_delivery_discipline_overlay(session)
+        if companion_delivery:
+            sections.append(("companion_delivery", companion_delivery))
         sections.append(("safety", load_safety_prompt(evolve_dir)))
 
         from skill_runtime import build_skill_prompt_sections

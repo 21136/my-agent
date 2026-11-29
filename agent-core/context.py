@@ -638,6 +638,10 @@ def build_llm_messages(
     # persisted history or strip user content/tool arguments with similar text.
     result = [{key: value for key, value in message.items()
                if key != HOST_INTERNAL_METADATA_KEY} for message in result]
+    from assistant_delivery import delivery_content_gate_enabled, sanitize_llm_messages_delivery_content
+
+    if delivery_content_gate_enabled(session):
+        result = sanitize_llm_messages_delivery_content(result)
     cfg = config or load_context_config()
     result, _ = trim_aged_tool_payloads(
         result,

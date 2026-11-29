@@ -65,6 +65,7 @@
 | 内核 / guard | `degradation_level`、`failure_class`、`fingerprint`、`[guard] 失败分型 E` |
 | 计划提案元数据 | `proposal_ids`、`suggestion` 全文、`patch` base_hash |
 | 假思考块 | `## 思考`、`Thought for…`、长段推理链（应只在过程块） |
+| 英文计划/状态标题进正文 | `**Clarifying…**`、`**Planning…**`、`**Deciding…**`、`**Requesting… before proceeding**` 等粘在 content 开头（应在 `reasoning_content`/过程块，不进交付气泡） |
 | 工具实现细节 | `call_id`、完整 `logs_tail`（过程块里可看） |
 | 错误路径 | `.claude/memory/`（本仓库用 `evolve/memory/` + `data/sessions/`） |
 

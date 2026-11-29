@@ -160,8 +160,9 @@ export function toolPromptChatStatusLabel(
 const CJK_CHAR = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/;
 const ENGLISH_STATUS_TAIL =
   /\b(?:before proceeding|please wait|in progress)\b/i;
-const ENGLISH_STATUS_VERB =
-  /^(?:Requesting|Verifying|Checking|Validating|Confirming|Waiting)\b/i;
+const ENGLISH_STATUS_LEAD =
+  /^(?:Requesting|Verifying|Checking|Validating|Confirming|Waiting|Clarifying|Planning|Deciding|Investigating|Analyzing|Analysing|Exploring|Reviewing|Considering|Preparing|Gathering|Reading|Searching|Fetching|Assessing|Evaluating|Summarizing|Summarising|Drafting|Composing|Reflecting|Thinking|Examining|Identifying|Determining|Researching|Scanning|Parsing|Processing|Resolving|Selecting|Comparing|Refining|Adjusting|Continuing|Starting|Beginning|Looking|Working|Updating|Loading|Outlining|Mapping|Tracing|Tracking|Noting)\b/i;
+const ENGLISH_STATUS_VERB = ENGLISH_STATUS_LEAD;
 
 function latinLetterRatio(text: string): number {
   const letters = text.match(/[A-Za-z]/g)?.length ?? 0;
@@ -197,7 +198,15 @@ export function isEnglishStatusFragment(text: string): boolean {
   if (hasCjk(core)) return false;
   if (latinLetterRatio(core) < 0.7) return false;
   if (ENGLISH_STATUS_TAIL.test(core)) return true;
-  if (ENGLISH_STATUS_VERB.test(core)) return true;
+  if (ENGLISH_STATUS_LEAD.test(core)) return true;
+  if (
+    core.length <= 200 &&
+    /\b[A-Za-z]+ing\b/.test(core) &&
+    latinLetterRatio(core) >= 0.75 &&
+    !/[.!?]\s+[a-z]/.test(core)
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -205,10 +214,6 @@ export function isEnglishStatusFragment(text: string): boolean {
 export function stripCompanionAssistantStatusPreamble(text: string): string {
   const whole = text.replace(/\r\n/g, "\n");
   if (!whole.trim()) return text;
-  if (!hasCjk(whole)) {
-    if (isEnglishStatusStreamBuffer(whole)) return "";
-    if (latinLetterRatio(whole) > 0.7) return text;
-  }
 
   let rest = whole;
   let changed = false;
@@ -219,6 +224,14 @@ export function stripCompanionAssistantStatusPreamble(text: string): string {
     if (boldGlued && isEnglishStatusFragment(boldGlued[1])) {
       rest = rest.slice(boldGlued[0].length);
       step = true;
+    }
+
+    if (!step) {
+      const boldJson = rest.match(/^\*\*([^*\n]+)\*\*(?=[{\[])/);
+      if (boldJson && isEnglishStatusFragment(boldJson[1])) {
+        rest = rest.slice(boldJson[0].length);
+        step = true;
+      }
     }
 
     if (!step) {
@@ -270,7 +283,18 @@ export function stripCompanionAssistantStatusPreamble(text: string): string {
     changed = true;
   }
 
-  return changed ? rest : text;
+  if (changed) {
+    if (!rest.trim()) return "";
+    if (!hasCjk(rest) && (isEnglishStatusStreamBuffer(rest) || /^[\s]*[{\[]/.test(rest))) {
+      return "";
+    }
+    return rest;
+  }
+  if (!hasCjk(whole)) {
+    if (isEnglishStatusStreamBuffer(whole)) return "";
+    if (latinLetterRatio(whole) > 0.7) return text;
+  }
+  return text;
 }
 
 export function stripCompanionOrchestrationProse(text: string): string {
