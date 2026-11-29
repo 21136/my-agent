@@ -81,6 +81,35 @@ test("stripCompanionAssistantStatusPreamble keeps non-status English before Chin
   assert.equal(copy.stripCompanionAssistantStatusPreamble(glued), glued);
 });
 
+test("stripCompanionAssistantStatusPreamble removes Clarifying-style planning titles", () => {
+  const raw =
+    "**Clarifying character originality and AI companions**可以，这样反而更稳，也更自由。";
+  const stripped = copy.stripCompanionAssistantStatusPreamble(raw);
+  assert.doesNotMatch(stripped, /Clarifying/i);
+  assert.match(stripped, /^可以，这样反而更稳/);
+});
+
+test("stripCompanionAssistantStatusPreamble removes stacked planning headings", () => {
+  const raw =
+    "**Planning source dossier and research****Deciding approach and requesting permission**不用放弃，**先别写剧情，先把银狼设定考据清楚**。";
+  const stripped = copy.stripCompanionAssistantStatusPreamble(raw);
+  assert.doesNotMatch(stripped, /Planning source dossier/);
+  assert.doesNotMatch(stripped, /Deciding approach/);
+  assert.match(stripped, /^不用放弃/);
+});
+
+test("isEnglishStatusStreamBuffer hides partial Clarifying mid-stream", () => {
+  const partial = "**Clarifying character originality";
+  assert.equal(copy.isEnglishStatusStreamBuffer(partial), true);
+  assert.equal(copy.stripCompanionAssistantStatusPreamble(partial), "");
+});
+
+test("stripCompanionAssistantStatusPreamble keeps English-only non-status title reply", () => {
+  const title = "**Release notes for v2.0**";
+  assert.equal(copy.stripCompanionAssistantStatusPreamble(title), title);
+  assert.equal(copy.isEnglishStatusStreamBuffer(title), false);
+});
+
 test("stripCompanionOrchestrationProse keeps user-readable summary", () => {
   const raw = [
     "需要在当前小魔王空间确认后继续；请查看聊天中的确认卡。",
