@@ -7,6 +7,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 _AGENT_CORE = Path(__file__).resolve().parents[1]
 _ROOT = _AGENT_CORE.parent
@@ -17,15 +18,145 @@ from tests.isolation_helpers import temporary_agent_paths
 from tools.executor import (
     ExecutorSession,
     ToolExecutor,
+    maybe_spill_result,
     _result_logs_tail,
     _tool_event_summary,
     _tool_result_summary,
 )
+import tools.executor as executor_module
 from tools.registry import ToolRegistry
-from tools.schema import tool_fail, tool_ok
+from tools.schema import tool_fail, tool_ok, to_json
 
 
 class TestExecObservabilityM1(unittest.TestCase):
+    def test_understand_video_business_status_summary_is_structured_and_private(self) -> None:
+        expected = {
+            "failed": "视频理解失败",
+            "unavailable": "视频内容暂不可用",
+            "partial": "视频理解部分完成",
+            "cancelled": "视频理解已取消",
+            "rejected": "视频请求未获接受",
+        }
+        for status, summary in expected.items():
+            with self.subTest(status=status):
+                result = tool_ok("understand_video", {
+                    "status": status,
+                    "error_code": "video_unavailable",
+                    "limitations": ["private url and untrusted remote text"],
+                    "title": "private title",
+                })
+                self.assertEqual(_tool_result_summary(result), summary)
+                self.assertNotIn("private", summary)
+                self.assertNotIn("remote text", summary)
+
+        # Business status handling is deliberately tool-specific.
+        malformed = tool_ok("understand_video", {"status": ["partial"]})
+        self.assertEqual(_tool_result_summary(malformed), "ok")
+
+        other = tool_ok("some_other_tool", {"status": "failed"})
+        self.assertEqual(_tool_result_summary(other), "ok")
+
+    def test_understand_video_tool_end_classifies_business_failures_but_not_partial_or_cancelled(self) -> None:
+        expected_ok = {
+            "complete": True,
+            "partial": True,
+            "cancelled": True,
+            "failed": False,
+            "unavailable": False,
+            "rejected": False,
+        }
+        with temporary_agent_paths() as paths:
+            events: list[tuple[str, dict[str, Any]]] = []
+            executor = ToolExecutor(
+                registry=ToolRegistry.load(paths),
+                session=ExecutorSession(),
+                confirm_fn=lambda *_a, **_k: "y",
+                on_event=lambda name, payload: events.append((name, payload)),
+            )
+            for status, expected in expected_ok.items():
+                with self.subTest(status=status):
+                    events.clear()
+                    runner = lambda _args, *, paths, cancel_event=None, _status=status: tool_ok(
+                        "understand_video",
+                        {"status": _status, "limitations": ["sensitive untrusted diagnostic"]},
+                    )
+                    with patch.dict(executor_module._BUILTIN_RUNNERS, {"understand_video": runner}):
+                        executor.run("understand_video", {"url": "https://example.test/video"})
+                    end = next(payload for name, payload in events if name == "tool.end")
+                    self.assertIs(end["ok"], expected)
+                    self.assertEqual(end["summary"], {
+                        "complete": "视频理解完成",
+                        "partial": "视频理解部分完成",
+                        "cancelled": "视频理解已取消",
+                        "failed": "视频理解失败",
+                        "unavailable": "视频内容暂不可用",
+                        "rejected": "视频请求未获接受",
+                    }[status])
+                    self.assertNotIn("sensitive", end["summary"])
+
+    def test_understand_video_execution_exception_is_sanitized_in_result_and_event(self) -> None:
+        with temporary_agent_paths() as paths:
+            events: list[tuple[str, dict[str, Any]]] = []
+            executor = ToolExecutor(
+                registry=ToolRegistry.load(paths),
+                session=ExecutorSession(),
+                confirm_fn=lambda *_a, **_k: "y",
+                on_event=lambda name, payload: events.append((name, payload)),
+            )
+            def explode(_args: Any, *, paths: Any, cancel_event: Any = None) -> Any:
+                raise RuntimeError(r"C:\Users\me\private.key token=secret-value")
+            with patch.dict(executor_module._BUILTIN_RUNNERS, {"understand_video": explode}):
+                result = executor.run("understand_video", {"url": "https://example.test/video"})
+            self.assertFalse(result.ok)
+            self.assertEqual(result.error.message if result.error else None, "视频理解工具执行失败；详细信息已隐藏")
+            end = next(payload for name, payload in events if name == "tool.end")
+            self.assertFalse(end["ok"])
+            self.assertEqual(end["summary"], "视频理解工具执行失败；详细信息已隐藏")
+            self.assertNotIn("private.key", to_json(result))
+            self.assertNotIn("secret-value", to_json(result))
+
+    def test_large_understand_video_spill_retains_only_allowlisted_status_diagnostics(self) -> None:
+        with temporary_agent_paths() as paths:
+            session_dir = paths.data / "sessions" / "video-spill-test"
+            session_dir.mkdir(parents=True)
+            from tools.builtin.understand_video import _diagnostic
+            result = tool_ok("understand_video", {
+                "status": "partial",
+                "error_code": "metadata_unavailable",
+                "access_state": "fresh_session_cookie_required_by_platform",
+                "diagnostics": [_diagnostic("transcription", "transcription_failed"),
+                                _diagnostic("frame_extraction", "frame_extraction_failed"),
+                                {"stage": "evil", "code": "private", "message": "SECRET"}],
+                "limitations": ["sensitive untrusted diagnostic"],
+                "title": "private title",
+                "transcript": {"text": "x" * 3000},
+            })
+            self.assertGreater(len(to_json(result)), 1200)
+            with patch.dict("os.environ", {"TOOL_OUTPUT_SPILL_CHARS": "1200", "TOOL_OUTPUT_PREVIEW_CHARS": "100"}):
+                spilled = maybe_spill_result(result, session_dir=session_dir, agent_paths=paths)
+            self.assertTrue(spilled.ok)
+            self.assertTrue(spilled.truncated)
+            self.assertEqual(spilled.data.get("status"), "partial")
+            self.assertEqual(spilled.data.get("error_code"), "metadata_unavailable")
+            self.assertEqual(spilled.data.get("access_state"), "fresh_session_cookie_required_by_platform")
+            diagnostics = spilled.data.get("diagnostics")
+            self.assertEqual([(item["stage"], item["code"]) for item in diagnostics],
+                             [("transcription", "transcription_failed"), ("frame_extraction", "frame_extraction_failed")])
+            self.assertNotIn("SECRET", to_json(spilled))
+            self.assertNotIn("limitations", spilled.data)
+            self.assertNotIn("title", spilled.data)
+            self.assertEqual(_tool_result_summary(spilled), "视频理解部分完成")
+
+            untrusted = tool_ok("understand_video", {
+                "status": "partial",
+                "error_code": "private-token-value",
+                "transcript": {"text": "y" * 3000},
+            })
+            with patch.dict("os.environ", {"TOOL_OUTPUT_SPILL_CHARS": "1200", "TOOL_OUTPUT_PREVIEW_CHARS": "100"}):
+                untrusted_spill = maybe_spill_result(untrusted, session_dir=session_dir, agent_paths=paths)
+            self.assertEqual(untrusted_spill.data.get("status"), "partial")
+            self.assertNotIn("error_code", untrusted_spill.data)
+
     def test_run_command_tool_start_summary_includes_argv(self) -> None:
         cmd = ".venv\\Scripts\\python.exe -m pytest agent-core/tests/test_self_change.py -q --token secret123"
         summary = _tool_event_summary(

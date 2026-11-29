@@ -471,7 +471,8 @@ def test_video_failure_does_not_discard_successful_local_asr(tmp_path, monkeypat
     assert payload["transcript"] == {"source": "asr", "segments": [{"start": 1.25, "text": "recognized speech"}]}
     assert payload["status"] == "partial"
     assert payload["frame_bytes"] == []
-    assert any("video" in item.lower() and "failed" in item.lower() for item in payload["limitations"])
+    assert any(item["stage"] == "frame_extraction" and item["code"] == "download_failed"
+               for item in payload["diagnostics"])
 
 
 
@@ -517,7 +518,7 @@ def test_douyin_fresh_cookie_gate_becomes_structured_chinese_unavailable_result(
         "status": "failed", "title": "", "duration": 0,
         "description": "网页简介不能作为视频内容",
         "transcript": {"source": "unavailable", "segments": []}, "frames": [],
-        "limitations": ["worker failed safely (DownloadError: [Douyin] Fresh cookies (not necessarily logged in) are needed <- ExtractorError)"]
+        "limitations": [], "diagnostics": [video._diagnostic("extraction", "fresh_cookies_required")]
     }
     result = video._materialize_result(
         Paths(), "https://www.douyin.com/video/7586265149888105765", payload,

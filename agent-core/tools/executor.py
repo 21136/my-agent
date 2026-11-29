@@ -2574,10 +2574,15 @@ class ToolExecutor:
             )
             result = _attach_desktop_inline_display_hint(self._maybe_spill_output(executed))
         except Exception as exc:
+            error_message = (
+                "视频理解工具执行失败；详细信息已隐藏"
+                if name == "understand_video"
+                else f"tool execution failed: {exc}"
+            )
             result = tool_fail(
                 name,
                 "execution_error",
-                f"tool execution failed: {exc}",
+                error_message,
                 duration_ms=_elapsed_ms(started),
             )
         finally:
@@ -2588,7 +2593,7 @@ class ToolExecutor:
         end_payload: dict[str, Any] = {
             "tool": card_tool,
             "call_id": call_id,
-            "ok": result.ok,
+            "ok": _tool_event_ok(result),
             "summary": _tool_result_summary(result),
             "output_path": result.output_path,
         }
@@ -4940,13 +4945,29 @@ def maybe_spill_result(
             return result
         output_path = _write_spill_file(serialized, session_dir=session_dir, agent_paths=agent_paths)
         hint = _build_success_spill_hint(result, output_path)
+        compact_data: dict[str, Any] = {
+            "preview": serialized[:preview_limit],
+            "spilled": True,
+            "hint": hint,
+        }
+        if result.tool == "understand_video" and isinstance(result.data, dict):
+            status = result.data.get("status")
+            if isinstance(status, str) and status in _UNDERSTAND_VIDEO_STATUS_SUMMARIES:
+                compact_data["status"] = status
+            error_code = result.data.get("error_code")
+            if isinstance(error_code, str) and error_code in _UNDERSTAND_VIDEO_ERROR_CODES:
+                compact_data["error_code"] = error_code
+            if isinstance(status, str) and status in _UNDERSTAND_VIDEO_STATUS_SUMMARIES:
+                from tools.builtin.understand_video import _validated_diagnostics
+                diagnostics = _validated_diagnostics(result.data, status)
+                if diagnostics:
+                    compact_data["diagnostics"] = diagnostics
+            access_state = result.data.get("access_state")
+            if access_state == "fresh_session_cookie_required_by_platform":
+                compact_data["access_state"] = access_state
         return tool_ok(
             result.tool,
-            {
-                "preview": serialized[:preview_limit],
-                "spilled": True,
-                "hint": hint,
-            },
+            compact_data,
             truncated=True,
             duration_ms=result.duration_ms,
             output_path=output_path,
@@ -5217,8 +5238,40 @@ def _attach_desktop_inline_display_hint(result: ToolResult) -> ToolResult:
     return replace(result, data=data)
 
 
+_UNDERSTAND_VIDEO_STATUS_SUMMARIES = {
+    "complete": "视频理解完成",
+    "partial": "视频理解部分完成",
+    "failed": "视频理解失败",
+    "unavailable": "视频内容暂不可用",
+    "cancelled": "视频理解已取消",
+    "rejected": "视频请求未获接受",
+}
+_UNDERSTAND_VIDEO_ERROR_CODES = frozenset({
+    "blocked_host", "dependency_missing", "download_failed", "extraction_failed",
+    "frame_extraction_failed", "fresh_cookies_required", "internal_error", "network_error",
+    "invalid_url", "media_processing_failed", "metadata_unavailable", "model_missing",
+    "process_isolation_unavailable", "resource_limit", "runtime_unavailable",
+    "storage_denied", "storage_integrity_error", "storage_unavailable", "timeout",
+    "transcription_failed", "unsafe_container",
+    "validation_error", "video_unavailable", "worker_failed",
+})
+
+
+def _tool_event_ok(result: ToolResult) -> bool:
+    """Preserve the ToolResult envelope while classifying known video business failures for UI."""
+    if result.tool == "understand_video" and isinstance(result.data, dict):
+        status = result.data.get("status")
+        if isinstance(status, str) and status in {"failed", "unavailable", "rejected"}:
+            return False
+    return result.ok
+
+
 def _tool_result_summary(result: ToolResult) -> str:
     data = result.data if isinstance(result.data, dict) else {}
+    if result.tool == "understand_video":
+        status = data.get("status")
+        if isinstance(status, str) and status in _UNDERSTAND_VIDEO_STATUS_SUMMARIES:
+            return _UNDERSTAND_VIDEO_STATUS_SUMMARIES[status]
     if _tool_end_note(result) == "absent":
         return ABSENT_FILE_SUMMARY
     if not result.ok and result.error and isinstance(result.error.details, dict):
