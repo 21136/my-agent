@@ -43,6 +43,7 @@ from tools.builtin import (
     fetch_url,
     generate_image,
     generate_video,
+    understand_video,
     show_images,
     glob_file_search,
     codebase_search,
@@ -221,6 +222,7 @@ _BUILTIN_RUNNERS: dict[str, Callable[..., ToolResult]] = {
     "show_images": show_images.run,
     "generate_image": generate_image.run,
     "generate_video": generate_video.run,
+    "understand_video": understand_video.run,
     "run_evolved": run_evolved.run,
     "evolution": evolution.run,
     "propose_context_switch": propose_context_switch.run,
@@ -3541,6 +3543,22 @@ class ToolExecutor:
                     details={"ci_repair_status": "repair_allowed", "evolved_name": evolved_name},
                 )
 
+        if name == "understand_video":
+            url = arguments.get("url")
+            include_frames = arguments.get("include_frames", False)
+            if (set(arguments) - {"url", "include_frames"}
+                    or not isinstance(url, str) or not url.strip() or len(url) > 4096):
+                return tool_fail(name, ToolErrorCode.VALIDATION_ERROR, "only a non-empty url (at most 4096 characters) and optional include_frames are accepted")
+            if type(include_frames) is not bool:
+                return tool_fail(name, ToolErrorCode.VALIDATION_ERROR, "include_frames must be a boolean")
+            if include_frames and self.session.turn_mode == "ask":
+                return tool_fail(name, ToolErrorCode.PERMISSION_DENIED, "local frame extraction is disabled in ask mode")
+            if include_frames and str(self.session.ordinary_work_intent or "").strip() in {"read_only", "plan_only"}:
+                intent = str(self.session.ordinary_work_intent or "").strip()
+                return tool_fail(name, ToolErrorCode.PERMISSION_DENIED,
+                    f"local frame extraction blocked: this turn is explicitly {intent}",
+                    details={"turn_mode": self.session.turn_mode, "ordinary_work_intent": intent})
+
         if name == "generate_video":
             prompt = arguments.get("prompt")
             request_id = arguments.get("request_id")
@@ -4785,6 +4803,8 @@ class ToolExecutor:
                 confirmation_binding=(trusted_download_binding.to_payload() if trusted_download_binding is not None else None),
                 unrestricted_host_access=unrestricted_host_access,
             )
+        if tool_name == "understand_video":
+            return runner(arguments, paths=self.registry.agent_paths, cancel_event=self.cancel_event)
         if tool_name == "generate_video":
             conversation_id = self.session.session_dir.name if self.session.session_dir else ""
             video_arguments = dict(arguments)
