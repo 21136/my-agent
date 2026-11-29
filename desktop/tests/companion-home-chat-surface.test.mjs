@@ -126,6 +126,36 @@ test("terminal multi-project results survive history reload without duplicating 
   }
 });
 
+test("english status preambles are stripped from assistant.done bubbles", () => {
+  const chat = session();
+  const raw =
+    "**Requesting source verification before proceeding**你说得对。**银狼的核心设定还没核清，就不该急着写穿越剧情。**";
+  chat.handleEvent({ type: "turn.start", run_id: "run-status", intent: "execute", intent_label: "后台工作" });
+  chat.handleEvent({ type: "assistant.done", text: raw });
+  const assistant = chat.model.blocks.find((block) => block.kind === "assistant");
+  assert.ok(assistant);
+  assert.doesNotMatch(assistant.text, /Requesting source verification/);
+  assert.match(assistant.text, /你说得对/);
+});
+
+test("english status preambles are stripped from persisted session.history rows", () => {
+  const chat = session();
+  const raw =
+    "**Requesting source verification before proceeding**你说得对。**银狼的核心设定还没核清，就不该急着写穿越剧情。**";
+  chat.handleEvent({
+    type: "session.history",
+    session_id: "companion-home",
+    items: [
+      { role: "user", text: "不行啊，这样的活连设定都还不清楚" },
+      { role: "assistant", text: raw },
+    ],
+  });
+  const assistant = chat.model.blocks.find((block) => block.kind === "assistant");
+  assert.ok(assistant);
+  assert.doesNotMatch(assistant.text, /Requesting source verification/);
+  assert.match(assistant.text, /你说得对/);
+});
+
 test("orchestration prose is stripped from assistant bubbles but summaries remain", () => {
   const chat = session();
   const noisy = [
