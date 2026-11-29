@@ -31,7 +31,7 @@ SNIPPET_RADIUS = 120
 # unsegmented Chinese searchable; shorter terms fall back to a LIKE scan.
 _MIN_TRIGRAM_CHARS = 3
 # Host-authored user rows (session anchor, kernel notes) are not conversation.
-_HOST_USER_PREFIXES = (ANCHOR_HEADER, SEED_PREFIX, "[内核]", "[Harness]")
+_HOST_USER_PREFIXES = (ANCHOR_HEADER, SEED_PREFIX, "[内核", "[Harness]")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS indexed_sessions (

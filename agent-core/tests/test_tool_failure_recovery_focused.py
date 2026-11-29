@@ -11,7 +11,7 @@ if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
 
 from llm_client import LLMResponse, StreamHandlers
-from session import create_new
+from session import build_session_chat_history, create_new
 from tests.isolation_helpers import temporary_agent_paths
 from tools.schema import tool_fail, tool_ok
 from server import WsBridge, _build_repl
@@ -119,6 +119,14 @@ def test_failed_write_then_command_error_gets_one_read_only_recovery_without_los
             and message.get("content") == result.final_text
             for message in reloaded.messages
         )
+        history = build_session_chat_history(session)
+        assert not any(
+            item.get("role") == "user" and str(item.get("text", "")).startswith("[内核")
+            for item in history
+        )
+        assert [item for item in history if item.get("role") == "assistant"] == [
+            {"role": "assistant", "text": result.final_text},
+        ]
 
 
 def test_successful_read_only_tool_does_not_erase_prior_failure_before_final_answer():

@@ -54,7 +54,7 @@ _PATH_HINT_RE = re.compile(
     r"(?:md|py|ts|tsx|json|toml|css|html|bat))\b",
     re.IGNORECASE,
 )
-_SKIP_DIGEST_USER_PREFIXES = ("[本次会议上下文]", "[内核]", "[附件]", "[Harness]")
+_SKIP_DIGEST_USER_PREFIXES = ("[本次会议上下文]", "[内核", "[附件]", "[Harness]")
 _ATTACHMENT_LINE_RE = re.compile(r"^- .+? → (.+?) \((.+)\)$")
 FIRST_COMPACT_USER_MESSAGE = (
     "较早对话已写入 digest.md；最近 {keep_turns} 轮仍完整保留。可说「压缩」手动触发。"

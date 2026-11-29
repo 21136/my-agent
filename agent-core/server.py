@@ -6063,8 +6063,21 @@ async def _run_line(
                 nonlocal model_request_started_at, first_model_delta_logged
                 # A successful provider request that did not reach its matching
                 # assistant append is closed as an incomplete retry before reuse.
-                if stream_journal is not None and not persist_streamed_content("request_retry"):
-                    raise OSError("prior streamed request could not be durably settled")
+                if stream_journal is not None:
+                    from session import pending_recovery_continuation_after_messages
+
+                    if pending_recovery_continuation_after_messages(bound_session.messages):
+                        with stream_journal_lock:
+                            journal = stream_journal
+                        if journal is not None:
+                            journal.settle()
+                            with stream_journal_lock:
+                                if stream_journal is journal:
+                                    stream_journal = None
+                                if pending_stream_commit is journal:
+                                    pending_stream_commit = None
+                    elif not persist_streamed_content("request_retry"):
+                        raise OSError("prior streamed request could not be durably settled")
                 bound_session.ensure_messages_loaded()
                 stream_request_start_index = len(bound_session.messages)
                 stream_request_id = uuid.uuid4().hex
