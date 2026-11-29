@@ -126,6 +126,76 @@ test("terminal multi-project results survive history reload without duplicating 
   }
 });
 
+test("english status preambles are stripped from assistant.done bubbles", () => {
+  const chat = session();
+  const raw =
+    "**Requesting source verification before proceeding**你说得对。**银狼的核心设定还没核清，就不该急着写穿越剧情。**";
+  chat.handleEvent({ type: "turn.start", run_id: "run-status", intent: "execute", intent_label: "后台工作" });
+  chat.handleEvent({ type: "assistant.done", text: raw });
+  const assistant = chat.model.blocks.find((block) => block.kind === "assistant");
+  assert.ok(assistant);
+  assert.doesNotMatch(assistant.text, /Requesting source verification/);
+  assert.match(assistant.text, /你说得对/);
+});
+
+test("english status prefix is hidden during assistant.delta before Chinese arrives", () => {
+  const chat = session();
+  chat.handleEvent({ type: "turn.start", run_id: "run-partial", intent: "execute", intent_label: "后台工作" });
+  chat.handleEvent({
+    type: "assistant.delta",
+    run_id: "run-partial",
+    text: "**Requesting source verification before proceeding**",
+  });
+  const streaming = chat.model.blocks.find((block) => block.kind === "assistant-streaming");
+  assert.equal(streaming, undefined);
+  assert.ok(!String(chat.model.assistantBuffer || "").includes("Requesting"));
+  chat.handleEvent({ type: "assistant.delta", run_id: "run-partial", text: "你说得对。" });
+  const after = chat.model.blocks.find((block) => block.kind === "assistant-streaming");
+  assert.ok(after);
+  assert.match(after.text, /你说得对/);
+  assert.doesNotMatch(after.text, /Requesting/);
+});
+
+test("genuine English-only assistant.delta still renders in companion chat", () => {
+  const chat = session();
+  chat.handleEvent({ type: "turn.start", run_id: "run-en", intent: "qa", intent_label: "问答" });
+  const reply = "Sure — here is a concise summary of the API design.";
+  chat.handleEvent({ type: "assistant.delta", run_id: "run-en", text: reply });
+  const streaming = chat.model.blocks.find((block) => block.kind === "assistant-streaming");
+  assert.ok(streaming);
+  assert.equal(streaming.text, reply);
+});
+
+test("assistant.done with only English status does not create a bubble", () => {
+  const chat = session();
+  chat.handleEvent({ type: "turn.start", run_id: "run-status-only", intent: "execute", intent_label: "后台工作" });
+  chat.handleEvent({
+    type: "assistant.done",
+    run_id: "run-status-only",
+    text: "**Requesting source verification before proceeding**",
+  });
+  const assistant = chat.model.blocks.find((block) => block.kind === "assistant");
+  assert.equal(assistant, undefined);
+});
+
+test("english status preambles are stripped from persisted session.history rows", () => {
+  const chat = session();
+  const raw =
+    "**Requesting source verification before proceeding**你说得对。**银狼的核心设定还没核清，就不该急着写穿越剧情。**";
+  chat.handleEvent({
+    type: "session.history",
+    session_id: "companion-home",
+    items: [
+      { role: "user", text: "不行啊，这样的活连设定都还不清楚" },
+      { role: "assistant", text: raw },
+    ],
+  });
+  const assistant = chat.model.blocks.find((block) => block.kind === "assistant");
+  assert.ok(assistant);
+  assert.doesNotMatch(assistant.text, /Requesting source verification/);
+  assert.match(assistant.text, /你说得对/);
+});
+
 test("orchestration prose is stripped from assistant bubbles but summaries remain", () => {
   const chat = session();
   const noisy = [

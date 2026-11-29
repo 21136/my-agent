@@ -56,6 +56,31 @@ test("multi-project Goal automation stays silent in both notice and assistant fi
   }
 });
 
+test("stripCompanionAssistantStatusPreamble removes glued English status", () => {
+  const raw =
+    "**Requesting source verification before proceeding**你说得对。**银狼的核心设定还没核清，就不该急着写穿越剧情。**";
+  const stripped = copy.stripCompanionAssistantStatusPreamble(raw);
+  assert.doesNotMatch(stripped, /Requesting source verification/);
+  assert.match(stripped, /你说得对/);
+});
+
+test("stripCompanionAssistantStatusPreamble leaves English-only replies", () => {
+  const english = "Here is the API overview you asked for.";
+  assert.equal(copy.stripCompanionAssistantStatusPreamble(english), english);
+});
+
+test("stripCompanionAssistantStatusPreamble hides English-only status stream buffer", () => {
+  const partial = "**Requesting source verification before proceeding**";
+  assert.equal(copy.stripCompanionAssistantStatusPreamble(partial), "");
+  assert.equal(copy.isEnglishStatusStreamBuffer(partial), true);
+  assert.equal(copy.isEnglishStatusStreamBuffer("**Requesting source ver"), true);
+});
+
+test("stripCompanionAssistantStatusPreamble keeps non-status English before Chinese", () => {
+  const glued = "Here is a quick summary for context你说得对。";
+  assert.equal(copy.stripCompanionAssistantStatusPreamble(glued), glued);
+});
+
 test("stripCompanionOrchestrationProse keeps user-readable summary", () => {
   const raw = [
     "需要在当前小魔王空间确认后继续；请查看聊天中的确认卡。",

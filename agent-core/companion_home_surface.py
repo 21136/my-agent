@@ -1,6 +1,7 @@
 """Companion home (小魔王空间) SHOW/HIDE — durable notice filters (server).
 
-Mirrors ``desktop/src/shells/unified/system-notice-copy.ts``; keep patterns in sync.
+Mirrors ``desktop/src/shells/unified/system-notice-copy.ts``; assistant status
+preamble stripping lives in ``companion_assistant_display.py`` / the same TS module.
 """
 
 from __future__ import annotations

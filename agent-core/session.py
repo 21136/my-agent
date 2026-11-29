@@ -23,6 +23,7 @@ _AGENT_CORE = Path(__file__).resolve().parent
 if str(_AGENT_CORE) not in sys.path:
     sys.path.insert(0, str(_AGENT_CORE))
 
+from companion_assistant_display import strip_companion_assistant_status_preamble
 from llm_client import HOST_INTERNAL_METADATA_KEY, resolve_session_model
 from paths import AgentPaths
 from raw_log import record_append, record_snapshot
@@ -2281,6 +2282,9 @@ def _build_chat_history_from_messages(
                 continue
             text = content.strip()
             if not text or _ui_skip_chat_text(text):
+                continue
+            text = strip_companion_assistant_status_preamble(text)
+            if not text:
                 continue
             item: dict[str, Any] = {"role": "assistant", "text": text}
             host_meta = message.get(HOST_INTERNAL_METADATA_KEY)

@@ -157,8 +157,124 @@ export function toolPromptChatStatusLabel(
   }
 }
 
+const CJK_CHAR = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/;
+const ENGLISH_STATUS_TAIL =
+  /\b(?:before proceeding|please wait|in progress)\b/i;
+const ENGLISH_STATUS_VERB =
+  /^(?:Requesting|Verifying|Checking|Validating|Confirming|Waiting)\b/i;
+
+function latinLetterRatio(text: string): number {
+  const letters = text.match(/[A-Za-z]/g)?.length ?? 0;
+  return letters / Math.max(text.length, 1);
+}
+
+function hasCjk(text: string): boolean {
+  return CJK_CHAR.test(text);
+}
+
+function peelStreamingBoldMarkup(core: string): string {
+  return core.replace(/^\*{0,2}/, "").replace(/\*{0,2}$/, "").trim();
+}
+
+/** Status-class English with no Chinese yet (live assistant.delta buffer). */
+export function isEnglishStatusStreamBuffer(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || hasCjk(trimmed)) return false;
+  if (isEnglishStatusFragment(trimmed)) return true;
+  const peeled = peelStreamingBoldMarkup(trimmed);
+  if (!peeled) return /^\*+$/.test(trimmed);
+  if (isEnglishStatusFragment(peeled)) return true;
+  if (ENGLISH_STATUS_VERB.test(peeled)) return true;
+  if (ENGLISH_STATUS_TAIL.test(peeled)) return true;
+  if (/\bbefore proceed/i.test(peeled)) return true;
+  return false;
+}
+
+export function isEnglishStatusFragment(text: string): boolean {
+  let core = text.trim();
+  if (!core) return false;
+  core = core.replace(/^\*\*|\*\*$/g, "").trim();
+  if (hasCjk(core)) return false;
+  if (latinLetterRatio(core) < 0.7) return false;
+  if (ENGLISH_STATUS_TAIL.test(core)) return true;
+  if (ENGLISH_STATUS_VERB.test(core)) return true;
+  return false;
+}
+
+/** Remove model-emitted English status preambles glued ahead of Chinese assistant text. */
+export function stripCompanionAssistantStatusPreamble(text: string): string {
+  const whole = text.replace(/\r\n/g, "\n");
+  if (!whole.trim()) return text;
+  if (!hasCjk(whole)) {
+    if (isEnglishStatusStreamBuffer(whole)) return "";
+    if (latinLetterRatio(whole) > 0.7) return text;
+  }
+
+  let rest = whole;
+  let changed = false;
+  for (;;) {
+    let step = false;
+
+    const boldGlued = rest.match(/^\*\*([^*\n]+)\*\*(?=[\u4e00-\u9fff])/);
+    if (boldGlued && isEnglishStatusFragment(boldGlued[1])) {
+      rest = rest.slice(boldGlued[0].length);
+      step = true;
+    }
+
+    if (!step) {
+      const boldLine = rest.match(/^\*\*([^*\n]+)\*\*(?:[ \t]*\n+)?/);
+      if (boldLine && isEnglishStatusFragment(boldLine[1])) {
+        const remainder = rest.slice(boldLine[0].length).trimStart();
+        if (!remainder) {
+          rest = "";
+          step = true;
+        } else if (hasCjk(remainder) || latinLetterRatio(remainder) <= 0.7) {
+          rest = remainder;
+          step = true;
+        }
+      }
+    }
+
+    if (!step) {
+      const incompleteBold = rest.match(/^\*\*([^*\n]+)$/);
+      if (
+        incompleteBold &&
+        (isEnglishStatusFragment(incompleteBold[1]) ||
+          ENGLISH_STATUS_VERB.test(incompleteBold[1].trim()) ||
+          /\bbefore proceed/i.test(incompleteBold[1]))
+      ) {
+        rest = "";
+        step = true;
+      }
+    }
+
+    if (!step) {
+      const latinGlued = rest.match(/^([A-Za-z][^\n\u4e00-\u9fff]{8,200})(?=[\u4e00-\u9fff])/);
+      if (latinGlued && isEnglishStatusFragment(latinGlued[1])) {
+        rest = rest.slice(latinGlued[1].length);
+        step = true;
+      }
+    }
+
+    if (!step && rest.includes("\n")) {
+      const newline = rest.indexOf("\n");
+      const line = rest.slice(0, newline);
+      const remainder = rest.slice(newline + 1).trimStart();
+      if (isEnglishStatusFragment(line) && remainder && hasCjk(remainder)) {
+        rest = remainder;
+        step = true;
+      }
+    }
+
+    if (!step) break;
+    changed = true;
+  }
+
+  return changed ? rest : text;
+}
+
 export function stripCompanionOrchestrationProse(text: string): string {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const lines = stripCompanionAssistantStatusPreamble(text).replace(/\r\n/g, "\n").split("\n");
   const kept: string[] = [];
   for (const line of lines) {
     const trimmed = line.trim();
