@@ -1,6 +1,7 @@
-"""Strip model/host English status preambles from companion assistant bubbles.
+"""OUTPUT-FORMAT §3 delivery enforcement (English planning titles in ``content``).
 
-Mirrors ``desktop/src/shells/unified/system-notice-copy.ts``; keep logic in sync.
+Used at desktop write boundaries (``assistant_delivery`` / ``session.append_message``)
+and mirrored in desktop history UI. Keep logic in sync with ``system-notice-copy.ts``.
 """
 
 from __future__ import annotations
@@ -13,10 +14,20 @@ _ENGLISH_STATUS_TAIL = re.compile(
     r"(?:before proceeding|please wait|in progress)\b",
     re.IGNORECASE,
 )
-_ENGLISH_STATUS_VERB = re.compile(
-    r"^(?:Requesting|Verifying|Checking|Validating|Confirming|Waiting)\b",
+_ENGLISH_STATUS_LEAD = re.compile(
+    r"^(?:"
+    r"Requesting|Verifying|Checking|Validating|Confirming|Waiting|"
+    r"Clarifying|Planning|Deciding|Investigating|Analyzing|Analysing|"
+    r"Exploring|Reviewing|Considering|Preparing|Gathering|Reading|Searching|"
+    r"Fetching|Assessing|Evaluating|Summarizing|Summarising|Drafting|"
+    r"Composing|Reflecting|Thinking|Examining|Identifying|Determining|"
+    r"Researching|Scanning|Parsing|Processing|Resolving|Selecting|"
+    r"Comparing|Refining|Adjusting|Continuing|Starting|Beginning|"
+    r"Looking|Working|Updating|Loading|Outlining|Mapping|Tracing|Tracking|Noting"
+    r")\b",
     re.IGNORECASE,
 )
+_ENGLISH_STATUS_VERB = _ENGLISH_STATUS_LEAD
 _BEFORE_PROCEED_PARTIAL = re.compile(r"\bbefore proceed", re.IGNORECASE)
 _BOLD_GLUED_CJK = re.compile(r"^\*\*([^*\n]+)\*\*(?=[\u4e00-\u9fff])")
 _BOLD_LINE = re.compile(r"^\*\*([^*\n]+)\*\*(?:[ \t]*\n+)?")
@@ -47,7 +58,7 @@ def is_english_status_fragment(text: str) -> bool:
         return False
     if _ENGLISH_STATUS_TAIL.search(core):
         return True
-    if _ENGLISH_STATUS_VERB.search(core):
+    if _ENGLISH_STATUS_LEAD.search(core):
         return True
     return False
 

@@ -5893,6 +5893,7 @@ async def _run_line(
     stream_request_start_index = len(bound_session.messages)
     accepted_user_message_persisted = False
     stream_journal_started = False
+    delivery_stream_gate = None
 
     if stream_capture_enabled:
         from stream_journal import StreamJournal
@@ -5905,6 +5906,11 @@ async def _run_line(
                 return True
             try:
                 text = journal.content()
+                if text:
+                    from assistant_delivery import delivery_content_gate_enabled, normalize_assistant_delivery_content
+
+                    if delivery_content_gate_enabled(bound_session):
+                        text = normalize_assistant_delivery_content(text)
                 if not text:
                     journal.settle()
                     with stream_journal_lock:
@@ -6008,7 +6014,7 @@ async def _run_line(
         bound_session.save = save_with_stream_identity
 
         def capture_content_delta(text: str) -> None:
-            nonlocal stream_journal, stream_journal_started, first_model_delta_logged
+            nonlocal stream_journal, stream_journal_started, first_model_delta_logged, delivery_stream_gate
             if (isinstance(text, str) and text and model_request_started_at is not None
                     and not first_model_delta_logged):
                 first_model_delta_logged = True
@@ -6016,7 +6022,14 @@ async def _run_line(
                     "model_first_delta", timing_request_id,
                     max(0, int((time.perf_counter() - model_request_started_at) * 1000)),
                 )
+            outbound = text
             if isinstance(text, str) and text:
+                from assistant_delivery import AssistantDeliveryStreamGate, delivery_content_gate_enabled
+
+                if delivery_content_gate_enabled(bound_session):
+                    if delivery_stream_gate is None:
+                        delivery_stream_gate = AssistantDeliveryStreamGate()
+                    outbound = delivery_stream_gate.push(text)
                 with stream_journal_lock:
                     journal = stream_journal
                     request_id = stream_request_id
@@ -6030,12 +6043,14 @@ async def _run_line(
                         stream_journal = journal
                         stream_journal_started = True
                 # Must be durable before forwarding/displaying this delta.
-                journal.append(text)
+                if outbound:
+                    journal.append(outbound)
             callback = getattr(original_stream_handlers, "on_content_delta", None)
             if callable(callback):
-                callback(text)
-            else:
-                bridge.emit_content_delta(text)
+                if outbound:
+                    callback(outbound)
+            elif outbound:
+                bridge.emit_content_delta(outbound)
 
         def forward_reasoning_delta(text: str) -> None:
             nonlocal first_model_delta_logged

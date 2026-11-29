@@ -4476,6 +4476,13 @@ class Agent:
                 self.session.messages[index] = {**msg, "content": content}
                 return
 
+    def _normalize_assistant_delivery(self, text: str) -> str:
+        from assistant_delivery import delivery_content_gate_enabled, normalize_assistant_delivery_content
+
+        if not text or not delivery_content_gate_enabled(self.session):
+            return text
+        return normalize_assistant_delivery_content(text)
+
     def _append_final_assistant_notice(
         self, final_text: str, notice: str, *, turn_message_start_index: int,
     ) -> str:
@@ -5358,7 +5365,7 @@ class Agent:
             finish_reason = response.finish_reason
 
             if not response.tool_calls:
-                final_text = (response.content or "").strip()
+                final_text = self._normalize_assistant_delivery((response.content or "").strip())
                 if (
                     final_text and recoverable_tool_failure_seen and not recovery_nudge_used
                     and tools_payload and round_index + 1 < max_rounds
@@ -6633,6 +6640,7 @@ class Agent:
             self._multi_project_batch_records = []
         self.session.save()
         self.executor.end_execute_segments()
+        final_text = self._normalize_assistant_delivery(final_text)
         return TurnResult(
             assistant_text=final_text,
             tool_rounds=total_tool_rounds,

@@ -560,6 +560,17 @@ class Session:
     def append_message(self, message: dict[str, Any], *, persist: bool = True) -> None:
         with self._messages_instance_lock:
             self.ensure_messages_loaded()
+            if (
+                isinstance(message, dict)
+                and message.get("role") == "assistant"
+                and isinstance(message.get("content"), str)
+            ):
+                from assistant_delivery import delivery_content_gate_enabled, normalize_assistant_delivery_content
+
+                if delivery_content_gate_enabled(self):
+                    normalized = normalize_assistant_delivery_content(message["content"])
+                    if normalized != message["content"]:
+                        message = {**message, "content": normalized}
             if not persist:
                 self.messages.append(message)
                 self._messages_unpersisted = True
@@ -571,6 +582,17 @@ class Session:
         """Append and fsync one message before a request journal is settled."""
         with self._messages_instance_lock:
             self.ensure_messages_loaded()
+            if (
+                isinstance(message, dict)
+                and message.get("role") == "assistant"
+                and isinstance(message.get("content"), str)
+            ):
+                from assistant_delivery import delivery_content_gate_enabled, normalize_assistant_delivery_content
+
+                if delivery_content_gate_enabled(self):
+                    normalized = normalize_assistant_delivery_content(message["content"])
+                    if normalized != message["content"]:
+                        message = {**message, "content": normalized}
             self._append_message_line(message, durable=True)
             self.messages.append(message)
 

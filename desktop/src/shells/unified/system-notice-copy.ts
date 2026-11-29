@@ -160,8 +160,9 @@ export function toolPromptChatStatusLabel(
 const CJK_CHAR = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/;
 const ENGLISH_STATUS_TAIL =
   /\b(?:before proceeding|please wait|in progress)\b/i;
-const ENGLISH_STATUS_VERB =
-  /^(?:Requesting|Verifying|Checking|Validating|Confirming|Waiting)\b/i;
+const ENGLISH_STATUS_LEAD =
+  /^(?:Requesting|Verifying|Checking|Validating|Confirming|Waiting|Clarifying|Planning|Deciding|Investigating|Analyzing|Analysing|Exploring|Reviewing|Considering|Preparing|Gathering|Reading|Searching|Fetching|Assessing|Evaluating|Summarizing|Summarising|Drafting|Composing|Reflecting|Thinking|Examining|Identifying|Determining|Researching|Scanning|Parsing|Processing|Resolving|Selecting|Comparing|Refining|Adjusting|Continuing|Starting|Beginning|Looking|Working|Updating|Loading|Outlining|Mapping|Tracing|Tracking|Noting)\b/i;
+const ENGLISH_STATUS_VERB = ENGLISH_STATUS_LEAD;
 
 function latinLetterRatio(text: string): number {
   const letters = text.match(/[A-Za-z]/g)?.length ?? 0;
@@ -197,7 +198,7 @@ export function isEnglishStatusFragment(text: string): boolean {
   if (hasCjk(core)) return false;
   if (latinLetterRatio(core) < 0.7) return false;
   if (ENGLISH_STATUS_TAIL.test(core)) return true;
-  if (ENGLISH_STATUS_VERB.test(core)) return true;
+  if (ENGLISH_STATUS_LEAD.test(core)) return true;
   return false;
 }
 
