@@ -199,6 +199,14 @@ export function isEnglishStatusFragment(text: string): boolean {
   if (latinLetterRatio(core) < 0.7) return false;
   if (ENGLISH_STATUS_TAIL.test(core)) return true;
   if (ENGLISH_STATUS_LEAD.test(core)) return true;
+  if (
+    core.length <= 200 &&
+    /\b[A-Za-z]+ing\b/.test(core) &&
+    latinLetterRatio(core) >= 0.75 &&
+    !/[.!?]\s+[a-z]/.test(core)
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -206,10 +214,6 @@ export function isEnglishStatusFragment(text: string): boolean {
 export function stripCompanionAssistantStatusPreamble(text: string): string {
   const whole = text.replace(/\r\n/g, "\n");
   if (!whole.trim()) return text;
-  if (!hasCjk(whole)) {
-    if (isEnglishStatusStreamBuffer(whole)) return "";
-    if (latinLetterRatio(whole) > 0.7) return text;
-  }
 
   let rest = whole;
   let changed = false;
@@ -220,6 +224,14 @@ export function stripCompanionAssistantStatusPreamble(text: string): string {
     if (boldGlued && isEnglishStatusFragment(boldGlued[1])) {
       rest = rest.slice(boldGlued[0].length);
       step = true;
+    }
+
+    if (!step) {
+      const boldJson = rest.match(/^\*\*([^*\n]+)\*\*(?=[{\[])/);
+      if (boldJson && isEnglishStatusFragment(boldJson[1])) {
+        rest = rest.slice(boldJson[0].length);
+        step = true;
+      }
     }
 
     if (!step) {
@@ -271,7 +283,18 @@ export function stripCompanionAssistantStatusPreamble(text: string): string {
     changed = true;
   }
 
-  return changed ? rest : text;
+  if (changed) {
+    if (!rest.trim()) return "";
+    if (!hasCjk(rest) && (isEnglishStatusStreamBuffer(rest) || /^[\s]*[{\[]/.test(rest))) {
+      return "";
+    }
+    return rest;
+  }
+  if (!hasCjk(whole)) {
+    if (isEnglishStatusStreamBuffer(whole)) return "";
+    if (latinLetterRatio(whole) > 0.7) return text;
+  }
+  return text;
 }
 
 export function stripCompanionOrchestrationProse(text: string): string {

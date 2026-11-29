@@ -7,9 +7,9 @@ and persisted for desktop harness sessions.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
+import json
 import re
+from typing import TYPE_CHECKING, Any
 
 from companion_assistant_display import (
     is_english_status_fragment,
@@ -93,3 +93,40 @@ class AssistantDeliveryStreamGate:
 
     def finalized_text(self) -> str:
         return normalize_assistant_delivery_content(self._raw)
+
+
+def _remainder_is_tool_protocol_glue(text: str) -> bool:
+    """True when assistant content is only a JSON/tool snippet after title stripping."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return True
+    if stripped[0] not in "{[":
+        return False
+    try:
+        json.loads(stripped)
+        return True
+    except json.JSONDecodeError:
+        return bool(re.match(r"^[\{\[]", stripped))
+
+
+def sanitize_assistant_message_for_llm(message: dict[str, Any]) -> dict[str, Any]:
+    """Strip English status/planning titles from assistant rows sent to the model."""
+    if message.get("role") != "assistant":
+        return message
+    content = message.get("content")
+    if not isinstance(content, str):
+        return message
+    tool_calls = message.get("tool_calls")
+    has_tools = isinstance(tool_calls, list) and bool(tool_calls)
+    cleaned = normalize_assistant_delivery_content(content)
+    if has_tools:
+        body = cleaned.strip()
+        if not body or _remainder_is_tool_protocol_glue(body) or is_english_status_stream_buffer(body):
+            cleaned = ""
+    if cleaned == content:
+        return message
+    return {**message, "content": cleaned}
+
+
+def sanitize_llm_messages_delivery_content(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [sanitize_assistant_message_for_llm(message) for message in messages]
