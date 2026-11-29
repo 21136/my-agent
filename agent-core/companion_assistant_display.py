@@ -17,8 +17,10 @@ _ENGLISH_STATUS_VERB = re.compile(
     r"^(?:Requesting|Verifying|Checking|Validating|Confirming|Waiting)\b",
     re.IGNORECASE,
 )
+_BEFORE_PROCEED_PARTIAL = re.compile(r"\bbefore proceed", re.IGNORECASE)
 _BOLD_GLUED_CJK = re.compile(r"^\*\*([^*\n]+)\*\*(?=[\u4e00-\u9fff])")
 _BOLD_LINE = re.compile(r"^\*\*([^*\n]+)\*\*(?:[ \t]*\n+)?")
+_INCOMPLETE_BOLD = re.compile(r"^\*\*([^*\n]+)$")
 _LATIN_GLUED_CJK = re.compile(r"^([A-Za-z][^\n\u4e00-\u9fff]{8,200})(?=[\u4e00-\u9fff])")
 
 
@@ -30,7 +32,11 @@ def _has_cjk(text: str) -> bool:
     return _CJK_RE.search(text) is not None
 
 
-def _is_english_status_fragment(text: str) -> bool:
+def _peel_streaming_bold_markup(core: str) -> str:
+    return re.sub(r"\*{0,2}$", "", re.sub(r"^\*{0,2}", "", core)).strip()
+
+
+def is_english_status_fragment(text: str) -> bool:
     core = (text or "").strip()
     if not core:
         return False
@@ -43,7 +49,28 @@ def _is_english_status_fragment(text: str) -> bool:
         return True
     if _ENGLISH_STATUS_VERB.search(core):
         return True
-    return _latin_ratio(core) > 0.9 and len(core) < 200
+    return False
+
+
+def is_english_status_stream_buffer(text: str) -> bool:
+    """English-only stream buffer that is a status fragment (including partial)."""
+    trimmed = (text or "").strip()
+    if not trimmed or _has_cjk(trimmed):
+        return False
+    if is_english_status_fragment(trimmed):
+        return True
+    peeled = _peel_streaming_bold_markup(trimmed)
+    if not peeled:
+        return bool(re.fullmatch(r"\*+", trimmed))
+    if is_english_status_fragment(peeled):
+        return True
+    if _ENGLISH_STATUS_VERB.search(peeled):
+        return True
+    if _ENGLISH_STATUS_TAIL.search(peeled):
+        return True
+    if _BEFORE_PROCEED_PARTIAL.search(peeled):
+        return True
+    return False
 
 
 def strip_companion_assistant_status_preamble(text: str) -> str:
@@ -53,8 +80,11 @@ def strip_companion_assistant_status_preamble(text: str) -> str:
     whole = text.replace("\r\n", "\n")
     if not whole.strip():
         return text
-    if not _has_cjk(whole) and _latin_ratio(whole) > 0.7:
-        return text
+    if not _has_cjk(whole):
+        if is_english_status_stream_buffer(whole):
+            return ""
+        if _latin_ratio(whole) > 0.7:
+            return text
 
     rest = whole
     any_changed = False
@@ -62,27 +92,40 @@ def strip_companion_assistant_status_preamble(text: str) -> str:
         step = False
 
         match = _BOLD_GLUED_CJK.match(rest)
-        if match and _is_english_status_fragment(match.group(1)):
+        if match and is_english_status_fragment(match.group(1)):
             rest = rest[match.end() :]
             step = True
 
         if not step:
             match = _BOLD_LINE.match(rest)
-            if match and _is_english_status_fragment(match.group(1)):
+            if match and is_english_status_fragment(match.group(1)):
                 remainder = rest[match.end() :].lstrip()
-                if remainder and (_has_cjk(remainder) or _latin_ratio(remainder) <= 0.7):
+                if not remainder:
+                    rest = ""
+                    step = True
+                elif _has_cjk(remainder) or _latin_ratio(remainder) <= 0.7:
                     rest = remainder
                     step = True
 
         if not step:
+            match = _INCOMPLETE_BOLD.match(rest)
+            if match and (
+                is_english_status_fragment(match.group(1))
+                or _ENGLISH_STATUS_VERB.search(match.group(1).strip())
+                or _BEFORE_PROCEED_PARTIAL.search(match.group(1))
+            ):
+                rest = ""
+                step = True
+
+        if not step:
             match = _LATIN_GLUED_CJK.match(rest)
-            if match and _is_english_status_fragment(match.group(1)):
+            if match and is_english_status_fragment(match.group(1)):
                 rest = rest[match.end(1) :]
                 step = True
 
         if not step and "\n" in rest:
             line, _, remainder = rest.partition("\n")
-            if _is_english_status_fragment(line) and remainder.strip() and _has_cjk(remainder):
+            if is_english_status_fragment(line) and remainder.strip() and _has_cjk(remainder):
                 rest = remainder.lstrip()
                 step = True
 

@@ -10,7 +10,10 @@ _AGENT_CORE = Path(__file__).resolve().parents[1]
 if str(_AGENT_CORE) not in sys.path:
     sys.path.insert(0, str(_AGENT_CORE))
 
-from companion_assistant_display import strip_companion_assistant_status_preamble
+from companion_assistant_display import (
+    is_english_status_stream_buffer,
+    strip_companion_assistant_status_preamble,
+)
 from session import build_session_chat_history, create_new
 from tests.isolation_helpers import temporary_agent_paths
 
@@ -29,6 +32,15 @@ class CompanionAssistantDisplayTest(unittest.TestCase):
     def test_leaves_english_only_reply_unchanged(self) -> None:
         english = "Sure — here is a concise summary of the API design."
         self.assertEqual(strip_companion_assistant_status_preamble(english), english)
+
+    def test_hides_english_only_status_stream_buffer(self) -> None:
+        partial = "**Requesting source verification before proceeding**"
+        self.assertTrue(is_english_status_stream_buffer(partial))
+        self.assertEqual(strip_companion_assistant_status_preamble(partial), "")
+
+    def test_keeps_non_status_english_glued_before_chinese(self) -> None:
+        glued = "Here is a quick summary for context你说得对。"
+        self.assertEqual(strip_companion_assistant_status_preamble(glued), glued)
 
     def test_session_history_hides_persisted_english_preamble(self) -> None:
         with temporary_agent_paths() as paths:

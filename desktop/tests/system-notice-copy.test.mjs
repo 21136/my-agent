@@ -69,6 +69,18 @@ test("stripCompanionAssistantStatusPreamble leaves English-only replies", () => 
   assert.equal(copy.stripCompanionAssistantStatusPreamble(english), english);
 });
 
+test("stripCompanionAssistantStatusPreamble hides English-only status stream buffer", () => {
+  const partial = "**Requesting source verification before proceeding**";
+  assert.equal(copy.stripCompanionAssistantStatusPreamble(partial), "");
+  assert.equal(copy.isEnglishStatusStreamBuffer(partial), true);
+  assert.equal(copy.isEnglishStatusStreamBuffer("**Requesting source ver"), true);
+});
+
+test("stripCompanionAssistantStatusPreamble keeps non-status English before Chinese", () => {
+  const glued = "Here is a quick summary for context你说得对。";
+  assert.equal(copy.stripCompanionAssistantStatusPreamble(glued), glued);
+});
+
 test("stripCompanionOrchestrationProse keeps user-readable summary", () => {
   const raw = [
     "需要在当前小魔王空间确认后继续；请查看聊天中的确认卡。",

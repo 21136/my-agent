@@ -172,7 +172,25 @@ function hasCjk(text: string): boolean {
   return CJK_CHAR.test(text);
 }
 
-function isEnglishStatusFragment(text: string): boolean {
+function peelStreamingBoldMarkup(core: string): string {
+  return core.replace(/^\*{0,2}/, "").replace(/\*{0,2}$/, "").trim();
+}
+
+/** Status-class English with no Chinese yet (live assistant.delta buffer). */
+export function isEnglishStatusStreamBuffer(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || hasCjk(trimmed)) return false;
+  if (isEnglishStatusFragment(trimmed)) return true;
+  const peeled = peelStreamingBoldMarkup(trimmed);
+  if (!peeled) return /^\*+$/.test(trimmed);
+  if (isEnglishStatusFragment(peeled)) return true;
+  if (ENGLISH_STATUS_VERB.test(peeled)) return true;
+  if (ENGLISH_STATUS_TAIL.test(peeled)) return true;
+  if (/\bbefore proceed/i.test(peeled)) return true;
+  return false;
+}
+
+export function isEnglishStatusFragment(text: string): boolean {
   let core = text.trim();
   if (!core) return false;
   core = core.replace(/^\*\*|\*\*$/g, "").trim();
@@ -180,14 +198,17 @@ function isEnglishStatusFragment(text: string): boolean {
   if (latinLetterRatio(core) < 0.7) return false;
   if (ENGLISH_STATUS_TAIL.test(core)) return true;
   if (ENGLISH_STATUS_VERB.test(core)) return true;
-  return latinLetterRatio(core) > 0.9 && core.length < 200;
+  return false;
 }
 
 /** Remove model-emitted English status preambles glued ahead of Chinese assistant text. */
 export function stripCompanionAssistantStatusPreamble(text: string): string {
   const whole = text.replace(/\r\n/g, "\n");
   if (!whole.trim()) return text;
-  if (!hasCjk(whole) && latinLetterRatio(whole) > 0.7) return text;
+  if (!hasCjk(whole)) {
+    if (isEnglishStatusStreamBuffer(whole)) return "";
+    if (latinLetterRatio(whole) > 0.7) return text;
+  }
 
   let rest = whole;
   let changed = false;
@@ -204,10 +225,26 @@ export function stripCompanionAssistantStatusPreamble(text: string): string {
       const boldLine = rest.match(/^\*\*([^*\n]+)\*\*(?:[ \t]*\n+)?/);
       if (boldLine && isEnglishStatusFragment(boldLine[1])) {
         const remainder = rest.slice(boldLine[0].length).trimStart();
-        if (remainder && (hasCjk(remainder) || latinLetterRatio(remainder) <= 0.7)) {
+        if (!remainder) {
+          rest = "";
+          step = true;
+        } else if (hasCjk(remainder) || latinLetterRatio(remainder) <= 0.7) {
           rest = remainder;
           step = true;
         }
+      }
+    }
+
+    if (!step) {
+      const incompleteBold = rest.match(/^\*\*([^*\n]+)$/);
+      if (
+        incompleteBold &&
+        (isEnglishStatusFragment(incompleteBold[1]) ||
+          ENGLISH_STATUS_VERB.test(incompleteBold[1].trim()) ||
+          /\bbefore proceed/i.test(incompleteBold[1]))
+      ) {
+        rest = "";
+        step = true;
       }
     }
 
