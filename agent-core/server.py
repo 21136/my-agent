@@ -6060,7 +6060,7 @@ async def _run_line(
         if callable(original_chat):
             def tracked_chat(*args: Any, **kwargs: Any) -> Any:
                 nonlocal stream_request_id, pending_stream_commit, stream_request_start_index
-                nonlocal model_request_started_at, first_model_delta_logged
+                nonlocal model_request_started_at, first_model_delta_logged, stream_journal
                 # A successful provider request that did not reach its matching
                 # assistant append is closed as an incomplete retry before reuse.
                 if stream_journal is not None:
@@ -14667,6 +14667,8 @@ def emit_work_record_outcome_notice(emit: Callable[[dict[str, Any]], None], outc
 def emit_error(bridge: WsBridge, message: str) -> None:
     if "session messages changed" in message or "reload before" in message:
         message = user_facing_session_error_message(message)
+    elif "UnboundLocalError" in message or "cannot access local variable" in message:
+        message = "本轮请求未能正常启动，请重试；若仍失败请重新打开会话。"
     log_sidecar_ws_error(message)
     bridge.emit({"type": "error", "message": message})
 
