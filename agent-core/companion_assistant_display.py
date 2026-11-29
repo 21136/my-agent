@@ -13,10 +13,22 @@ _ENGLISH_STATUS_TAIL = re.compile(
     r"(?:before proceeding|please wait|in progress)\b",
     re.IGNORECASE,
 )
-_ENGLISH_STATUS_VERB = re.compile(
-    r"^(?:Requesting|Verifying|Checking|Validating|Confirming|Waiting)\b",
+# Model-emitted Cursor-style planning/status titles (gerund lead). Keep in sync with TS.
+_ENGLISH_STATUS_LEAD = re.compile(
+    r"^(?:"
+    r"Requesting|Verifying|Checking|Validating|Confirming|Waiting|"
+    r"Clarifying|Planning|Deciding|Investigating|Analyzing|Analysing|"
+    r"Exploring|Reviewing|Considering|Preparing|Gathering|Reading|Searching|"
+    r"Fetching|Assessing|Evaluating|Summarizing|Summarising|Drafting|"
+    r"Composing|Reflecting|Thinking|Examining|Identifying|Determining|"
+    r"Researching|Scanning|Parsing|Processing|Resolving|Selecting|"
+    r"Comparing|Refining|Adjusting|Continuing|Starting|Beginning|"
+    r"Looking|Working|Updating|Loading|Outlining|Mapping|Tracing|Tracking|Noting"
+    r")\b",
     re.IGNORECASE,
 )
+# Back-compat alias for stream-buffer partial checks.
+_ENGLISH_STATUS_VERB = _ENGLISH_STATUS_LEAD
 _BEFORE_PROCEED_PARTIAL = re.compile(r"\bbefore proceed", re.IGNORECASE)
 _BOLD_GLUED_CJK = re.compile(r"^\*\*([^*\n]+)\*\*(?=[\u4e00-\u9fff])")
 _BOLD_LINE = re.compile(r"^\*\*([^*\n]+)\*\*(?:[ \t]*\n+)?")
@@ -47,7 +59,7 @@ def is_english_status_fragment(text: str) -> bool:
         return False
     if _ENGLISH_STATUS_TAIL.search(core):
         return True
-    if _ENGLISH_STATUS_VERB.search(core):
+    if _ENGLISH_STATUS_LEAD.search(core):
         return True
     return False
 
