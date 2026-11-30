@@ -333,6 +333,25 @@ export function historyFromItems(
   return { blocks, turnCounter: turnIndex, seeds };
 }
 
+/** Matches session host history suffix for interrupted streams (session.py). */
+export const STREAM_INCOMPLETE_ASSISTANT_NOTE =
+  "\n\n（流式回复中断；以上仅为此前已显示的片段，不代表完整答复。）";
+
+export function appendStreamIncompleteAssistantNote(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.includes("（流式回复中断；")) return text;
+  return `${trimmed}${STREAM_INCOMPLETE_ASSISTANT_NOTE}`;
+}
+
+function streamIncompleteFromAssistantDone(
+  event: Extract<ServerEvent, { type: "assistant.done" }>,
+  streamingPartial: (ChatBlock & { kind: "assistant-streaming" }) | undefined,
+): boolean {
+  if (event.finish_reason === "stream_incomplete") return true;
+  const partialText = streamingPartial?.kind === "assistant-streaming" ? streamingPartial.text.trim() : "";
+  return !event.text.trim() && Boolean(partialText);
+}
+
 export function turnEndStatusText(finishReason: string): string | null {
   if (finishReason === "cancelled") return "已停止";
   if (finishReason === "timeout") return "已超时";
@@ -1795,7 +1814,11 @@ export function createChatSession(
             const block = model.blocks[i];
             if (block.kind !== "assistant-streaming" || block.turnKey !== model.currentTurnKey) continue;
             if (block.text.trim()) {
-              model.blocks[i] = { kind: "assistant", text: block.text, turnIndex: block.turnIndex };
+              model.blocks[i] = {
+                kind: "assistant",
+                text: appendStreamIncompleteAssistantNote(block.text),
+                turnIndex: block.turnIndex,
+              };
             } else {
               model.blocks.splice(i, 1);
             }
@@ -2028,7 +2051,17 @@ export function createChatSession(
         break;
       }
       case "assistant.done": {
-        if (event.finish_reason) model.executionFinishReason = event.finish_reason;
+        const turnIndex = currentTurnIndex();
+        const streamingPartial = [...model.blocks].reverse().find(
+          (block): block is ChatBlock & { kind: "assistant-streaming" } =>
+            block.kind === "assistant-streaming" && block.turnIndex === turnIndex,
+        );
+        const streamIncomplete = streamIncompleteFromAssistantDone(event, streamingPartial);
+        if (event.finish_reason) {
+          model.executionFinishReason = event.finish_reason;
+        } else if (streamIncomplete) {
+          model.executionFinishReason = "stream_incomplete";
+        }
         if (options.showProcess) {
           const proc = findProcessBlock(model.currentTurnKey);
           if (proc && model.toolsRunning === 0 && !model.confirmPending) {
@@ -2036,12 +2069,13 @@ export function createChatSession(
             collapseCurrentProcess();
           }
         }
-        const turnIndex = currentTurnIndex();
-        const streamingPartial = [...model.blocks].reverse().find(
-          (block) => block.kind === "assistant-streaming" && block.turnIndex === turnIndex,
-        );
-        const rawFinalText = event.text.trim() || (event.finish_reason === "stream_incomplete" && streamingPartial?.kind === "assistant-streaming" ? streamingPartial.text : "");
-        const finalText = stripCompanionOrchestrationProse(rawFinalText);
+        const rawFinalText =
+          event.text.trim()
+          || (streamIncomplete && streamingPartial ? streamingPartial.text : "");
+        let finalText = stripCompanionOrchestrationProse(rawFinalText);
+        if (streamIncomplete && finalText.trim()) {
+          finalText = appendStreamIncompleteAssistantNote(finalText);
+        }
         // Drop every streaming bubble for this turn (key mismatch used to leave orphans).
         for (let i = model.blocks.length - 1; i >= 0; i--) {
           const b = model.blocks[i];
