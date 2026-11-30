@@ -29,6 +29,7 @@ from llm_models import (
     get_registry,
     is_tokeness_gateway,
 )
+from llm_incomplete_stream import StreamIncompleteTracker, incomplete_stream_error
 from llm_request_trace import scoped_model_cancelled, trace_model_submission
 from paths import AgentPaths
 from tools.http_client import make_httpx_client
@@ -128,10 +129,11 @@ class LLMIncompleteStreamError(LLMError):
 
     REASONS = frozenset({"timeout", "network", "eof", "protocol"})
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, diagnostics: dict[str, Any] | None = None) -> None:
         if reason not in self.REASONS:
             raise ValueError("invalid incomplete-stream reason")
         self.reason = reason
+        self.diagnostics = diagnostics if isinstance(diagnostics, dict) else None
         super().__init__(f"LLM stream ended before completion ({reason})")
 
 
@@ -1122,6 +1124,7 @@ class LLMClient:
                     handlers=handlers,
                     fallback_model=fallback_model,
                     cancel_event=self._cancel_event,
+                    timeout_sec=self.config.timeout_sec,
                 )
                 self._raise_if_cancelled()
                 return result
@@ -1240,6 +1243,7 @@ def _consume_sse_stream(
     handlers: StreamHandlers,
     fallback_model: str,
     cancel_event: threading.Event | None = None,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
 ) -> LLMResponse:
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -1254,6 +1258,17 @@ def _consume_sse_stream(
     tail_deadline = 0.0
     reader_stop = threading.Event()
     line_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=_SSE_READER_QUEUE_SIZE)
+    http_status = getattr(response, "status_code", None)
+    tracker = StreamIncompleteTracker(
+        timeout_sec=timeout_sec,
+        http_status=http_status if type(http_status) is int else None,
+    )
+
+    def _fail(reason: str, *, cause: BaseException | None = None) -> None:
+        tracker.refresh_tool_state(tool_calls)
+        tracker.done_received = done_received
+        tracker.tail_started = tail_started
+        incomplete_stream_error(reason, tracker, cause=cause)
 
     def enqueue(item: tuple[str, Any]) -> bool:
         while not reader_stop.is_set():
@@ -1301,11 +1316,11 @@ def _consume_sse_stream(
             delta_tools = delta.get("tool_calls") if isinstance(delta, dict) else None
             message_tools = message.get("tool_calls") if isinstance(message, dict) else None
             if (delta_tools or message_tools):
-                raise LLMIncompleteStreamError("protocol")
+                _fail("protocol")
             late_reason = candidate.get("finish_reason")
             if (isinstance(late_reason, str) and late_reason.strip()
                     and late_reason.strip().casefold() != finish_reason):
-                raise LLMIncompleteStreamError("protocol")
+                _fail("protocol")
             break
 
     try:
@@ -1341,6 +1356,7 @@ def _consume_sse_stream(
                         break
                 break
             if item_kind == "end":
+                tracker.note_reader_end()
                 break
             if item_kind == "error":
                 raise item_value
@@ -1350,17 +1366,18 @@ def _consume_sse_stream(
             payload = line[5:].strip()
             if payload == "[DONE]":
                 done_received = True
+                tracker.note_done()
                 break
             try:
                 chunk = json.loads(payload)
             except json.JSONDecodeError as exc:
                 if tail_started:
                     continue  # Invalid optional tail data cannot undo a completed choice.
-                raise LLMIncompleteStreamError("protocol") from exc
+                _fail("protocol", cause=exc)
             if not isinstance(chunk, dict):
                 if tail_started:
                     continue
-                raise LLMIncompleteStreamError("protocol")
+                _fail("protocol")
             last_raw = chunk
             chunk_model = chunk.get("model")
             if isinstance(chunk_model, str) and chunk_model.strip():
@@ -1368,9 +1385,11 @@ def _consume_sse_stream(
             chunk_usage = chunk.get("usage")
             if isinstance(chunk_usage, dict):
                 usage = chunk_usage
+                tracker.note_usage()
 
             choices = chunk.get("choices")
             if not isinstance(choices, list) or not choices:
+                tracker.note_empty_choices()
                 continue
             selected = None
             for candidate in choices:
@@ -1391,21 +1410,25 @@ def _consume_sse_stream(
                 message = choice.get("message")
                 message_tool_calls = message.get("tool_calls") if isinstance(message, dict) else None
                 if raw_tool_calls or message_tool_calls:
-                    raise LLMIncompleteStreamError("protocol")
+                    _fail("protocol")
                 late_reason = choice.get("finish_reason")
                 if isinstance(late_reason, str) and late_reason.strip():
+                    tracker.note_wire_finish_reason(late_reason)
                     if late_reason.strip().casefold() != finish_reason:
-                        raise LLMIncompleteStreamError("protocol")
+                        _fail("protocol")
                 continue  # Ignore other late fields; the selected finish is immutable.
 
             reason = choice.get("finish_reason")
+            if isinstance(reason, str) and reason:
+                tracker.note_wire_finish_reason(reason)
             recognized_terminal = isinstance(reason, str) and reason.strip().casefold() in _SSE_TERMINAL_FINISH_REASONS
             if isinstance(reason, str) and reason and not recognized_terminal:
-                raise LLMIncompleteStreamError("protocol")
+                _fail("protocol")
 
             reasoning_delta = _extract_reasoning_text(delta)
             if reasoning_delta:
                 _append_reasoning_stream(reasoning_parts, handlers, reasoning_delta)
+                tracker.note_reasoning_delta(len(reasoning_delta))
                 visible_output = True
 
             message = choice.get("message")
@@ -1413,41 +1436,44 @@ def _consume_sse_stream(
                 reasoning_message = _extract_reasoning_text(message)
                 if reasoning_message:
                     _append_reasoning_full_if_new(reasoning_parts, handlers, reasoning_message)
+                    tracker.note_reasoning_delta(len(reasoning_message))
                     visible_output = True
 
             content_delta = delta.get("content")
             if isinstance(content_delta, str) and content_delta:
                 content_parts.append(content_delta)
+                tracker.note_content_delta(len(content_delta))
                 visible_output = True
                 if handlers.on_content_delta is not None:
                     handlers.on_content_delta(content_delta)
 
             if raw_tool_calls is not None and not isinstance(raw_tool_calls, list):
-                raise LLMIncompleteStreamError("protocol")
+                _fail("protocol")
             if isinstance(raw_tool_calls, list):
                 seen_delta_indices: set[int] = set()
                 for call_delta in raw_tool_calls:
                     if not isinstance(call_delta, dict):
-                        raise LLMIncompleteStreamError("protocol")
+                        _fail("protocol")
                     index = call_delta.get("index", 0)
                     if type(index) is not int or index < 0 or index in seen_delta_indices:
-                        raise LLMIncompleteStreamError("protocol")
+                        _fail("protocol")
                     seen_delta_indices.add(index)
                     if "id" in call_delta and not isinstance(call_delta["id"], str):
-                        raise LLMIncompleteStreamError("protocol")
+                        _fail("protocol")
                     if "type" in call_delta and call_delta["type"] != "function":
-                        raise LLMIncompleteStreamError("protocol")
+                        _fail("protocol")
                     function_delta = call_delta.get("function")
                     if function_delta is not None:
                         if not isinstance(function_delta, dict):
-                            raise LLMIncompleteStreamError("protocol")
+                            _fail("protocol")
                         if ("name" in function_delta
                                 and not isinstance(function_delta["name"], str)):
-                            raise LLMIncompleteStreamError("protocol")
+                            _fail("protocol")
                         if ("arguments" in function_delta
                                 and not isinstance(function_delta["arguments"], str)):
-                            raise LLMIncompleteStreamError("protocol")
+                            _fail("protocol")
                 _merge_stream_tool_calls(tool_calls, raw_tool_calls)
+                tracker.refresh_tool_state(tool_calls)
 
             if isinstance(message, dict):
                 message_content = message.get("content")
@@ -1457,6 +1483,7 @@ def _consume_sse_stream(
                         content_tail = message_content[len(streamed_content):]
                         if content_tail:
                             content_parts.append(content_tail)
+                            tracker.note_content_delta(len(content_tail))
                             visible_output = True
                             if handlers.on_content_delta is not None:
                                 handlers.on_content_delta(content_tail)
@@ -1473,6 +1500,7 @@ def _consume_sse_stream(
             if recognized_terminal:
                 finish_reason = reason.strip().casefold()
                 tail_started = True
+                tracker.note_terminal_finish(finish_reason)
                 tail_deadline = time.monotonic() + _SSE_TAIL_TIMEOUT_SEC
     except httpx.TimeoutException as exc:
         if cancel_event is not None and cancel_event.is_set():
@@ -1480,7 +1508,7 @@ def _consume_sse_stream(
         if tail_started:
             pass
         elif visible_output:
-            raise LLMIncompleteStreamError("timeout") from exc
+            _fail("timeout", cause=exc)
         else:
             raise
     except httpx.HTTPError as exc:
@@ -1489,12 +1517,12 @@ def _consume_sse_stream(
         if tail_started:
             pass
         elif visible_output:
-            raise LLMIncompleteStreamError("network") from exc
+            _fail("network", cause=exc)
         else:
             raise
     except LLMApiError as exc:
         if visible_output:
-            raise LLMIncompleteStreamError("protocol") from exc
+            _fail("protocol", cause=exc)
         raise
     finally:
         reader_stop.set()
@@ -1510,13 +1538,13 @@ def _consume_sse_stream(
         raise LLMCancelledError("LLM request cancelled")
 
     if finish_reason is None and not done_received:
-        raise LLMIncompleteStreamError("protocol" if tool_calls else "eof")
+        _fail("protocol" if tool_calls else "eof")
 
     assembled_tool_calls = [tool_calls[idx] for idx in sorted(tool_calls)]
     if assembled_tool_calls:
         legacy_done_only = finish_reason is None and done_received
         if finish_reason not in _SSE_TOOL_FINISH_REASONS and not legacy_done_only:
-            raise LLMIncompleteStreamError("protocol")
+            _fail("protocol")
         for call in assembled_tool_calls:
             function = call.get("function")
             arguments = function.get("arguments") if isinstance(function, dict) else None
@@ -1525,13 +1553,13 @@ def _consume_sse_stream(
                     or not isinstance(function, dict)
                     or not isinstance(function.get("name"), str)
                     or not function["name"].strip()):
-                raise LLMIncompleteStreamError("protocol")
+                _fail("protocol")
             try:
                 parsed_arguments = json.loads(arguments) if isinstance(arguments, str) else None
             except json.JSONDecodeError as exc:
-                raise LLMIncompleteStreamError("protocol") from exc
+                _fail("protocol", cause=exc)
             if not isinstance(parsed_arguments, dict):
-                raise LLMIncompleteStreamError("protocol")
+                _fail("protocol")
 
     content = "".join(content_parts) or None
     reasoning_content = "".join(reasoning_parts) or None
@@ -1539,7 +1567,7 @@ def _consume_sse_stream(
         _raise_if_provider_error_content(content)
     except LLMApiError as exc:
         if visible_output:
-            raise LLMIncompleteStreamError("protocol") from exc
+            _fail("protocol", cause=exc)
         raise
     return LLMResponse(
         model=model,
