@@ -129,6 +129,7 @@ from runtime_guards import TurnWatchdog, stall_watchdog_sec, turn_wall_sec
 from incident_repair import STARTUP_VERSION as INCIDENT_RUNTIME_VERSION
 from session import Session, SessionError, ExploreResultWriteConflict, HarnessMismatchError, create_new, create_sandbox_evolution_session, emit_corruption_notices, list_session_summaries, load_session_for_harness, normalize_turn_mode, resume_desktop_or_create, session_banner_event, session_history_event, turn_mode_label, user_facing_session_error_message
 from tools.executor import build_confirm_preview
+from llm_incomplete_stream import host_internal_diag
 from llm_request_trace import log_model_stop_requested, model_request_scope
 from request_timing import is_valid_user_request_id, log_main_request_timing
 
@@ -5898,7 +5899,11 @@ async def _run_line(
     if stream_capture_enabled:
         from stream_journal import StreamJournal
 
-        def persist_streamed_content(finish_reason: str) -> bool:
+        def persist_streamed_content(
+            finish_reason: str,
+            *,
+            stream_diagnostics: dict[str, Any] | None = None,
+        ) -> bool:
             nonlocal stream_journal, pending_stream_commit
             with stream_journal_lock:
                 journal = stream_journal
@@ -5925,15 +5930,18 @@ async def _run_line(
                     if existing.get("content") != text:
                         raise RuntimeError("stream request identity conflicts with existing assistant row")
                 else:
+                    host_meta: dict[str, Any] = {
+                        "stream_incomplete": True,
+                        "stream_finish_reason": finish_reason,
+                        "stream_request_id": journal.request_id,
+                        "stream_run_id": run_snapshot.run_id if run_snapshot is not None else None,
+                    }
+                    if isinstance(stream_diagnostics, dict) and stream_diagnostics:
+                        host_meta["stream_incomplete_diag"] = stream_diagnostics
                     bound_session.append_message_durable({
                         "role": "assistant",
                         "content": text,
-                        HOST_INTERNAL_METADATA_KEY: {
-                            "stream_incomplete": True,
-                            "stream_finish_reason": finish_reason,
-                            "stream_request_id": journal.request_id,
-                            "stream_run_id": run_snapshot.run_id if run_snapshot is not None else None,
-                        },
+                        HOST_INTERNAL_METADATA_KEY: host_meta,
                     })
                 journal.settle()
                 with stream_journal_lock:
@@ -6102,17 +6110,19 @@ async def _run_line(
                 try:
                     result = original_chat(*args, **kwargs)
                 except Exception as exc:
+                    stream_diagnostics = None
                     if isinstance(exc, LLMCancelledError):
                         reason = "cancelled"
                     elif isinstance(exc, LLMIncompleteStreamError):
                         reason = "stream_incomplete"
+                        stream_diagnostics = host_internal_diag(exc.diagnostics)
                     elif isinstance(exc, LLMTimeoutError):
                         reason = "timeout"
                     elif isinstance(exc, (LLMApiError, LLMNetworkError)):
                         reason = "provider_error"
                     else:
                         reason = "error"
-                    persist_streamed_content(reason)
+                    persist_streamed_content(reason, stream_diagnostics=stream_diagnostics)
                     raise
                 else:
                     with stream_journal_lock:
@@ -10326,10 +10336,12 @@ class WsSessionHandler:
                             client.chat, messages, model=model, tools=[],
                             stream=StreamHandlers(on_content_delta=on_parallel_delta),
                         )
-                except LLMIncompleteStreamError:
+                except LLMIncompleteStreamError as exc:
                     finish_reason = "stream_incomplete"
                     answer = "".join(content_parts)
+                    parallel_incomplete_diag = host_internal_diag(exc.diagnostics)
                 else:
+                    parallel_incomplete_diag = None
                     if response.tool_calls:
                         raise RuntimeError("parallel chat tool calls are forbidden")
                     answer = response.content if type(response.content) is str else ""
@@ -10340,6 +10352,8 @@ class WsSessionHandler:
                 if answer:
                     partial_meta = {**parallel_chat_meta[HOST_INTERNAL_METADATA_KEY],
                                     "stream_incomplete": True, "stream_finish_reason": finish_reason}
+                    if isinstance(parallel_incomplete_diag, dict) and parallel_incomplete_diag:
+                        partial_meta["stream_incomplete_diag"] = parallel_incomplete_diag
                     session.append_message_durable({"role": "assistant", "content": answer,
                                                     HOST_INTERNAL_METADATA_KEY: partial_meta})
             else:

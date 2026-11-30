@@ -12,6 +12,8 @@ import uuid
 
 import httpx
 
+from llm_incomplete_stream import host_internal_diag
+
 _LOG = logging.getLogger('my_agent.sidecar')
 _ROLES = {'main', 'parallel_chat', 'explore', 'implement', 'checker', 'project_worker',
           'active_work_router', 'work_record', 'background'}
@@ -74,6 +76,79 @@ def _safe_label(value: object) -> str:
     return value if type(value) is str and '://' not in value and _LABEL.fullmatch(value) else '-'
 
 
+def _log_value(value: object) -> str:
+    if type(value) is bool:
+        return 'true' if value else 'false'
+    if value is None:
+        return '-'
+    if type(value) is int:
+        return str(value)
+    if type(value) is float:
+        return f'{value:g}'
+    if type(value) is str and value and _LABEL.fullmatch(value.replace(' ', '_')):
+        return value
+    return '-'
+
+
+def _log_text(value: object) -> str:
+    if type(value) is not str or not value:
+        return '-'
+    text = ' '.join(value.split())
+    if len(text) > 120:
+        text = text[:120] + '…'
+    return text.replace(' ', '_')
+
+
+def log_incomplete_stream_diagnostics(
+    scope: _Scope,
+    attempt: str,
+    *,
+    http_status: int | None,
+    upstream_id: str,
+    diagnostics: dict[str, object],
+) -> None:
+    """Structured sidecar line for incomplete SSE (no content or secrets)."""
+    text_fields = {'cause_message', 'wire_finish_reason', 'terminal_finish_reason', 'sse_event_ring'}
+    fields = (
+        ('incomplete_reason', diagnostics.get('incomplete_reason')),
+        ('cause_type', diagnostics.get('cause_type')),
+        ('cause_message', diagnostics.get('cause_message')),
+        ('wire_finish_reason', diagnostics.get('wire_finish_reason')),
+        ('terminal_finish_reason', diagnostics.get('terminal_finish_reason')),
+        ('done_received', diagnostics.get('done_received')),
+        ('tail_started', diagnostics.get('tail_started')),
+        ('reader_end', diagnostics.get('reader_end')),
+        ('tool_call_slots', diagnostics.get('tool_call_slots')),
+        ('tool_calls_partial', diagnostics.get('tool_calls_partial')),
+        ('content_chars', diagnostics.get('content_chars')),
+        ('reasoning_chars', diagnostics.get('reasoning_chars')),
+        ('first_delta_ms', diagnostics.get('first_delta_ms')),
+        ('last_content_delta_ms', diagnostics.get('last_content_delta_ms')),
+        ('last_reasoning_delta_ms', diagnostics.get('last_reasoning_delta_ms')),
+        ('duration_ms', diagnostics.get('duration_ms')),
+        ('timeout_sec', diagnostics.get('timeout_sec')),
+        ('sse_event_ring', diagnostics.get('sse_event_ring')),
+    )
+    suffix = ' '.join(
+        f'{name}={_log_text(value) if name in text_fields else _log_value(value)}'
+        for name, value in fields
+    )
+    _LOG.info(
+        'event=llm_stream_incomplete role=%s correlation=%s run=%s attempt=%s http_status=%s '
+        'upstream_request_id=%s %s',
+        scope.role, scope.correlation, scope.run, attempt,
+        http_status if type(http_status) is int else '-',
+        upstream_id, suffix,
+    )
+
+
+def incomplete_diagnostics_for_host(exc: BaseException) -> dict[str, object]:
+    if type(exc).__name__ != 'LLMIncompleteStreamError':
+        return {}
+    diagnostics = getattr(exc, 'diagnostics', None)
+    return host_internal_diag(diagnostics) if isinstance(diagnostics, dict) else {}
+
+
 @contextmanager
 def trace_model_submission(client, entry, *, check_cancel, route='completion', payload=None):
     """Log a submission at the HTTPX request hook, before entering the transport.
@@ -97,14 +172,27 @@ def trace_model_submission(client, entry, *, check_cancel, route='completion', p
     status = None
     upstream_id = '-'
     upstream_header = '-'
+    incomplete_diagnostics: dict[str, object] | None = None
 
     def emit(phase, outcome='-'):
         duration = max(0, int((time.monotonic() - started_at) * 1000))
+        incomplete_suffix = ''
+        if phase == 'finished' and outcome == 'stream_incomplete' and isinstance(incomplete_diagnostics, dict):
+            incomplete_suffix = (
+                f' incomplete_reason={_log_value(incomplete_diagnostics.get("incomplete_reason"))}'
+                f' cause_type={_log_value(incomplete_diagnostics.get("cause_type"))}'
+                f' done_received={_log_value(incomplete_diagnostics.get("done_received"))}'
+                f' reader_end={_log_value(incomplete_diagnostics.get("reader_end"))}'
+                f' content_chars={_log_value(incomplete_diagnostics.get("content_chars"))}'
+                f' last_content_delta_ms={_log_value(incomplete_diagnostics.get("last_content_delta_ms"))}'
+                f' duration_ms={_log_value(incomplete_diagnostics.get("duration_ms"))}'
+                f' timeout_sec={_log_value(incomplete_diagnostics.get("timeout_sec"))}'
+            )
         _LOG.info('event=llm_submission phase=%s role=%s route=%s correlation=%s run=%s attempt=%s '
                   'vendor=%s model=%s wire_model=%s effort=%s duration_ms=%d http_status=%s '
-                  'upstream_request_id=%s upstream_header=%s outcome=%s',
+                  'upstream_request_id=%s upstream_header=%s outcome=%s%s',
                   phase, scope.role, route, scope.correlation, scope.run, attempt, vendor, model, wire_model,
-                  effort, duration, status or '-', upstream_id, upstream_header, outcome)
+                  effort, duration, status or '-', upstream_id, upstream_header, outcome, incomplete_suffix)
 
     def before_request(_request=None):
         nonlocal started_at
@@ -172,6 +260,13 @@ def trace_model_submission(client, entry, *, check_cancel, route='completion', p
             outcome = 'transport_error'
         elif name == 'LLMIncompleteStreamError':
             outcome = 'stream_incomplete'
+            held = getattr(exc, 'diagnostics', None)
+            if isinstance(held, dict):
+                incomplete_diagnostics = held
+                if started_at is not None:
+                    log_incomplete_stream_diagnostics(
+                        scope, attempt, http_status=status, upstream_id=upstream_id, diagnostics=held,
+                    )
         else:
             outcome = 'http_error' if status is not None and status >= 300 else 'response_error'
         if started_at is not None and not outcome.startswith('cancelled_'):
