@@ -3405,9 +3405,12 @@ class WsBridge:
 
             self.emit(project_state_payload(session, self.paths))
 
-    def emit_assistant(self, text: str) -> None:
+    def emit_assistant(self, text: str, *, finish_reason: str | None = None) -> None:
         # C9: allow empty text so desktop always gets assistant.done.
-        self.emit(self._scope_run_event({"type": "assistant.done", "text": text or ""}))
+        payload: dict[str, Any] = {"type": "assistant.done", "text": text or ""}
+        if finish_reason:
+            payload["finish_reason"] = finish_reason
+        self.emit(self._scope_run_event(payload))
 
     def emit_content_delta(self, text: str) -> None:
         if text:
@@ -4708,9 +4711,22 @@ def _build_repl(
         stream_handlers=bridge.stream_handlers(),
         work_record_controller_factory=work_record_controller_factory,
     )
-    repl.assistant_output_fn = bridge.emit_assistant
+    repl.assistant_output_fn = _repl_assistant_output_fn(bridge, repl)
     _patch_repl(repl, bridge, evolution_client=evolution_client)
     return repl
+
+
+def _repl_assistant_output_fn(bridge: WsBridge, repl: ConversationRepl):
+    """Forward assistant text and terminal stream_incomplete to desktop assistant.done."""
+
+    def emit_assistant_output(text: str) -> None:
+        finish_reason = repl.last_turn_finish_reason
+        bridge.emit_assistant(
+            text,
+            finish_reason=finish_reason if finish_reason == "stream_incomplete" else None,
+        )
+
+    return emit_assistant_output
 
 
 def _emit_session_list(bridge: WsBridge, paths: AgentPaths) -> None:
