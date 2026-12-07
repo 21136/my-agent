@@ -37,6 +37,7 @@ import {
   noticeMirrorsToStatus,
   sessionBannerStatus,
   sessionListMeta,
+  startupRecoveryNoticeText,
   userFacingContextStatus,
   userFacingErrorStatus,
 } from "./ordinary-guards";
@@ -102,7 +103,7 @@ import { shellDevPreviewBounds } from "./shell-dev-view-bounds";
 import { createManagedReviewController } from "./shell-dev-review";
 import { mountManagedReviewBrowser } from "./managed-review-browser";
 import { isAgentReadablePath, mountManagedSourceSelection } from "./managed-source-selection";
-import type { AgentWsClient, ApprovalPreferenceMode, LlmModelListItem, LlmRoleModelPreferences, MemoryItem, ProposalItem, SelfEvolutionSnapshotEvent, ServerEvent, WorkRecordsOverviewResultEvent } from "../../api/ws";
+import type { AgentWsClient, ApprovalPreferenceMode, LlmModelListItem, LlmRoleModelPreferences, MemoryItem, ProposalItem, SelfEvolutionSnapshotEvent, ServerEvent, WorkRecordsOverviewResultEvent, ProjectItemsPageResultEvent } from "../../api/ws";
 import type { ProjectDocItem } from "../../api/ws";
 import { renderGoalBudgetNotice, renderHistoricalGoalPauseMarker } from "./goal-budget";
 import { buildScheduleDispatchWorkers, renderScheduleLaunchForm } from "./schedule-launch";
@@ -243,6 +244,7 @@ export function mountUnifiedShell(
   };
   let currentWorkOverviewResult: WorkRecordsOverviewResultEvent | null = null;
   let currentSessionWorkOverviewResult: WorkRecordsOverviewResultEvent | null = null;
+  let currentWorkRecoveryNotice: { sessionId: string; text: string } | null = null;
   let currentWorkOverviewOpen = false;
   let currentWorkShellSegment: "overview" | "queue" | "schedule" = "queue";
   const selectedMultiProjectOverviewIds = new Set<string>();
@@ -256,6 +258,8 @@ export function mountUnifiedShell(
   let currentWorkOverviewRefreshQueued = false;
   const currentWorkOverviewExecutionStates = new Map<string, string>();
   let currentWorkOverviewActiveRequest: string | null = null;
+  const queuedSelectedOverviewRequests: Array<{ sessionId: string; projectIds: string[] }> = [];
+  const selectedProjectItemPages = new Map<string, {sessionId:string; projectId:string; sourceSessionId:string; sourceRevision:number; requestedOffset:number; nextCursor?:string|null; requestId?:string; loading:boolean; page?:ProjectItemsPageResultEvent["page"]}>();
   let currentWorkOverviewDetailLoadingCursor: string | null = null;
   let currentWorkOverviewDetailPagingSupported = true;
   type OverviewDetailTarget = { kind: "items" | "requirements"; groupKind: "project" | "independent" | "linked_source_snapshot"; groupId: string; itemId?: string };
@@ -321,9 +325,21 @@ export function mountUnifiedShell(
     projectIds?: string[],
     history?: { projectId: string; itemId: string; requirementId: string; cursor?: string },
     mergedHistory?: { cursor?: string },
-  ): void {
-    if (!sessionId) return;
-    if ([...currentWorkOverviewRequests.values()].some(request => request.sessionId === sessionId)) return;
+    explicitSelectedOverview = false,
+  ): "sent" | "queued" | "failed" {
+    if (!sessionId) { setStatus("当前会话不可用，概况请求未发送。"); return "failed"; }
+    if ([...currentWorkOverviewRequests.values()].some(request => request.sessionId === sessionId)) {
+      if (explicitSelectedOverview && projectIds?.length) {
+        if (queuedSelectedOverviewRequests.length >= 6) {
+          setStatus("多项目请求排队已满；本次请求未发送，请稍后重试。");
+          return "failed";
+        }
+        queuedSelectedOverviewRequests.push({ sessionId, projectIds: [...projectIds] });
+        return "queued";
+      }
+      if (projectIds || cursor || history || mergedHistory) setStatus("当前概况查询繁忙，请稍后重试；请求未发送。");
+      return "failed";
+    }
     try {
       const detailPaging = currentWorkOverviewDetailPagingSupported;
       const requestId = client.queryWorkRecordsOverview({ pageSize: 6, detailPaging, ...(cursor ? { cursor } : {}), ...(projectIds ? { projectIds } : {}), ...(history ? { history } : {}), ...(mergedHistory ? { projectIds, mergedHistory } : {}) });
@@ -333,22 +349,38 @@ export function mountUnifiedShell(
       currentWorkOverviewDetailLoadingCursor = detail ? cursor ?? null : null;
       // A same-session recheck must retain the last server projection until its replacement arrives.
       if (!cursor && currentWorkOverviewResult?.session_id !== sessionId) {
+        selectedProjectItemPages.clear();
         currentWorkOverviewResult = null;
-        currentSessionWorkOverviewResult = null;
+        currentSessionWorkOverviewResult = null
         currentWorkOverviewUnavailable = true;
       }
       refreshTopbar();
+      return "sent";
     } catch (error) {
       currentWorkOverviewLoadingMore = false;
       currentWorkOverviewDetailLoadingCursor = null;
       if (mergedHistory) clearMergedHistoryState();
       if (!cursor && currentWorkOverviewResult?.session_id !== sessionId) {
+        selectedProjectItemPages.clear();
         currentWorkOverviewResult = null;
-        currentSessionWorkOverviewResult = null;
+        currentSessionWorkOverviewResult = null
         currentWorkOverviewUnavailable = true;
       }
       refreshTopbar();
       setStatus(`当前工作概况查询未发送：${error instanceof Error ? error.message : String(error)}`);
+      return "failed";
+    }
+  }
+
+  function flushQueuedSelectedOverviewRequests(): void {
+    if ([...currentWorkOverviewRequests.values()].some(request => request.sessionId === chat.model.sessionId)) return;
+    while (queuedSelectedOverviewRequests.length) {
+      const next = queuedSelectedOverviewRequests.shift()!;
+      if (next.sessionId !== chat.model.sessionId) continue;
+      if (queryStructuredCurrentWorkOverview(undefined, next.sessionId, undefined, next.projectIds) === "sent") {
+        setStatus("已提交排队的多项目来源请求；确认其 Session 来源后才读取记录。");
+        return;
+      }
     }
   }
 
@@ -581,13 +613,23 @@ export function mountUnifiedShell(
       expandedRequirementItemIds: currentWorkOverviewExpandedRequirementItemIds,
       detailLoadingCursor: currentWorkOverviewDetailLoadingCursor,
       liveSession: currentWorkLiveSessionInput(),
+      recoveryNotice: currentWorkRecoveryNotice?.sessionId === chat.model.sessionId ? currentWorkRecoveryNotice.text : null,
       mappedMultiProjectSchedule: multiProjectAvailable,
       itemReorganize: { mergeMode: currentWorkItemMergeMode, pickedItemIds: currentWorkItemMergePickedIds },
     });
     let currentWorkExtras = "";
+    for (const pageState of selectedProjectItemPages.values()) {
+      if (pageState.sessionId !== chat.model.sessionId || !pageState.page) continue;
+      const rows = pageState.page.items.map(item => { const requirements = item.requirements.map(requirement => `<li><strong>${escapeHtml(requirement.status)}</strong> · ${escapeHtml(requirement.text)}${requirement.dependencies.length ? ` · 依赖：${escapeHtml(requirement.dependencies.join("、"))}` : ""}${requirement.claim ? ` · claim：${escapeHtml(requirement.claim.state)}` : ""}</li>`).join(""); const results = item.current_results.map(result => `<li>${escapeHtml(result.requirement_id)} · ${escapeHtml(result.status)} · ${escapeHtml(result.summary)}</li>`).join(""); return `<li><details data-project-item-detail><summary>${escapeHtml(item.title || item.item_id)} · ${item.requirement_count} 条要求 · 优先级 ${item.priority} · ${escapeHtml(item.status)}</summary><p>事项 ID：<code>${escapeHtml(item.item_id)}</code></p><h5>要求详情</h5><ul>${requirements || "<li>无已加载要求</li>"}</ul><h5>当前结果</h5><ul>${results || "<li>没有当前结果</li>"}</ul>${item.omitted_requirement_count ? `<p class="cw-detail-caveat">还有 ${item.omitted_requirement_count} 条要求未加载；当前仅展示有界详情。</p>` : ""}</details></li>`; }).join("");
+      const next = pageState.page.has_more && pageState.page.next_cursor ? `<button type="button" data-project-items-next data-project-id="${escapeHtml(pageState.projectId)}">加载下一页事项</button>` : "";
+      currentWorkExtras += `<section class="unified-selected-project-overview" data-project-items-page><h4>项目 ${escapeHtml(pageState.projectId)} · 事项详情（${pageState.page.offset + pageState.page.items.length}/${pageState.page.total}）</h4><p class="cw-detail-caveat">来源版本 ${escapeHtml(String(pageState.page.revision))}；详情为只读授权投影，不代表项目全貌。</p><ul>${rows}</ul>${next}</section>`;
+    }
     if (currentWorkOverviewResult?.aggregation_scope === "selected_project_sessions"
       && currentWorkOverviewResult.schedule_preview) {
-      currentWorkExtras += renderScheduleLaunchForm(currentWorkOverviewResult);
+      const loadedProjectItems = [...selectedProjectItemPages.values()]
+        .filter(pageState => pageState.sessionId === chat.model.sessionId && pageState.page)
+        .map(pageState => ({ projectId: pageState.projectId, items: pageState.page!.items }));
+      currentWorkExtras += renderScheduleLaunchForm(currentWorkOverviewResult, loadedProjectItems);
     }
     if (mergedHistory.page && mergedHistory.sources.length) {
       const rows = mergedHistory.rows.map((row: MergedHistoryRow) => `<li>${escapeHtml(row.project_id)} · ${escapeHtml(row.item_title ?? row.item_id)} · ${escapeHtml(row.requirement_text ?? "")} · ${escapeHtml(row.status)} · ${escapeHtml(row.summary)} · ${escapeHtml(row.verification_status)}</li>`).join("");
@@ -634,6 +676,7 @@ export function mountUnifiedShell(
       expandedRequirementItemIds: currentWorkOverviewExpandedRequirementItemIds,
       detailLoadingCursor: currentWorkOverviewDetailLoadingCursor,
       liveSession: currentWorkLiveSessionInput(),
+      recoveryNotice: currentWorkRecoveryNotice?.sessionId === chat.model.sessionId ? currentWorkRecoveryNotice.text : null,
       mappedMultiProjectSchedule: mappedScheduleChoices.length > 0,
       itemReorganize: { mergeMode: currentWorkItemMergeMode, pickedItemIds: currentWorkItemMergePickedIds },
     });
@@ -642,7 +685,10 @@ export function mountUnifiedShell(
       extras = "";
       if (currentWorkOverviewResult?.aggregation_scope === "selected_project_sessions"
         && currentWorkOverviewResult.schedule_preview) {
-        extras += renderScheduleLaunchForm(currentWorkOverviewResult);
+        const loadedProjectItems = [...selectedProjectItemPages.values()]
+          .filter(pageState => pageState.sessionId === chat.model.sessionId && pageState.page)
+          .map(pageState => ({ projectId: pageState.projectId, items: pageState.page!.items }));
+        extras += renderScheduleLaunchForm(currentWorkOverviewResult, loadedProjectItems);
       }
       const mappedProjectChoices = projectState.projects.filter(project => Boolean(project.sessionId)
         && project.id !== projectState.projectId && project.sessionId !== chat.model.sessionId);
@@ -694,7 +740,10 @@ export function mountUnifiedShell(
             writeText: worker.querySelector<HTMLTextAreaElement>("[data-schedule-write]")?.value ?? "",
           };
         });
-        const payload = buildScheduleDispatchWorkers(currentWorkOverviewResult, rows);
+        const loadedProjectItems = [...selectedProjectItemPages.values()]
+          .filter(pageState => pageState.sessionId === chat.model.sessionId && pageState.page)
+          .map(pageState => ({ projectId: pageState.projectId, items: pageState.page!.items }));
+        const payload = buildScheduleDispatchWorkers(currentWorkOverviewResult, rows, loadedProjectItems);
         client.dispatchScheduleWorkers(payload);
         const count = payload.workers.length;
         setStatus(count > 1
@@ -708,8 +757,8 @@ export function mountUnifiedShell(
       const selected = [...selectedMultiProjectOverviewIds];
       if (!selected.length) { setStatus("请至少选择一个项目来源。"); return; }
       clearMergedHistoryState();
-      queryStructuredCurrentWorkOverview(undefined, chat.model.sessionId, undefined, selected, undefined, {});
-      setStatus("正在逐页核实所选项目历史及来源版本…");
+      if (queryStructuredCurrentWorkOverview(undefined, chat.model.sessionId, undefined, selected, undefined, {}) === "sent")
+        setStatus("正在逐页核实所选项目历史及来源版本…");
     });
     rootEl.querySelector<HTMLButtonElement>("button[data-merged-history-next]")?.addEventListener("click", button => {
       const cursor = (button.currentTarget as HTMLButtonElement).dataset.cursor;
@@ -718,18 +767,32 @@ export function mountUnifiedShell(
         clearMergedHistoryState();
         setStatus("所选项目范围发生变化；统一历史游标已清除，请重新加载。"); refreshTopbar(); return;
       }
-      queryStructuredCurrentWorkOverview(undefined, chat.model.sessionId, undefined, selected, undefined, { cursor });
-      setStatus("正在核实统一历史下一页及来源版本…");
+      if (queryStructuredCurrentWorkOverview(undefined, chat.model.sessionId, undefined, selected, undefined, { cursor }) === "sent")
+        setStatus("正在核实统一历史下一页及来源版本…");
+    });
+    rootEl.querySelectorAll<HTMLButtonElement>("button[data-project-items-next]").forEach(button => {
+      button.addEventListener("click", () => {
+        const projectId = button.dataset.projectId ?? "";
+        const state = selectedProjectItemPages.get(projectId);
+        if (!state || state.sessionId !== chat.model.sessionId || !currentWorkOverviewResult?.selected_project_ids?.includes(projectId)
+            || state.loading || !state.page || !state.nextCursor) return;
+        try {
+          const requestId = client.queryProjectItemsPage({ projectId, pageSize: 5, cursor: state.nextCursor });
+          selectedProjectItemPages.set(projectId, { ...state, requestedOffset: state.page.offset + state.page.items.length, loading: true, requestId });
+          setStatus(`正在加载项目 ${projectId} 的下一页事项…`); refreshTopbar();
+        } catch { setStatus("下一页事项请求未发送；请重新查看所选项目来源。"); }
+      });
     });
     rootEl.querySelectorAll<HTMLButtonElement>("button[data-requirement-history]").forEach(button => {
       button.addEventListener("click", () => {
         const projectId = button.dataset.projectId, itemId = button.dataset.itemId, requirementId = button.dataset.requirementId;
         const sessionId = chat.model.sessionId;
         if (!projectId || !itemId || !requirementId || !sessionId || !currentWorkOverviewResult?.selected_project_ids?.includes(projectId)) return;
-        queryStructuredCurrentWorkOverview(undefined, sessionId, undefined, currentWorkOverviewResult.selected_project_ids,
-          { projectId, itemId, requirementId, ...(button.dataset.cursor ? { cursor: button.dataset.cursor } : {}) });
-        button.disabled = true;
-        setStatus("正在重新确认项目来源，并加载此单个要求的历史页…");
+        if (queryStructuredCurrentWorkOverview(undefined, sessionId, undefined, currentWorkOverviewResult.selected_project_ids,
+          { projectId, itemId, requirementId, ...(button.dataset.cursor ? { cursor: button.dataset.cursor } : {}) }) === "sent") {
+          button.disabled = true;
+          setStatus("正在重新确认项目来源，并加载此单个要求的历史页…");
+        }
       });
     });
     rootEl.querySelectorAll<HTMLButtonElement>("button[data-work-record-control]").forEach(button => {
@@ -807,8 +870,9 @@ export function mountUnifiedShell(
       selectedProjectPanel.querySelector<HTMLButtonElement>("[data-run-selected-project-overview]")?.addEventListener("click", () => {
         const selected = [...selectedMultiProjectOverviewIds];
         if (!selected.length) { setStatus("请至少选择一个项目来源。"); return; }
-        queryStructuredCurrentWorkOverview(undefined, chat.model.sessionId, undefined, selected);
-        setStatus("已提交多项目来源请求；确认其 Session 来源后才读取记录。");
+        const outcome = queryStructuredCurrentWorkOverview(undefined, chat.model.sessionId, undefined, selected, undefined, undefined, true);
+        if (outcome === "queued") setStatus("当前概况查询繁忙；所选项目请求已排队，完成后发送。");
+        else if (outcome === "sent") setStatus("已提交多项目来源请求；确认其 Session 来源后才读取记录。");
       });
     }
     function setCurrentWorkSegment(segment: "overview" | "queue" | "schedule"): void {
@@ -1117,6 +1181,7 @@ function refreshGlobalRoleModels(): void {
         if (shouldClearPendingHistoryCardReads(historyCardReadSessionId, sessionId)) pendingHistoryCardReads.clear();
         historyCardReadSessionId = sessionId;
         currentWorkOverviewRequests.clear();
+        queuedSelectedOverviewRequests.length = 0;
         clearMergedHistoryState();
         if (currentWorkOverviewRefreshTimer !== null) window.clearTimeout(currentWorkOverviewRefreshTimer);
         currentWorkOverviewRefreshTimer = null;
@@ -1125,8 +1190,9 @@ function refreshGlobalRoleModels(): void {
         currentWorkOverviewExecutionStates.clear();
         currentWorkOverviewActiveRequest = null;
         currentWorkOverviewDetailPagingSupported = true;
+        selectedProjectItemPages.clear();
         currentWorkOverviewResult = null;
-        currentSessionWorkOverviewResult = null;
+        currentSessionWorkOverviewResult = null
         currentWorkOverviewOpen = false;
         currentWorkShellSegment = "queue";
         currentWorkOverviewExpandedRequirementItemIds.clear();
@@ -7869,6 +7935,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       }
       case "session.banner":
         if (event.session_id !== chat.model.sessionId) {
+          currentWorkRecoveryNotice = null;
           externalHandoffPendingSessionId = "";
           externalHandoffListRequestId = "";
           externalHandoffListRequestIds.clear();
@@ -8152,11 +8219,45 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         } else refreshTopbar();
         break;
 
+      case "work-records.project-items.result": {
+        if (event.session_id !== chat.model.sessionId) break;
+        const current = selectedProjectItemPages.get(event.project_id);
+        if (!current || current.sessionId !== event.session_id || current.requestId !== event.request_id) break;
+        if (event.status === "ok" && event.page) {
+          const overviewGroup = currentWorkOverviewResult?.session_id === event.session_id
+            ? currentWorkOverviewResult.groups.find(group => group.kind === "project" && group.id === event.project_id) : undefined;
+          const sourceMatches = !!overviewGroup && overviewGroup.kind === "project"
+            && overviewGroup.source_session_id === event.page.source_session_id
+            && overviewGroup.source_revision === event.page.revision
+            && current.sourceSessionId === event.page.source_session_id
+            && current.sourceRevision === event.page.revision;
+          if (!sourceMatches || event.page.offset !== current.requestedOffset || event.page.total > 500
+              || (current.page && (current.page.total !== event.page.total || current.page.revision !== event.page.revision || current.page.source_session_id !== event.page.source_session_id
+              || event.page.offset !== current.page.offset + current.page.items.length
+              || event.page.items.some(item => current.page!.items.some(existing => existing.item_id === item.item_id))))) {
+            selectedProjectItemPages.delete(event.project_id);
+            setStatus(`项目 ${event.project_id} 的事项详情页版本或顺序变化；请重新加载。`);
+            refreshTopbar();
+            break;
+          }
+          const mergedItems = current.page ? [...current.page.items, ...event.page.items] : event.page.items;
+          const mergedPage = { ...event.page, offset: current.page?.offset ?? event.page.offset, items: mergedItems };
+          selectedProjectItemPages.set(event.project_id, { ...current, loading: false, page: mergedPage,
+            requestedOffset: event.page.offset + event.page.items.length, nextCursor: event.page.next_cursor });
+          setStatus(`已加载项目 ${event.project_id} 的事项详情；来源版本已核对。`);
+        } else {
+          selectedProjectItemPages.delete(event.project_id);
+          setStatus(`项目 ${event.project_id} 的事项补全不可用；保留已核实概况。`);
+        }
+        refreshTopbar();
+        break;
+      }
       case "work-records.overview.result": {
         if (event.session_id !== chat.model.sessionId) break;
         const request = currentWorkOverviewRequests.get(event.request_id);
         currentWorkOverviewRequests.delete(event.request_id);
         if (!request || request.sessionId !== event.session_id || currentWorkOverviewActiveRequest !== event.request_id) break;
+        try {
         if (request.mergedHistory) {
           const terminalFailure = resetMergedHistoryForFailure(mergedHistory, event.state, event.reason);
           if (terminalFailure) {
@@ -8303,6 +8404,30 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           currentWorkOverviewUnavailable = false;
           currentWorkOverviewLoadingMore = false;
           currentWorkOverviewOpen = true;
+          for (const projectId of [...selectedProjectItemPages.keys()]) {
+            if (!selected.includes(projectId)) selectedProjectItemPages.delete(projectId);
+          }
+          for (const projectId of selected) {
+            const group = event.groups.find(group => group.kind === "project" && group.id === projectId);
+            if (group && (group.omitted_item_count ?? 0) > 0) {
+              const existing = selectedProjectItemPages.get(projectId);
+              const sourceSessionId = group.source_session_id ?? "";
+              const sourceRevision = group.source_revision;
+              if (typeof sourceRevision !== "number" || !Number.isSafeInteger(sourceRevision) || sourceRevision < 0
+                  || !sourceSessionId || (existing && (existing.sessionId !== event.session_id
+                    || existing.sourceSessionId !== sourceSessionId || existing.sourceRevision !== sourceRevision))) {
+                selectedProjectItemPages.delete(projectId);
+              }
+              const currentState = selectedProjectItemPages.get(projectId);
+              if (!currentState) {
+                try {
+                  const pageRequest = client.queryProjectItemsPage({ projectId, pageSize: 5 });
+                  selectedProjectItemPages.set(projectId, { sessionId: event.session_id, projectId, sourceSessionId,
+                    sourceRevision: sourceRevision as number, requestedOffset: 0, loading: true, requestId: pageRequest });
+                } catch { selectedProjectItemPages.delete(projectId); }
+              }
+            } else selectedProjectItemPages.delete(projectId);
+          }
           refreshTopbar();
           break;
         }
@@ -8389,6 +8514,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         refreshTopbar();
         flushQueuedCurrentWorkOverviewRefresh();
         break;
+        } finally {
+          flushQueuedSelectedOverviewRequests();
+        }
       }
       case "work-card.present": {
         if (event.session_id !== chat.model.sessionId) break;
@@ -9144,6 +9272,13 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       case "turn.notice":
         if (!chat.handleEvent(event)) break;
         {
+          const recoveryNotice = startupRecoveryNoticeText(event.code, event.text);
+          if (event.session_id === chat.model.sessionId && recoveryNotice) {
+            currentWorkRecoveryNotice = { sessionId: event.session_id, text: recoveryNotice };
+            refreshTopbar();
+          }
+        }
+        {
           const statusLine = polishStatusBarNotice(event.text);
           if (statusLine && noticeMirrorsToStatus(event.text)) {
             setStatus(statusLine);
@@ -9174,6 +9309,11 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         if (!chat.handleEvent(event)) break;
         renderChat();
         {
+          const recoveryNotice = startupRecoveryNoticeText(event.code, event.text);
+          if (event.session_id === chat.model.sessionId && recoveryNotice) {
+            currentWorkRecoveryNotice = { sessionId: event.session_id, text: recoveryNotice };
+            refreshTopbar();
+          }
           const statusLine = polishStatusBarNotice(event.text);
           if (statusLine && noticeMirrorsToStatus(event.text)) {
             setStatus(statusLine);

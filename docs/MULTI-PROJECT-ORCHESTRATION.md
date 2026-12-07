@@ -6,6 +6,15 @@
 
 相关现行实现：[AGENT-PARENT-ORCHESTRATION](./AGENT-PARENT-ORCHESTRATION.md) · [EXPLORE-SCOPE-RAILS](./EXPLORE-SCOPE-RAILS.md) · [ORCHESTRATION](./ORCHESTRATION.md) · [PROJECT-THREADS](./PROJECT-THREADS.md) · [PROJECT-SWITCH-STATE-ISOLATION](./PROJECT-SWITCH-STATE-ISOLATION.md) · [SUBAGENT-BUDGET](./SUBAGENT-BUDGET.md) · [DAY-JOURNAL-MEMORY](./DAY-JOURNAL-MEMORY.md)（记忆分层草案） · Goal Runtime P0（agent-core/goal_runtime.py）
 
+## 补充：调度链路定向复测（2026-12-04）
+
+- 修复多项目概况请求在同会话普通概况查询进行时被静默丢弃；显式所选项目请求按原会话和选择范围有界排队，切会话不沿用旧请求。
+- 修复真实后端多项目概况缺少 attention 汇总、或按项目截断的回执被桌面客户端静默丢弃；仅对匹配本次所选来源的回执支持未知 attention 与有界省略，未展示部分仍不得用于确认完整调度顺序。
+- 修复调度预览与派发的项目范围、单项目候选去重规则和 6 项批次上限不一致。概况读取依然按用户选择的项目授权；正式派工只包含实际候选项目，每个项目选最高优先级候选，安全确认、范围校验和 claim 仍然执行。
+- 本次隔离后端回归 48 passed；桌面工作台/协议/调度定向测试通过，TypeScript 检查通过；Win32 Playwright headless 的两项目真实 WS → Agent 派工入口 → ProjectWorkerHost 流程通过，worker 模型 HTTP 为 mock、确认由测试自动响应。不是 Electron 正式应用、真实用户数据、付费模型或产品验收。
+- 后续改进：跨项目概况展示仍有界，但调度预览改由同一已授权完整快照计算，每项目最多显示本批一个最高优先级候选；被截断的卡片不再自动阻断该批。跨事项依赖也参与预览判断；启动前仍重新授权、重算并执行 claim 与确认。
+- 已知未闭合：当前界面尚无跨项目概况补全分页；队列状态不会在应用重启后自动恢复或调度。不可因定向测试通过声称完整多工作区多事项工作台已完成。
+
 ## 当前实现与验收状态（2026-11-09）
 
 ### 已有实现（以源码为准）
@@ -33,7 +42,7 @@
 - **混合结果**：多项目批次中分别出现成功、失败、受阻、取消与状态未知，逐项目显示真实结果；任何 worker 返回都不伪装成完成或测试通过。
 - **桌面生命周期**：Stop、切换会话/项目、关闭与重开期间的迟到事件、待确认操作和不确定写入结果，仍需在实际 UI 验证。**自动化已覆盖** synthetic 的 `session.open` + 当前工作概况 + 控制 WS（见上条）+ Win32 Playwright 合成 WS（#77）。**机器门禁**：`docs/WORKBENCH-CRASH-REOPEN-ELECTRON-E2E.md` · `run-workbench-crash-reopen-recovery-electron.mjs`（真实 Electron 杀进程 + 冷启动；托盘双击仍手工）。**仍缺**全自动托盘/单实例激活 GUI 与 CI 默认可跑的 real-Electron 绿。
 - **工作区范围**：worker 现在可使用已登记内部项目和通过外部项目流程显式接入的根；不支持对未登记任意路径直接派工。外部根身份、链接替换和窗口变化有后端保护，但目录注册/绑定管理及桌面端实际操作仍须独立验收。
-- **完整多工作区、多事项工作台（产品目标）**：合成调度夹具 + **真 host schedule.dispatch**（上条）已覆盖授权→预览→派发→逐项目 host 回执（mock 传输）；仍缺 **live-LLM** GUI 绿、事项合并/拆分展示、Electron 托盘恢复自动化。不能宣称完整达标。
+- **完整多工作区、多事项工作台（产品目标）**：合成调度夹具 + **真 host schedule.dispatch**（上条）已覆盖授权→预览→派发→逐项目 host 回执（mock 传输）。伴侣空间「当前工作」已实现独立事项的拆出与合并交互（`desktop/src/shells/unified/current-work-overview.ts`、`index.ts`），有便携契约测试和 Win32 opt-in 浏览器测试；本轮合并/拆分便携测试通过，但 opt-in GUI 未运行（当前执行为 skip）。仍缺付费 **live-LLM** GUI 绿、真实 Electron 托盘恢复自动化及完整产品验收，不能宣称完整达标。
 - **验证证据**：上列定向测试仅证明其覆盖的后端/组件行为；不代表完整 UI 流程、真实模型、多工作区事项调度或恢复验收通过。真实用户目录未用于测试。
 
 本文以下原始方案与产品愿景仍可作为设计背景；其中“未实现”标注及接口建议不再代表当前源码状态。具体哪些愿景已实现、哪些仍待设计，以本节和现行源码为准。

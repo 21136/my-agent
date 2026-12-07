@@ -569,7 +569,9 @@ class LLMClient:
                                 response,
                                 fallback_model=entry.id,
                             )
-                        return self._chat_stream(client, url, headers, payload, stream, entry.id)
+                        return self._chat_stream(
+                            client, url, headers, payload, stream, entry.id, effective_timeout,
+                        )
                 finally:
                     with self._active_response_lock:
                         if self._active_client is client:
@@ -1108,6 +1110,7 @@ class LLMClient:
         payload: dict[str, Any],
         handlers: StreamHandlers,
         fallback_model: str,
+        timeout_sec: float,
     ) -> LLMResponse:
         with client.stream("POST", url, headers=headers, json=payload) as response:
             with self._active_response_lock:
@@ -1124,7 +1127,7 @@ class LLMClient:
                     handlers=handlers,
                     fallback_model=fallback_model,
                     cancel_event=self._cancel_event,
-                    timeout_sec=self.config.timeout_sec,
+                    timeout_sec=timeout_sec,
                 )
                 self._raise_if_cancelled()
                 return result

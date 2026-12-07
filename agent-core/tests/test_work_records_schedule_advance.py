@@ -76,6 +76,24 @@ def test_validate_schedule_dispatch_aligns_worker_to_authorized_candidate(tmp_pa
     assert tool_args["schedule_candidates"][0]["requirement_id"] == req["requirement_id"]
 
 
+def test_validate_schedule_dispatch_rechecks_cross_item_dependency(tmp_path):
+    parent, source, item, req = _fixture(tmp_path)
+    source_id = source.store.session_id
+    source_session = Session(source_id, parent.paths.data / "sessions" / source_id, "",
+                             SessionMeta(project_id="project-alpha"), [], parent.paths)
+    store = WorkRecordStore(source_session)
+    upstream = store.create_item(title="upstream", scope={"kind": "project", "project_id": "project-alpha"})
+    dep = store.add_requirement(upstream["item_id"], "prerequisite", event_id="dep-req")
+    store.set_requirement_control(item["item_id"], req["requirement_id"], action="set_dependencies",
+        expected_status="queued", event_id="dep-edge", idempotency_key="dep-edge",
+        depends_on_refs=[{"item_id": upstream["item_id"], "requirement_id": dep["requirement_id"]}])
+    worker = {"project_id": "project-alpha", "item_id": item["item_id"],
+              "requirement_id": req["requirement_id"], "priority": 3, "task": req["text"],
+              "read_targets": [], "write_targets": ["RESULT.md"]}
+    with pytest.raises(ValueError, match="next authorized"):
+        validate_schedule_dispatch({"project-alpha": source}, [worker])
+
+
 def test_validate_schedule_dispatch_rejects_task_text_drift(tmp_path):
     parent, source, item, req = _fixture(tmp_path)
     workers = [{

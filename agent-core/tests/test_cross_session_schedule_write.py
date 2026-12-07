@@ -149,12 +149,64 @@ def test_cross_session_settlement_checks_identities_and_keeps_unknown(tmp_path):
     assert run["verification"]["status"] == "not_verified"
 
 
-def test_unknown_recovery_marks_exact_claim_and_does_not_release_it(tmp_path):
+def test_unknown_recovery_does_not_write_or_mislabel_same_process_run(tmp_path):
     args = _fixture(tmp_path); cap = _authorize(args)
     started = claim_and_start_cross_session_schedule(cap, parent_session=args[0], cancel_event=Event(), live_binding_check=args[-1])
+    before = started["store"].with_locked_data(lambda data: data)
+
+    assert recover_cross_session_schedule_unknown(cap, source_authorization=args[1]) is False
+    assert started["store"].with_locked_data(lambda data: data) == before
+    req = next(row for row in started["store"].get_item(args[3]["item_id"])["requirements"]
+               if row["requirement_id"] == args[4]["requirement_id"])
+    assert req["status"] == "in_progress"
+    assert req["schedule_claim"]["state"] == "claimed"
+
+
+def test_unknown_recovery_preserves_unknown_claim_with_unverified_external_run(tmp_path):
+    args = _fixture(tmp_path); cap = _authorize(args)
+    started = claim_and_start_cross_session_schedule(cap, parent_session=args[0], cancel_event=Event(), live_binding_check=args[-1])
+    store = started["store"]
+    def mark_unknown_with_external_run(data):
+        req = next(row for row in data["items"][0]["requirements"]
+                   if row["requirement_id"] == args[4]["requirement_id"])
+        req["status"] = "unknown"
+        req["execution_owner_id"] = "prior-process"
+        req["current_run_id"] = args[6].worker_run_id
+        req["schedule_claim"]["state"] = "unknown"
+        return req, True
+
+    store._mutate(mark_unknown_with_external_run)
+    before = store.with_locked_data(lambda data: data)
+
+    assert recover_cross_session_schedule_unknown(cap, source_authorization=args[1]) is False
+    assert store.with_locked_data(lambda data: data) == before
+
+
+def test_unknown_recovery_recognizes_exact_claim_without_current_run(tmp_path):
+    args = _fixture(tmp_path); cap = _authorize(args)
+    started = claim_and_start_cross_session_schedule(cap, parent_session=args[0], cancel_event=Event(), live_binding_check=args[-1])
+    store = started["store"]
+
+    def mark_unknown_without_run(data):
+        req = next(row for row in data["items"][0]["requirements"]
+                   if row["requirement_id"] == args[4]["requirement_id"])
+        req["status"] = "unknown"
+        req["execution_owner_id"] = "prior-process"
+        req.pop("current_run_id", None)
+        req["schedule_claim"]["state"] = "unknown"
+        return req, True
+
+    store._mutate(mark_unknown_without_run)
+    before = store.with_locked_data(lambda data: data)
     assert recover_cross_session_schedule_unknown(cap, source_authorization=args[1]) is True
-    item = started["store"].get_item(args[3]["item_id"])
-    req = next(row for row in item["requirements"] if row["requirement_id"] == args[4]["requirement_id"])
-    assert req["schedule_claim"]["state"] == "unknown"
-    assert req["current_run_id"] == args[6].worker_run_id
-    assert recover_cross_session_schedule_unknown(cap, source_authorization=args[1]) is True
+    assert store.with_locked_data(lambda data: data) == before
+
+    other_parent_id = "20261107-cccccccc"
+    other_parent_dir = args[0].session_dir.parent / other_parent_id
+    other_parent_dir.mkdir()
+    other_parent = Session(other_parent_id, other_parent_dir, "", SessionMeta(), [], args[0].paths)
+    other_source = authorize_project_record_sources(
+        other_parent, ["project-alpha"], confirm_fn=lambda *_: "y", cancel_event=Event(),
+    )["project-alpha"]
+    assert recover_cross_session_schedule_unknown(cap, source_authorization=other_source) is False
+    assert store.with_locked_data(lambda data: data) == before

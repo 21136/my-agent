@@ -16,6 +16,7 @@ import {
   OVERVIEW_ITEM_STATUS_LABELS,
 } from "./current-work-queue-copy.ts";
 import { WORK_CARD_DEFAULT_VISIBLE_REQUIREMENTS } from "./work-card-presentation.ts";
+import { renderCurrentWorkMultiProjectItemRollup } from "./current-work-multi-project-item-rollup.ts";
 
 export const CURRENT_WORK_OVERVIEW_QUERY = "当前工作整体概况";
 export type CurrentWorkOverviewRequestResult = "sent" | "busy" | "unavailable" | "failed";
@@ -454,6 +455,7 @@ export function buildCurrentWorkOverviewPanel(
     expandedRequirementItemIds?: ReadonlySet<string>;
     detailLoadingCursor?: string | null;
     liveSession?: CurrentWorkLiveSessionInput | null;
+    recoveryNotice?: string | null;
     /** Unbound companion-home: mapped project sessions available for multi-project schedule tab. */
     mappedMultiProjectSchedule?: boolean;
     itemReorganize?: { mergeMode: boolean; pickedItemIds: ReadonlySet<string> };
@@ -464,16 +466,20 @@ export function buildCurrentWorkOverviewPanel(
   const liveCount = currentWorkLiveQueueCount(liveSession);
   const liveConfirmPending = currentWorkLiveConfirmPending(liveSession);
   if (!result) {
-    if (!options.unavailable) {
+    const recoveryWarning = options.recoveryNotice
+      ? `<p class="unified-current-work-warning" role="status">${escapeHtml(options.recoveryNotice)}</p>`
+      : "";
+    if (!options.unavailable && !recoveryWarning) {
       return { visible: false, open: options.open, label: "", bodyHtml: "", canExpand: false, moreLabel: "", loadingMore: false };
     }
     const queueBody = liveHtml || `<p class="current-work-zone-empty">暂无可见工作组</p>`;
-    const label = liveConfirmPending ? "当前工作 · 等待确认"
+    const label = recoveryWarning ? "当前工作 · 状态待确认"
+      : liveConfirmPending ? "当前工作 · 等待确认"
       : liveCount ? "当前工作 · 进行中"
         : "当前工作 · 正在核实";
-    const statusWarning = liveCount
+    const statusWarning = recoveryWarning || (liveCount
       ? `<p class="unified-current-work-warning" role="status">工作记录概况尚在核实；下列为当前会话中的实时队列。</p>`
-      : `<p class="unified-current-work-warning" role="status">当前会话概况正在核实，结果返回前不隐藏入口。</p>`;
+      : `<p class="unified-current-work-warning" role="status">当前会话概况正在核实，结果返回前不隐藏入口。</p>`);
     const queuePanel = `<section class="cw-panel is-active" data-cw-panel="queue" aria-label="队列"><div class="current-work-board"><header class="current-work-zone-head"><h3>队列</h3><span>${liveCount}</span></header><div class="current-work-zone-body">${queueBody}</div></div></section>`;
     return {
       visible: true,
@@ -496,6 +502,7 @@ export function buildCurrentWorkOverviewPanel(
     && result.groups.length === result.visibility_counts.visible_groups && result.groups.length > 0
     && !result.groups.some(groupNeedsAttention);
   let statusHtml = "";
+  if (options.recoveryNotice) statusHtml = `<p class="unified-current-work-warning" role="status">${escapeHtml(options.recoveryNotice)}</p>`;
   if (result.unread_status !== "known") statusHtml = `<p class="unified-current-work-warning" role="status">部分结果的查看状态未知；暂不据此隐藏当前工作。</p>`;
   if (result.state === "error" || result.state === "cancelled") statusHtml += `<p class="unified-current-work-warning" role="status">概况暂不可确认，可刷新重试。</p>`;
   if (result.state === "expired") statusHtml += `<p class="unified-current-work-warning" role="status">概况数据已变化，正在重新查询。</p>`;
@@ -572,6 +579,7 @@ export function buildCurrentWorkOverviewPanel(
   const unreadOverviewLine = result.unread_status === "known"
     ? (passiveUnreadNote ?? "暂无未打开记录")
     : "未打开记录数未知";
+  statusHtml += renderCurrentWorkMultiProjectItemRollup(result, expandedRequirementItemIds);
   const summaryLine = [
     `${result.visibility_counts.visible_groups} 组当前可见`,
     attentionTotalsUnknown ? "需关注组数未知" : visibleAttentionCount ? `${visibleAttentionCount} 组需关注` : "",
@@ -666,6 +674,7 @@ export function renderCurrentWorkShellPanel(
   };
   const segmentPanel = (id: CurrentWorkShellSegment, html: string) =>
     `<div class="cw-segment-panel unified-current-work-content" data-cw-segment-panel="${id}" role="tabpanel"${defaultSegment === id ? "" : " hidden"}>${html}</div>`;
+  const contractBodyHtml = panel.bodyHtml.replace(/<section class="cw-multi-project-rollup"[\s\S]*?<\/section>/g, "");
   return `<div class="current-work-shell" data-current-work-shell data-cw-segment="${defaultSegment}">
     <header class="unified-current-work-heading">
       <div><span>当前会话</span><h3 id="current-work-page-heading">${escapeHtml(panel.label)}</h3></div>
@@ -685,7 +694,7 @@ export function renderCurrentWorkShellPanel(
       ${panel.canExpand ? `<button type="button" class="unified-btn unified-btn-ghost" id="unified-current-work-more" data-current-work-more ${panel.loadingMore ? "disabled" : ""}>${escapeHtml(panel.moreLabel)}</button>` : ""}
       <button type="button" class="unified-btn unified-btn-ghost" id="unified-current-work-ask" data-current-work-ask>在对话中查询</button>
     </footer>
-    <div class="cw-contract-body" hidden aria-hidden="true">${panel.bodyHtml}</div>
+    <div class="cw-contract-body" hidden aria-hidden="true">${contractBodyHtml}</div>
   </div>`;
 }
 

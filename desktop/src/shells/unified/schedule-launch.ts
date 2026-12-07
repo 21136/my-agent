@@ -1,4 +1,4 @@
-import type { WorkRecordsOverviewResultEvent } from "../../api/ws";
+import type { ProjectItemDetail, WorkRecordsOverviewResultEvent } from "../../api/ws";
 
 export type ScheduledWorkerCandidate = {
   projectId: string;
@@ -20,7 +20,10 @@ const DEFAULT_WRITE_TARGETS = ["NOTES.md"];
 /** Matches multi-project overview selection and agent-core schedule_dispatch_batch_max(). */
 export const SCHEDULE_PARALLEL_BATCH_MAX = 6;
 
-function requirementsMap(result: WorkRecordsOverviewResultEvent): Map<string, string> {
+function requirementsMap(
+  result: WorkRecordsOverviewResultEvent,
+  loadedProjectItems: Array<{ projectId: string; items: ProjectItemDetail[] }> = [],
+): Map<string, string> {
   const requirements = new Map<string, string>();
   for (const group of result.groups) {
     if (group.kind !== "project" || group.visibility !== "visible") continue;
@@ -32,6 +35,14 @@ function requirementsMap(result: WorkRecordsOverviewResultEvent): Map<string, st
       }
     }
   }
+  for (const project of loadedProjectItems) {
+    if (!result.selected_project_ids?.includes(project.projectId)) continue;
+    for (const item of project.items) {
+      for (const requirement of item.requirements) {
+        if (requirement.text.trim()) requirements.set(`${project.projectId}\0${item.item_id}\0${requirement.id}`, requirement.text);
+      }
+    }
+  }
   return requirements;
 }
 
@@ -40,9 +51,10 @@ function candidateFromPreviewRow(
   requirements: Map<string, string>,
 ): ScheduledWorkerCandidate | null {
   const key = `${row.project_id}\0${row.item_id}\0${row.requirement_id}`;
+  const detailText = requirements.get(key)?.trim() || "";
   const taskFromRow = typeof row.task === "string" && row.task.trim() ? row.task.trim() : "";
-  const task = taskFromRow || requirements.get(key)?.trim() || "";
-  if (!task || task.length > 1200) return null;
+  if (!detailText || !taskFromRow || taskFromRow !== detailText || detailText.length > 1200) return null;
+  const task = detailText;
   const readTargets = Array.isArray(row.suggested_read_targets) && row.suggested_read_targets.length
     ? row.suggested_read_targets.filter(path => typeof path === "string" && path.trim())
     : DEFAULT_READ_TARGETS;
@@ -62,18 +74,22 @@ function candidateFromPreviewRow(
 }
 
 /** Ordered parallel launch batch: up to SCHEDULE_PARALLEL_BATCH_MAX distinct projects from the preview. */
-export function scheduledWorkerCandidates(result: WorkRecordsOverviewResultEvent | null): ScheduledWorkerCandidate[] {
+export function scheduledWorkerCandidates(
+  result: WorkRecordsOverviewResultEvent | null,
+  loadedProjectItems: Array<{ projectId: string; items: ProjectItemDetail[] }> = [],
+): ScheduledWorkerCandidate[] {
   if (!result || result.state !== "visible" || result.aggregation_scope !== "selected_project_sessions"
     || !result.groups?.length || result.schedule_preview?.state !== "visible"
     || result.schedule_preview.omissions?.length) return [];
   const previewRows = result.schedule_preview.candidates ?? [];
   if (!previewRows.length) return [];
-  const requirements = requirementsMap(result);
+  const requirements = requirementsMap(result, loadedProjectItems);
   const seenProjects = new Set<string>();
   const batch: ScheduledWorkerCandidate[] = [];
   for (const row of previewRows) {
+    if (seenProjects.has(row.project_id)) continue;
     const candidate = candidateFromPreviewRow(row, requirements);
-    if (!candidate || seenProjects.has(candidate.projectId)) continue;
+    if (!candidate) return [];
     seenProjects.add(candidate.projectId);
     batch.push(candidate);
     if (batch.length >= SCHEDULE_PARALLEL_BATCH_MAX) break;
@@ -86,9 +102,18 @@ function pathLines(targets: string[]): string {
 }
 
 /** Render a read-only summary + prefilled scope fields and a one-click parallel dispatch CTA. */
-export function renderScheduleLaunchForm(result: WorkRecordsOverviewResultEvent | null): string {
-  const candidates = scheduledWorkerCandidates(result);
-  if (!candidates.length) return "";
+export function renderScheduleLaunchForm(
+  result: WorkRecordsOverviewResultEvent | null,
+  loadedProjectItems: Array<{ projectId: string; items: ProjectItemDetail[] }> = [],
+): string {
+  const candidates = scheduledWorkerCandidates(result, loadedProjectItems);
+  if (!candidates.length) {
+    const hasCandidates = result?.state === "visible" && result.schedule_preview?.state === "visible"
+      && (result.schedule_preview.candidates?.length ?? 0) > 0;
+    return hasCandidates
+      ? `<section class="unified-schedule-launch" data-schedule-launch aria-label="按预览并行启动 worker"><header class="unified-schedule-launch-head"><h3>按预览启动</h3></header><p role="status">候选事项详情尚未全部加载或与预览不一致；请加载对应项目事项详情后再启动。当前未派发。</p></section>`
+      : "";
+  }
   const rows = candidates.map((candidate, index) => {
     const title = `${candidate.projectId} · ${candidate.itemId} · ${candidate.requirementId} · P${candidate.priority}`;
     return `<article class="unified-schedule-worker" data-schedule-worker data-candidate-index="${index}" aria-label="${escapeHtml(title)}"><header class="unified-schedule-worker-head"><strong>${escapeHtml(title)}</strong></header><p class="unified-schedule-task" data-schedule-source-task>来源要求：${escapeHtml(candidate.task)}</p><textarea data-schedule-task hidden readonly>${escapeHtml(candidate.task)}</textarea><label>可读取路径（每行一项，可微调）<textarea data-schedule-read rows="2" required>${escapeHtml(pathLines(candidate.suggestedReadTargets))}</textarea></label><label>可写入路径（每行一项，可微调）<textarea data-schedule-write rows="2" required>${escapeHtml(pathLines(candidate.suggestedWriteTargets))}</textarea></label></article>`;
@@ -96,7 +121,7 @@ export function renderScheduleLaunchForm(result: WorkRecordsOverviewResultEvent 
   const batchNote = candidates.length > 1
     ? `将按预览<strong>并行</strong>提交至多 ${SCHEDULE_PARALLEL_BATCH_MAX} 个不同项目的 worker（host 仍按并发上限启动，其余排队）；这不是把事项放回排队或等待上下文。`
     : "将按预览启动一个 worker；任务与范围已根据授权候选预填，仍可微调路径。";
-  return `<section class="unified-schedule-launch" data-schedule-launch aria-label="按预览并行启动 worker"><header class="unified-schedule-launch-head"><h3>按预览启动</h3></header><div class="unified-schedule-launch-form"><p class="unified-schedule-launch-lede">上方是只读调度预览；此处根据同一批候选预填任务与相对路径。点启动后走 <code>work-records.schedule.dispatch</code> → <code>run_project_workers</code>，服务端仍会核对来源、并发上限并逐项确认。</p><p class="unified-schedule-launch-batch-note">${batchNote}</p><div class="unified-schedule-worker-rows">${rows}</div><button type="button" class="unified-btn unified-btn-accent" data-schedule-launch-send>按预览启动</button><p class="unified-schedule-launch-note">启动后进度见「当前工作 / 工作动态 / 状态栏」；这不代表事项已完成或验证通过。</p></div></section>`;
+  return `<section class="unified-schedule-launch" data-schedule-launch aria-label="按预览并行启动 worker"><header class="unified-schedule-launch-head"><h3>按预览启动</h3></header><div class="unified-schedule-launch-form"><p class="unified-schedule-launch-lede">上方是只读调度预览；候选按所选项目的完整授权快照计算，可能包含卡片未显示的事项；每个项目本批启动一个候选。此处预填任务与相对路径。点启动后走 <code>work-records.schedule.dispatch</code> → <code>run_project_workers</code>，服务端仍会核对来源、并发上限并逐项确认。</p><p class="unified-schedule-launch-batch-note">${batchNote}</p><div class="unified-schedule-worker-rows">${rows}</div><button type="button" class="unified-btn unified-btn-accent" data-schedule-launch-send>按预览启动</button><p class="unified-schedule-launch-note">启动后进度见「当前工作 / 工作动态 / 状态栏」；这不代表事项已完成或验证通过。</p></div></section>`;
 }
 
 function pathsFromTextarea(value: string): string[] {
@@ -140,8 +165,9 @@ export type ScheduleDispatchRowInput = {
 export function buildScheduleDispatchWorkers(
   result: WorkRecordsOverviewResultEvent | null,
   rows: ScheduleDispatchRowInput[],
+  loadedProjectItems: Array<{ projectId: string; items: ProjectItemDetail[] }> = [],
 ) {
-  const candidates = scheduledWorkerCandidates(result);
+  const candidates = scheduledWorkerCandidates(result, loadedProjectItems);
   if (!rows.length || rows.length > SCHEDULE_PARALLEL_BATCH_MAX) {
     throw new Error(`一次最多并行启动 ${SCHEDULE_PARALLEL_BATCH_MAX} 个不同项目的 worker。`);
   }
@@ -154,7 +180,7 @@ export function buildScheduleDispatchWorkers(
     throw new Error("不能为同一项目并行提交两个 worker。");
   }
   return {
-    projectIds: result?.selected_project_ids ?? workers.map(worker => worker.project_id),
+    projectIds: workers.map(worker => worker.project_id),
     workers,
   };
 }

@@ -142,7 +142,7 @@ test("recovery overview: unknown stale + cancel on live project worker", { timeo
   const overview = await client.next(e => e.type === "work-records.overview.result" && e.request_id === requestId);
   assert.equal(shouldShowCurrentWorkOverview(overview), true);
   const panel = buildCurrentWorkOverviewPanel(overview, { open: true });
-  assert.match(panel.bodyHtml, /结果待确认/);
+  assert.match(panel.bodyHtml, /结果待你确认/);
   assert.match(panel.bodyHtml, /data-action="cancel_execution" data-expected-status="in_progress"/);
 
   const controlId = crypto.randomUUID();

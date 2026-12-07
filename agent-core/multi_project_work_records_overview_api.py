@@ -20,11 +20,16 @@ from multi_project_work_record_bindings import (
 )
 from multi_project_work_records import _mapping_matches, _read_project_sessions, _validate_project_selection
 from session import Session
-from work_records import WorkRecordScopeError
+from work_records import WorkRecordScopeError, _WORK_RECORD_PROCESS_INSTANCE_ID
 from work_records_schedule_preview import build_schedule_preview
 
 _MAX_ITEMS_PER_PROJECT = 5
 _MAX_REQUIREMENTS_PER_ITEM = 6
+# The display groups stay bounded, but the scheduling projection is derived from
+# the full authorized snapshot. Its output is independently bounded so an
+# extreme record cannot produce an unbounded preview payload.
+_MAX_PREVIEW_CANDIDATES = 24
+_MAX_PREVIEW_BLOCKED = 48
 _STATUS_ORDER = ("blocked", "unknown", "waiting_confirmation", "in_progress", "stopped", "queued", "pending", "completed")
 _HISTORY_PAGE_MAX = 20
 _CURSOR_RE = re.compile(r"^[A-Za-z0-9_-]{1,2048}$")
@@ -54,6 +59,137 @@ def _result_for(requirement: Mapping[str, Any], runs: list[dict[str, Any]]) -> d
         return None
     return {"requirement_id": requirement["requirement_id"], "result_id": result_id,
             "status": row.get("status", "unknown"), "read_status": "unknown"}
+
+
+def _externally_owned_in_progress(requirement: Mapping[str, Any]) -> bool:
+    owner = requirement.get("execution_owner_id")
+    return (requirement.get("status") == "in_progress"
+            and type(owner) is str and bool(owner)
+            and owner != _WORK_RECORD_PROCESS_INSTANCE_ID)
+
+
+def _projected_requirement_status(requirement: Mapping[str, Any]) -> str:
+    return "unknown" if _externally_owned_in_progress(requirement) else requirement.get("status", "unknown")
+
+
+def _schedule_requirement_projection(requirement: Mapping[str, Any]) -> dict[str, Any]:
+    """Project only scheduling fields; a persistent claim's private identities stay behind."""
+    requirement_id = requirement.get("requirement_id")
+    if type(requirement_id) is not str or not requirement_id:
+        raise PermissionError
+    dependencies = requirement.get("depends_on", [])
+    if not (type(dependencies) is list
+            and all(type(dependency) is str for dependency in dependencies)):
+        # Keep a malformed shape fail-closed in build_schedule_preview instead of
+        # silently treating it as "no dependencies".
+        dependencies = None
+    references = requirement.get("depends_on_refs", [])
+    if not (type(references) is list and all(
+            type(ref) is dict and set(ref) == {"item_id", "requirement_id"}
+            and type(ref.get("item_id")) is str and ref["item_id"]
+            and type(ref.get("requirement_id")) is str and ref["requirement_id"]
+            for ref in references)):
+        references = None
+    claim = None
+    raw_claim = requirement.get("schedule_claim")
+    if raw_claim is not None:
+        state = raw_claim.get("state") if type(raw_claim) is dict else None
+        # Any persisted claim (even an uncertain or malformed one) remains a
+        # durable exclusion marker; only the state is projected. A row that
+        # simply carries ``schedule_claim: null`` is unclaimed.
+        claim = {"state": state if state in {"claimed", "unknown"} else "unknown"}
+    text = requirement.get("text")
+    return {
+        "requirement_id": requirement_id,
+        "text": text if type(text) is str else "",
+        "status": _projected_requirement_status(requirement),
+        "depends_on": dependencies,
+        "depends_on_refs": references,
+        "schedule_claim": claim,
+    }
+
+
+def _schedule_projection(project_id: str, snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """Complete scheduling projection from the same authorized snapshot (no display paging)."""
+    items: list[dict[str, Any]] = []
+    for item in snapshot.get("items", []):
+        if type(item) is not dict or item.get("scope") != {"kind": "project", "project_id": project_id}:
+            continue
+        item_id = item.get("item_id")
+        if type(item_id) is not str or not item_id:
+            raise PermissionError
+        requirements = item.get("requirements", [])
+        if type(requirements) is not list or any(type(requirement) is not dict for requirement in requirements):
+            raise PermissionError
+        items.append({
+            "item_id": item_id,
+            "priority": item.get("priority", 3),
+            "requirements": [_schedule_requirement_projection(requirement)
+                             for requirement in requirements],
+            "omitted_requirement_count": 0,
+        })
+    return {"kind": "project", "id": project_id, "omitted_item_count": 0, "items": items}
+
+
+def _preview_priority(row: Mapping[str, Any]) -> int:
+    priority = row.get("priority")
+    return priority if type(priority) is int and not isinstance(priority, bool) else 3
+
+
+def _bounded_schedule_preview(
+    preview: Any, selected_project_ids: Sequence[str],
+) -> dict[str, Any]:
+    """Keep the preview payload bounded without ever claiming an incomplete view is complete."""
+    if type(preview) is not dict or preview.get("state") not in {"visible", "unavailable"}:
+        return {"state": "unavailable", "candidates": [], "blocked": [],
+                "limitations": ["调度预览不可用"], "omissions": []}
+    selected = set(selected_project_ids)
+    candidates = [row for row in preview.get("candidates", [])
+                  if type(row) is dict and row.get("project_id") in selected]
+    blocked = [row for row in preview.get("blocked", [])
+               if type(row) is dict and row.get("project_id") in selected]
+    omissions = [token for token in preview.get("omissions", [])
+                 if type(token) is str and token]
+    limitations = [text for text in preview.get("limitations", [])
+                   if type(text) is str and text]
+    # The live batch starts at most one candidate per selected project. Keep that
+    # same bounded head here even when one project has a large backlog; lower
+    # priority rows remain in the source queue and are re-evaluated on the next
+    # dispatch. This avoids turning a large project into an all-project hard stop.
+    candidates.sort(key=lambda row: (-_preview_priority(row), str(row.get("project_id") or ""),
+                                    str(row.get("item_id") or ""), str(row.get("requirement_id") or "")))
+    selected_heads: list[dict[str, Any]] = []
+    seen_projects: set[str] = set()
+    for row in candidates:
+        project_id = row.get("project_id")
+        if project_id in seen_projects:
+            continue
+        seen_projects.add(project_id)
+        selected_heads.append(row)
+        if len(selected_heads) >= len(selected_project_ids):
+            break
+    if len(selected_heads) < len(candidates):
+        limitations.append(
+            f"调度预览显示每个所选项目的最高优先级候选（共 {len(selected_heads)} 项）；"
+            f"另有 {len(candidates) - len(selected_heads)} 个同项目候选留在队列中"
+        )
+    candidates = selected_heads
+    blocked.sort(key=lambda row: (-_preview_priority(row), str(row.get("project_id") or ""),
+                                  str(row.get("item_id") or ""), str(row.get("requirement_id") or "")))
+    if len(blocked) > _MAX_PREVIEW_BLOCKED:
+        hidden = len(blocked) - _MAX_PREVIEW_BLOCKED
+        blocked = blocked[:_MAX_PREVIEW_BLOCKED]
+        limitations.append(
+            f"预览输出已截断：阻塞/剔除行超出安全上限，仅显示前 {_MAX_PREVIEW_BLOCKED} 行，"
+            f"另有 {hidden} 行未显示"
+        )
+    limitations.append("调度候选根据完整授权快照计算，可能包含卡片中未显示的事项；每个项目本批仅启动一个候选。")
+    limitations.append(
+        "调度预览仅覆盖本次所选项目（" + "、".join(selected_project_ids) + "），"
+        "不代表其他项目、全局队列或完整历史"
+    )
+    return {"state": preview.get("state"), "candidates": candidates, "blocked": blocked,
+            "limitations": limitations, "omissions": omissions}
 
 
 def _history_cursor(payload: dict[str, Any]) -> str:
@@ -305,6 +441,7 @@ def query_authorized_project_records_overview(
                 expected_mapping=before[history_project_id],
             )
         groups: list[dict[str, Any]] = []
+        schedule_groups: list[dict[str, Any]] = []
         snapshot_sources: list[dict[str, Any]] = []
         before_revisions: dict[str, int] = {}
         total_items = 0
@@ -321,6 +458,9 @@ def query_authorized_project_records_overview(
             source.store.validate_scope()
             snapshot = source.store.snapshot()
             source.store.validate_scope()
+            # Build the scheduling projection from this exact snapshot, not from
+            # the display groups that later drop items/requirements 5/6.
+            schedule_groups.append(_schedule_projection(project_id, snapshot))
             items = [row for row in snapshot.get("items", [])
                      if type(row) is dict and row.get("scope") == {"kind": "project", "project_id": project_id}]
             item_rows: list[dict[str, Any]] = []
@@ -374,8 +514,9 @@ def query_authorized_project_records_overview(
                     selected_requirements.append({
                         "requirement_id": req["requirement_id"],
                         "text": req.get("text", "") if type(req.get("text")) is str else "",
-                        "status": req.get("status", "unknown"),
+                        "status": _projected_requirement_status(req),
                         "depends_on": dependencies,
+                        "depends_on_refs": req.get("depends_on_refs", []),
                         # Only the state is projected; the claim's private owner and
                         # reservation IDs are not UI data. Any claim excludes repicking.
                         "schedule_claim": ({"state": req["schedule_claim"].get("state")}
@@ -441,7 +582,8 @@ def query_authorized_project_records_overview(
             "aggregation_scope": "selected_project_sessions",
             "selected_project_ids": list(selected),
             "groups": groups,
-            "schedule_preview": build_schedule_preview(groups),
+            "schedule_preview": _bounded_schedule_preview(
+                build_schedule_preview(schedule_groups), selected),
             "detail_page": None,
             "unread_important_results": [],
             "unread_important_results_total": 0,

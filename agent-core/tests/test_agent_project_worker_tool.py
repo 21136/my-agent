@@ -1466,6 +1466,30 @@ def test_agent_worker_batch_schema_and_runtime_follow_host_limit(monkeypatch):
         assert repl.agent.project_worker_host._reservations == {}
 
 
+def test_schedule_batch_schema_and_runtime_follow_shared_limit():
+    from agent import build_llm_tools
+    from project_worker_limits import schedule_dispatch_batch_max
+
+    with temporary_agent_paths() as paths:
+        session = create_new(paths, conversation_id="20261106-00000006")
+        session.meta.turn_mode = "agent"
+        session._ordinary_work_intent = "execute"
+        repl = _build_repl(session, paths, WsBridge(emit=lambda _event: None, paths=paths),
+                           work_record_controller_factory=lambda *_args: None)
+        tool = next(item for item in build_llm_tools(session, registry=repl.agent.executor.registry)
+                    if item["function"]["name"] == "run_project_workers")
+        limit = schedule_dispatch_batch_max()
+        assert tool["function"]["parameters"]["properties"]["schedule_candidates"]["maxItems"] == limit == 6
+        workers = [{"project_id": f"project-{n}", "task": "Task", "read_targets": [],
+                    "write_targets": ["PROJECT.md"]} for n in range(limit + 1)]
+        candidates = [{"project_id": f"project-{n}", "item_id": f"item-{n}",
+                       "requirement_id": f"requirement-{n}", "priority": 3} for n in range(limit + 1)]
+        result = repl.agent._dispatch_project_workers_tool({"workers": workers, "schedule_candidates": candidates})
+        assert result.ok is False
+        assert result.error.code.value == "permission_denied"
+        assert repl.agent.project_worker_host._reservations == {}
+
+
 def test_current_dialogue_batch_identity_is_idempotent_within_parent_but_new_across_runs(tmp_path):
     from agent import _create_current_dialogue_worker_records
     from project_worker_host import ProjectWorkerHostRequest

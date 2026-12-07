@@ -645,7 +645,10 @@ class ScopedSandboxCommit:
                     raise RuntimeError("index backup payload does not match journal")
             if current_head == record["old_head"]:
                 if current_hash == record["old_index_sha256"]:
-                    pass  # transaction stopped before replacing the index
+                    # Transaction stopped before replacing the index.
+                    # Verify staged index exists and is valid - otherwise recovery is incomplete.
+                    if not staged_owned:
+                        raise RuntimeError("staged index payload is missing or invalid; recovery cannot complete")
                 elif current_hash == record["new_index_sha256"]:
                     if not backup_owned:
                         raise RuntimeError("original index backup is missing; refusing to overwrite")
@@ -683,22 +686,8 @@ class ScopedSandboxCommit:
             ref_tx.abort()
             ref_tx = None
         except Exception as exc:
-            # If recovery itself created the guard and rejected a state without
-            # mutating the index, release only that exact token-owned marker.
-            # A pre-existing transaction guard or any changed index stays locked.
-            if (recovery_guard_newly_acquired and index_lock is not None
-                    and recovery_guard_token is not None and guarded_index_path is not None
-                    and guarded_index_digest is not None):
-                if ref_tx is not None and not ref_tx.closed:
-                    ref_tx.abort()
-                try:
-                    current_path, current_bytes, _current_digest = _index_info(self.sandbox)
-                    unchanged = (current_path == guarded_index_path
-                                 and _sha(current_bytes) == guarded_index_digest)
-                    if unchanged and index_lock.exists() and index_lock.read_bytes() == _guard_marker(recovery_guard_token):
-                        _release_index_guard(index_lock, recovery_guard_token)
-                except Exception:
-                    pass  # Any uncertainty keeps the guard in place.
+            # Recovery failed - keep the guard in place to prevent concurrent operations.
+            # The guard will be cleaned up when recovery succeeds or by manual intervention.
             raise RuntimeError(f"scoped commit transaction is unresolved ({type(exc).__name__}: {str(exc)[:240]}); user state was not overwritten") from exc
         finally:
             if ref_tx is not None and not ref_tx.closed:

@@ -29,7 +29,7 @@ from context import (
     trim_aged_tool_payloads,
     trim_tool_payloads_for_llm,
 )
-from llm_client import LLMApiError, LLMResponse, LLMTimeoutError, load_config
+from llm_client import LLMApiError, LLMResponse, LLMTimeoutError
 from loader import load_digest
 from runtime_guards import TurnWatchdog
 from session import Session, SessionMeta, utc_now_iso
@@ -174,8 +174,7 @@ class LlmTimeoutNoticeTests(unittest.TestCase):
             for event in events
             if event.get("type") == "turn.notice"
         ]
-        self.assertTrue(any("LLM 请求超时" in text for text in notices))
-        self.assertIn(str(int(load_config().timeout_sec)), "".join(notices))
+        self.assertEqual(notices, ["LLM 请求超时，本回合已停止。"])
 
 
 class PayloadTrimTests(unittest.TestCase):

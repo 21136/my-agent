@@ -168,6 +168,8 @@ def test_session_open_recovery_overview_and_controls_after_simulated_crash(tmp_p
             None,
         )
         assert warn is not None
+        assert warn.get("code") == "startup_recovery_unresolved"
+        assert warn.get("session_id") == conversation_id
         assert "未自动恢复" in warn.get("text", "")
 
         overview_id = str(uuid.uuid4())

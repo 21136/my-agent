@@ -195,6 +195,7 @@ def test_controlled_snapshot_start_persists_discriminated_binding_and_recovers(t
         context_provider=context, trusted_verifier_resolver=lambda task, record, cfg, cid:
             WorkspaceBinding(task, record["candidate_path"], cid, cfg, config.verification_source_paths),
         store=store, worker_capabilities=capabilities,
+        allow_initial_enrollment=True,
     )
     # Real production binding format and read path; only the cleanup safety
     # gate is replaced for this disposable test repository.

@@ -51,7 +51,7 @@ def _suggest_targets(task_text: Any) -> tuple[list[str], list[str]]:
         return (["PROJECT.md", "README.md"], ["NOTES.md"])
     refs: list[str] = []
     for match in _FILE_REF.findall(task_text):
-        if match in refs or ".." in match or match.startswith(("/","\\")):
+        if match in refs or len(match) > 240 or ".." in match or match.startswith(("/","\\")):
             continue
         if any(part in ("", ".", "..") for part in match.replace("\\", "/").split("/")):
             continue
@@ -101,6 +101,7 @@ def build_schedule_preview(groups: Any) -> dict[str, Any]:
                               "requirement_id": req["requirement_id"], "status": req.get("status"),
                               "text": req.get("text") if type(req.get("text")) is str else "",
                               "dependencies": req.get("depends_on"),
+                              "dependency_refs": req.get("depends_on_refs", []),
                               "has_schedule_claim_field": "schedule_claim" in req,
                               "schedule_claim": req.get("schedule_claim"),
                               "priority_valid": type(priority) is int and 0 <= priority <= 5,
@@ -138,9 +139,28 @@ def build_schedule_preview(groups: Any) -> dict[str, Any]:
                     reasons.append(f"依赖 {dependency} 不在已授权预览中，状态无法核实")
                 elif dep.get("status") != "completed":
                     reasons.append(f"依赖 {dependency} 状态为 {dep.get('status', '未知')}，尚未完成")
+        refs = row["dependency_refs"]
+        if (type(refs) is not list or any(
+                type(ref) is not dict or set(ref) != {"item_id", "requirement_id"}
+                or type(ref.get("item_id")) is not str or not ref["item_id"]
+                or type(ref.get("requirement_id")) is not str or not ref["requirement_id"]
+                for ref in refs)):
+            reasons.append("跨事项依赖信息无效")
+        else:
+            for ref in refs:
+                dep = known.get((row["project_id"], ref["item_id"], ref["requirement_id"]))
+                if dep is None:
+                    reasons.append(f"跨事项依赖 {ref['item_id']}/{ref['requirement_id']} 不在已授权预览中，状态无法核实")
+                elif dep["status"] != "completed":
+                    reasons.append(f"跨事项依赖 {ref['item_id']}/{ref['requirement_id']} 尚未完成")
         candidate = {key: row[key] for key in _CANDIDATE_IDENTITY}
         req_text = row.get("text")
         if reasons:
+            # The UI protocol bounds each blocked row; preserve a truthful total
+            # without turning a long dependency list into an invalid WS frame.
+            if len(reasons) > 32:
+                hidden = len(reasons) - 31
+                reasons = reasons[:31] + [f"另有 {hidden} 条阻塞原因未显示"]
             blocked.append({**candidate, "reasons": reasons})
         else:
             read_targets, write_targets = _suggest_targets(req_text)
@@ -166,7 +186,7 @@ def build_schedule_preview(groups: Any) -> dict[str, Any]:
     blocked.sort(key=ordering)
     limitations = [
         "只读预览；不会启动任务或修改事项状态",
-        "仅基于已授权且有界的项目概况",
+        "仅基于本次提供的已授权项目投影；不完整投影会明确报告",
         "候选不代表运行授权或满足启动门槛；实际启动仍须通过当前运行与需求文本校验",
     ]
     if omissions:
@@ -178,14 +198,9 @@ def build_schedule_preview(groups: Any) -> dict[str, Any]:
 _BATCH_LIMIT = schedule_dispatch_batch_max()
 
 
-def pick_schedule_batch(preview: Any, *, enabled: Any, limit: Any = _BATCH_LIMIT) -> tuple[dict[str, Any], ...]:
-    """Select a small priority-ordered batch only after explicit per-turn opt-in.
-
-    This is a picker, not a queue lease or execution grant. It refuses truncated
-    projections so hidden higher-priority tasks cannot be silently bypassed; the
-    caller must still bind each selected task to a live user turn, obtain the
-    existing confirmations, and CAS-claim each exact source before start.
-    """
+def _pick_schedule_batch(
+    preview: Any, *, enabled: Any, limit: Any, distinct_projects: bool,
+) -> tuple[dict[str, Any], ...]:
     if enabled is not True:
         raise PermissionError("schedule batch picking requires explicit user-turn opt-in")
     if type(limit) is not int or not 1 <= limit <= _BATCH_LIMIT:
@@ -198,10 +213,34 @@ def pick_schedule_batch(preview: Any, *, enabled: Any, limit: Any = _BATCH_LIMIT
     if any(type(row) is not dict or not required <= set(row) or schedule_candidate_identity(row) is None
             for row in candidates):
         raise ValueError("schedule preview candidate shape or priority is invalid")
-    selected = sorted(candidates, key=lambda row: (
-        -row["priority"], row["project_id"], row["item_id"], row["requirement_id"],
-    ))[:limit]
-    identities = [(row["project_id"], row["item_id"], row["requirement_id"]) for row in selected]
+    identities = [(row["project_id"], row["item_id"], row["requirement_id"]) for row in candidates]
     if len(set(identities)) != len(identities):
         raise ValueError("schedule preview contains duplicate task identities")
+    ordered = sorted(candidates, key=lambda row: (
+        -row["priority"], row["project_id"], row["item_id"], row["requirement_id"],
+    ))
+    if distinct_projects:
+        selected = []
+        seen_projects: set[str] = set()
+        for row in ordered:
+            if row["project_id"] in seen_projects:
+                continue
+            seen_projects.add(row["project_id"])
+            selected.append(row)
+            if len(selected) >= limit:
+                break
+    else:
+        selected = ordered[:limit]
     return tuple({key: row[key] for key in _CANDIDATE_IDENTITY} for row in selected)
+
+
+def pick_schedule_batch(preview: Any, *, enabled: Any, limit: Any = _BATCH_LIMIT) -> tuple[dict[str, Any], ...]:
+    """Select the global priority prefix after explicit per-turn opt-in."""
+    return _pick_schedule_batch(preview, enabled=enabled, limit=limit, distinct_projects=False)
+
+
+def pick_distinct_project_schedule_batch(
+    preview: Any, *, enabled: Any, limit: Any = _BATCH_LIMIT,
+) -> tuple[dict[str, Any], ...]:
+    """Select the highest-priority candidate per project after explicit opt-in."""
+    return _pick_schedule_batch(preview, enabled=enabled, limit=limit, distinct_projects=True)

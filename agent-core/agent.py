@@ -1899,7 +1899,7 @@ _BUILTIN_PARAMETERS: dict[str, dict[str, Any]] = {
             },
             "schedule_candidates": {
                 "type": "array", "minItems": 1, "maxItems": 2,
-                "description": "Explicit one-live-turn batch of up to two exact candidates. Every worker task and read/write target must still be provided explicitly; candidate projection supplies identity/priority only.",
+                "description": "Explicit one-live-turn batch of up to six exact candidates. Every worker task and read/write target must still be provided explicitly; candidate projection supplies identity/priority only.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -1942,6 +1942,8 @@ def builtin_parameters(name: str) -> dict[str, Any]:
         raise KeyError(f"unknown builtin tool: {name!r}") from exc
     if name == "run_project_workers":
         parameters["properties"]["workers"]["maxItems"] = _project_worker_batch_size()
+        from project_worker_limits import schedule_dispatch_batch_max
+        parameters["properties"]["schedule_candidates"]["maxItems"] = schedule_dispatch_batch_max()
     return parameters
 
 
@@ -2389,7 +2391,9 @@ class Agent:
     _self_evolution_chat_turn: SelfEvolutionChatTurn | None = field(default=None, repr=False)
     _ordinary_verification: Any = field(default=None, repr=False)
     task_authorization_confirm_fn: Callable[[str], str] | None = field(default=None, repr=False)
-    _project_worker_live_binding: tuple[str, int, Callable[[Session, str, int], bool]] | None = field(
+    # Binding: (run_id, turn_epoch, live_binding_check, expires_at)
+    # expires_at is monotonic time when binding expires (None = no expiry)
+    _project_worker_live_binding: tuple[str, int, Callable[[Session, str, int], bool], float | None] | None = field(
         default=None, repr=False,
     )
     _active_goal_runtime: Any | None = field(default=None, repr=False)
@@ -2491,12 +2495,23 @@ class Agent:
     def bind_project_worker_live_context(
         self, run_id: str, turn_epoch: int,
         live_binding_check: Callable[[Session, str, int], bool],
+        expires_in_seconds: float | None = None,
     ) -> None:
+        """Bind the live context for project workers.
+
+        Args:
+            run_id: Parent run ID
+            turn_epoch: Turn epoch number
+            live_binding_check: Function to verify live binding
+            expires_in_seconds: Optional expiry time in seconds from now (None = no expiry)
+        """
+        import time
         if (type(run_id) is not str or not run_id or type(turn_epoch) is not int
                 or turn_epoch <= 0 or not callable(live_binding_check)):
             self._project_worker_live_binding = None
             return
-        self._project_worker_live_binding = (run_id, turn_epoch, live_binding_check)
+        expires_at = time.monotonic() + expires_in_seconds if expires_in_seconds is not None else None
+        self._project_worker_live_binding = (run_id, turn_epoch, live_binding_check, expires_at)
 
     def bind_project_worker_work_record_context(
         self, store: Any, execution: Any, run_id: str, turn_epoch: int,
@@ -2509,10 +2524,13 @@ class Agent:
         self._project_worker_verification_result = None
         from work_record_settlement import BoundExecution
         live = self._project_worker_live_binding
+        # Handle new 4-tuple format (run_id, turn_epoch, check, expires_at) or old 3-tuple
+        live_run_id, live_turn_epoch = live[:2] if live is not None else (None, None)
         if (
             type(execution) is BoundExecution
             and live is not None
-            and live[:2] == (run_id, turn_epoch)
+            and live_run_id == run_id
+            and live_turn_epoch == turn_epoch
             and execution.session_id == self.session.conversation_id
             and execution.run_id == run_id
             and getattr(store, "_session", None) is self.session
@@ -2524,6 +2542,7 @@ class Agent:
 
     def clear_project_worker_live_context(self, run_id: str, turn_epoch: int) -> None:
         binding = self._project_worker_live_binding
+        # Handle both 3-tuple (old) and 4-tuple (new) formats
         if binding is not None and binding[:2] == (run_id, turn_epoch):
             host = self.project_worker_host
             release = getattr(host, "release_parent_run", None)
@@ -2543,9 +2562,92 @@ class Agent:
 
             clear_work_record_skill_meta(self.session)
 
+    def get_active_workers(self) -> list[dict[str, Any]]:
+        """Get list of active worker reservations.
+
+        Returns a list of dicts with worker info: project_id, task_id,
+        worker_id, reservation_id, status, etc.
+        """
+        host = self.project_worker_host
+        if not hasattr(host, '_reservations'):
+            return []
+        with host._reservation_lock:
+            result = []
+            for reservation_id, (reservation, started) in host._reservations.items():
+                result.append({
+                    'reservation_id': getattr(reservation, 'reservation_id', reservation_id),
+                    'worker_id': getattr(reservation, 'worker_id', None),
+                    'worker_run_id': getattr(reservation, 'worker_run_id', None),
+                    'parent_run_id': getattr(reservation, 'parent_run_id', None),
+                    'turn_epoch': getattr(reservation, 'turn_epoch', None),
+                    'conversation_id': getattr(reservation, 'conversation_id', None),
+                    'project_id': getattr(reservation, 'project_id', None),
+                    'task_id': getattr(reservation, 'task_id', None),
+                    'started': started,
+                })
+            return result
+
+    def cancel_worker(self, project_id: str, task_id: str | None = None) -> str:
+        """Cancel a specific worker by project_id and optionally task_id.
+
+        If task_id is None, cancels all workers for the given project_id.
+
+        Returns status string: 'cancelled', 'not_found', 'already_finished', or 'error'.
+        """
+        host = self.project_worker_host
+        if not hasattr(host, 'cancel_worker'):
+            return 'error'
+        binding = self._project_worker_live_binding
+        if binding is None:
+            return 'not_found'
+
+        run_id, turn_epoch, live_check = binding[:3] if len(binding) >= 3 else (None, None, None)
+        if run_id is None or turn_epoch is None or not callable(live_check):
+            return 'error'
+
+        try:
+            # Find matching reservations
+            matching = []
+            with host._reservation_lock:
+                for res_id, (reservation, started) in host._reservations.items():
+                    if getattr(reservation, 'project_id', None) == project_id:
+                        if task_id is None or getattr(reservation, 'task_id', None) == task_id:
+                            if started:
+                                matching.append((res_id, reservation))
+
+            if not matching:
+                return 'not_found'
+
+            statuses = []
+            for res_id, reservation in matching:
+                # Build cancel target
+                target = ProjectWorkerCancelTarget(
+                    conversation_id=getattr(reservation, 'conversation_id', ''),
+                    parent_run_id=run_id,
+                    turn_epoch=turn_epoch,
+                    project_id=project_id,
+                    item_id=getattr(reservation, 'task_id', ''),  # Using task_id as item_id placeholder
+                    requirement_id=getattr(reservation, 'task_id', ''),
+                    task_id=getattr(reservation, 'task_id', ''),
+                    worker_id=getattr(reservation, 'worker_id', ''),
+                    worker_run_id=getattr(reservation, 'worker_run_id', ''),
+                    reservation_id=res_id,
+                )
+                status = host.cancel_worker(self.session, target)
+                statuses.append(status)
+
+            if any(s == 'signal_set' for s in statuses):
+                return 'cancelled'
+            if all(s == 'already_finished' for s in statuses):
+                return 'already_finished'
+            return 'not_found'
+        except Exception:
+            return 'error'
+
     def _dispatch_project_workers_tool(self, arguments: dict[str, Any]) -> ToolResult:
         from uuid import uuid4
         from project_worker_host import ProjectWorkerHostRequest, _MAX_WORKER_BATCH_SIZE
+        from project_worker_limits import schedule_dispatch_batch_max
 
         def denied(code: str) -> ToolResult:
             return tool_fail("run_project_workers", ToolErrorCode.PERMISSION_DENIED, code)
@@ -2567,7 +2669,7 @@ class Agent:
                                if "schedule_candidate" in arguments
                                else arguments.get("schedule_candidates", []))
         if schedule_claim_requested and (
-                type(schedule_candidates) is not list or not 1 <= len(schedule_candidates) <= 2
+                type(schedule_candidates) is not list or not 1 <= len(schedule_candidates) <= schedule_dispatch_batch_max()
                 or any(type(candidate) is not dict
                        or set(candidate) != {"project_id", "item_id", "requirement_id", "priority"}
                        or any(type(candidate.get(key)) is not str or not candidate[key].strip()
@@ -2576,7 +2678,9 @@ class Agent:
                        for candidate in schedule_candidates)
                 or len({(c["project_id"], c["item_id"], c["requirement_id"])
                         for c in schedule_candidates}) != len(schedule_candidates)):
-            return denied("schedule candidates must name one or two distinct exact project/item/requirement identities")
+            return denied(
+                f"schedule candidates must name one to {schedule_dispatch_batch_max()} distinct exact project/item/requirement identities"
+            )
         if schedule_claim_requested and (worker_items is None or len(worker_items) != len(schedule_candidates)):
             return denied("each schedule candidate requires one explicitly supplied worker task with explicit read/write targets")
         independent_spec = arguments.get("independent_write")
@@ -2605,6 +2709,14 @@ class Agent:
         confirm_fn = getattr(self.executor, "confirm_fn", None)
         if binding is None or host is None or not callable(confirm_fn) or self.cancel_event.is_set():
             return denied("trusted live project-worker host or confirmation bridge is unavailable")
+
+        # Check binding expiry
+        import time
+        if len(binding) >= 4 and binding[3] is not None:
+            if time.monotonic() >= binding[3]:
+                self._project_worker_live_binding = None
+                return denied("project worker binding has expired")
+
         requests = []
         item_keys = {"project_id", "task", "read_targets", "write_targets"}
         for item in worker_items or []:
@@ -2622,7 +2734,10 @@ class Agent:
                 task=item["task"], read_targets=tuple(item["read_targets"]),
                 write_targets=tuple(item["write_targets"]),
             ))
-        run_id, turn_epoch, live_binding_check = binding
+        # Handle both 3-tuple (old) and 4-tuple (new) formats
+        run_id = binding[0]
+        turn_epoch = binding[1]
+        live_binding_check = binding[2] if len(binding) >= 4 else binding[2]
         requested_tests = [item.get("pytest_target") for item in (worker_items or []) if "pytest_target" in item]
         if requested_tests and (len(requests) != 1 or not self._project_worker_work_record_required):
             return denied("pytest target requires one explicitly bound recorded requirement")
@@ -3011,7 +3126,7 @@ class Agent:
                     # source stores. This is identity/priority metadata only; worker task
                     # text and both target lists remain the explicit tool arguments.
                     try:
-                        from work_records_schedule_preview import build_schedule_preview, pick_schedule_batch
+                        from work_records_schedule_preview import build_schedule_preview, pick_distinct_project_schedule_batch
                         schedule_groups = []
                         for project_id, source in authorized_sources.items():
                             source.store.validate_scope()
@@ -3028,18 +3143,18 @@ class Agent:
                                         "text": req.get("text") if type(req.get("text")) is str else "",
                                         "status": req.get("status"),
                                         "depends_on": req.get("depends_on", []),
+                                        "depends_on_refs": req.get("depends_on_refs", []),
                                         "schedule_claim": req.get("schedule_claim"),
                                     } for req in item.get("requirements", [])],
                                 } for item in source_items if type(item) is dict
                                     and item.get("scope") == {"kind": "project", "project_id": project_id}],
                             })
                         schedule_preview = build_schedule_preview(schedule_groups)
-                        # A user-triggered continuation consumes only the next item(s)
-                        # in the complete priority order. One-item requests do not bypass
-                        # a higher-priority ready requirement; two remains the hard live
-                        # batch ceiling. This picker is not authorization: each launch
-                        # still needs the live-turn and per-operation confirmations below.
-                        picked = pick_schedule_batch(
+                        # Select the highest-priority ready item per distinct project,
+                        # matching the workbench batch. Other same-project items remain
+                        # queued; this picker grants no authorization and every launch
+                        # still requires live-turn and per-operation confirmations.
+                        picked = pick_distinct_project_schedule_batch(
                             schedule_preview, enabled=True, limit=len(schedule_candidates),
                         )
                         eligible = picked
@@ -4751,7 +4866,6 @@ class Agent:
         from llm_client import (
             build_chat_messages,
             llm_usage_event,
-            load_config,
             resolve_model_entry,
         )
 
@@ -5329,12 +5443,11 @@ class Agent:
                                     and m["content"] and isinstance(m["content"][0], dict)
                                     and "exact image just generated" in str(m["content"][0].get("text", "")))]
                         working.append({"role": "system", "content": generated_review_notices[-1]})
-                    timeout_sec = int(load_config().timeout_sec)
                     self._emit_turn_event(
                         {
                             "type": "turn.notice",
                             "level": "warn",
-                            "text": f"LLM 请求超时（{timeout_sec}s），本回合已停止。",
+                            "text": "LLM 请求超时，本回合已停止。",
                         }
                     )
                     return ToolLoopSegmentResult(
@@ -5610,6 +5723,38 @@ class Agent:
                 assistant_msg["reasoning_content"] = response.reasoning_content
             self.session.append_message(assistant_msg)
 
+            # A skill body is only visible on the next model request. Reject the
+            # entire mixed batch, including calls before the loader, so none can
+            # execute under stale instructions. Pair every call with a tool result.
+            if len(response.tool_calls) > 1 and any(
+                isinstance(call, dict) and isinstance(call.get("function"), dict)
+                and call["function"].get("name") == "load_workflow_skill"
+                for call in response.tool_calls
+            ):
+                for call in response.tool_calls:
+                    function = call.get("function") if isinstance(call, dict) else None
+                    name = function.get("name", "") if isinstance(function, dict) else ""
+                    self.session.append_message({
+                        "role": "tool",
+                        "tool_call_id": call.get("id", "") if isinstance(call, dict) else "",
+                        "content": to_json(tool_fail(
+                            name, ToolErrorCode.VALIDATION_ERROR,
+                            "load_workflow_skill 必须单独调用；本批次未执行任何工具。请单独加载后根据新上下文重新决定其他调用。",
+                        )),
+                    })
+                if self.cancel_event.is_set():
+                    return ToolLoopSegmentResult(
+                        final_text="", tool_rounds=tool_rounds,
+                        finish_reason=self._interrupt_finish_reason(), exceeded=False,
+                        had_progress=segment_messages_show_progress(self.session.messages, segment_start_index),
+                        qa_soft_reminder_injected=reminder_injected,
+                    )
+                if (qa_soft_reminder and not reminder_injected and max_rounds > 1
+                        and tool_rounds == max_rounds - 1):
+                    self.session.append_message({"role": "user", "content": QA_SOFT_REMINDER_MESSAGE})
+                    reminder_injected = True
+                continue
+
             dynamic_dirty = False
             for tool_call in response.tool_calls:
                 if self.cancel_event.is_set():
@@ -5706,6 +5851,8 @@ class Agent:
                                 video_dispatch_model_setting = self.session.meta.llm_model
                                 video_dispatched = True
                             result = self.executor.run(tool_name, arguments)
+                            if tool_name == "load_workflow_skill" and result.ok:
+                                dynamic_dirty = True
                             if (tool_name == "run_evolved" and result.ok
                                     and isinstance(result.data, dict) and result.data.get("ok") is False):
                                 inner_failure = dict(result.data)
@@ -5971,7 +6118,8 @@ class Agent:
                             word in error_message for word in ("cancelled", "canceled", "timed out", "timeout")
                         )
                     )
-                    if ((failure_code not in blocked_recovery_codes or is_read_only_network_timeout)
+                    if (tool_name != "self_evolution_start"
+                            and (failure_code not in blocked_recovery_codes or is_read_only_network_timeout)
                             and not is_interrupt_failure
                             and not failure_details.get("guard_type") == "exec_circuit"
                             and not getattr(self.executor.session, "segment_failure_budget_hit", False)

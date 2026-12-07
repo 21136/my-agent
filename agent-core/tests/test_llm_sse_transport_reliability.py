@@ -9,7 +9,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 
@@ -58,7 +58,7 @@ class SSETransportReliabilityTests(unittest.TestCase):
             response = client._chat_stream(
                 http, f"http://127.0.0.1:{server.server_port}/chat", {},
                 {"model": "local", "messages": [], "stream": True},
-                StreamHandlers(), "local",
+                StreamHandlers(), "local", timeout,
             )
             return response, time.monotonic() - started
         finally:
@@ -66,6 +66,31 @@ class SSETransportReliabilityTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=1)
+
+    def test_chat_passes_effective_timeout_to_http_and_stream_tracker(self):
+        from llm_client import StreamIncompleteTracker
+
+        cfg = LLMConfig(api_key="local", base_url="http://localhost", model="local",
+                        model_coding="local", timeout_sec=7.0, context_limit_override=None)
+        entry = MagicMock()
+        entry.id = entry.provider_model = "local"
+        entry.resolve_api_key.return_value = "local"
+        entry.chat_completions_url.return_value = "http://localhost/chat"
+        transport = httpx.MockTransport(lambda request: httpx.Response(
+            200, content=b'data: [DONE]\n\n', request=request,
+        ))
+        for override, expected in ((None, 7.0), (0.25, 0.25), (0.0, 0.0)):
+            with self.subTest(override=override):
+                with patch("llm_client.get_registry") as registry, \
+                     patch("llm_client.make_httpx_client", side_effect=lambda **kw: httpx.Client(
+                         transport=transport, timeout=kw["timeout"]
+                     )) as make_client, \
+                     patch("llm_client.StreamIncompleteTracker", wraps=StreamIncompleteTracker) as tracker:
+                    registry.return_value.resolve.return_value = entry
+                    kwargs = {} if override is None else {"timeout_sec": override}
+                    LLMClient(cfg).chat([], model="local", stream=StreamHandlers(), **kwargs)
+                    make_client.assert_called_once_with(timeout=expected)
+                    self.assertEqual(tracker.call_args.kwargs["timeout_sec"], expected)
 
     def test_finished_choice_gets_short_usage_tail_before_silent_socket_returns(self):
         def body(handler):
@@ -106,10 +131,9 @@ class SSETransportReliabilityTests(unittest.TestCase):
             return LLMResponse(model="local", content="complete", tool_calls=[],
                                finish_reason="stop", usage=None, raw={})
 
-        from unittest.mock import patch
         with patch("llm_client._consume_sse_stream", side_effect=complete_then_cancel):
             with self.assertRaises(LLMCancelledError):
-                client._chat_stream(Client(), "http://localhost/chat", {}, {}, StreamHandlers(), "local")
+                client._chat_stream(Client(), "http://localhost/chat", {}, {}, StreamHandlers(), "local", 1.0)
 
     def test_eof_after_visible_content_raises_dedicated_incomplete_error(self):
         def body(handler):

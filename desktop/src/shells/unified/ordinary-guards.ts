@@ -2,6 +2,11 @@
 
 const RAW_SESSION_ID = /\d{8}-[0-9a-f]{8}/i;
 
+export function startupRecoveryNoticeText(code: unknown, text: unknown): string | null {
+  if (code !== "startup_recovery_unresolved" || typeof text !== "string" || !text.trim()) return null;
+  return "检测到上次工作状态待确认；未自动恢复或重新执行，请先核对当前工作。";
+}
+
 export function canRequestProjectDocs(projectId: string | null | undefined): boolean {
   return Boolean((projectId || "").trim());
 }

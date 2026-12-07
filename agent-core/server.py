@@ -929,7 +929,10 @@ class SelfEvolutionChatIntegration:
         experimental = host is self._trusted_experimental_host()
         def register_attempt(identity: Any) -> bool:
             nonlocal registered_identity
-            if not experimental or not callable(self._attempt_registration_fn):
+            # Always attempt registration for both experimental and regular hosts.
+            # For regular hosts, the outbound confirmation callback relies on this
+            # registration to validate worker attempts.
+            if not callable(self._attempt_registration_fn):
                 return False
             try:
                 accepted = self._attempt_registration_fn(identity) is True
@@ -949,7 +952,19 @@ class SelfEvolutionChatIntegration:
                         on_attempt_created=register_attempt,
                     )
             else:
+                # For regular (non-experimental) hosts, we still need to register
+                # the attempt so that outbound confirmation can validate it.
+                # The host.start for regular hosts uses the outbound_request_confirm_fn
+                # from TrustedWorkerCapabilities, which checks _self_evolution_attempts.
                 result = host.start(request, start_request_claim=claim)
+                # After host.start succeeds, register the attempt for outbound confirmation.
+                if result.get("status") == "started":
+                    task_id = result.get("task_id")
+                    if task_id and callable(self._snapshot_provider):
+                        snapshot = self._snapshot_provider(task_id)
+                        if snapshot and hasattr(snapshot, 'identity') and snapshot.identity:
+                            if register_attempt(snapshot.identity):
+                                registered_identity = snapshot.identity
             if type(result) is not dict or result.get("status") not in {"started", "denied", "blocked", "unavailable", "unknown"}:
                 result = {"status": "unknown", "error_code": "host_start_result_invalid"}
         except Exception:
@@ -5790,7 +5805,7 @@ async def _run_line(
                 and not bridge._connection_closed.is_set()
             )
 
-        bind_project_worker_context(captured_run_id, captured_epoch, live_project_worker_binding)
+        bind_project_worker_context(captured_run_id, captured_epoch, live_project_worker_binding, expires_in_seconds=300.0)
     bind_project_worker_record_context = getattr(
         bound_agent, "bind_project_worker_work_record_context", None,
     )
@@ -7921,7 +7936,7 @@ def _bind_live_project_worker_turn(
             and not bridge._connection_closed.is_set()
         )
 
-    bind_project_worker_context(captured_run_id, captured_epoch, live_project_worker_binding)
+    bind_project_worker_context(captured_run_id, captured_epoch, live_project_worker_binding, expires_in_seconds=300.0)
     return captured_run_id, captured_epoch
 
 
@@ -10694,8 +10709,10 @@ class WsSessionHandler:
             turn_started = True
             bridge.lifecycle_conversation_id = repl.session.conversation_id
             run_snapshot = bridge.lifecycle.snapshot()
-            if _bind_live_project_worker_turn(repl, bridge, run_snapshot) is None:
+            live_binding_result = _bind_live_project_worker_turn(repl, bridge, run_snapshot)
+            if live_binding_result is None:
                 raise PermissionError("worker live binding is unavailable")
+            captured_run_id, captured_epoch = live_binding_result
             bridge._turn_busy.set()
             repl.session._ordinary_work_intent = "execute"
             if getattr(repl.session.meta, "turn_mode", "") != "agent":
@@ -10734,9 +10751,7 @@ class WsSessionHandler:
             if turn_started:
                 bound_agent = getattr(repl, "agent", None)
                 if bound_agent is not None and callable(getattr(bound_agent, "clear_project_worker_live_context", None)):
-                    snapshot = bridge.lifecycle.snapshot()
-                    if snapshot is not None:
-                        bound_agent.clear_project_worker_live_context(snapshot.run_id, snapshot.sequence)
+                    bound_agent.clear_project_worker_live_context(captured_run_id, captured_epoch)
                 bridge._turn_busy.clear()
                 bridge.end_turn()
                 if bridge.finish_execution(finish_reason, ok=ok):

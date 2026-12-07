@@ -70,12 +70,17 @@ _CONTINUATION_EXACT = frozenset(
 )
 
 _EXPLICIT_SKILL_PATTERNS = (
+    # A Chinese action alone is not evidence of a Skill (e.g. 使用 HTML).
     re.compile(
-        r"(?:使用|用|按|遵循|走|加载|应用)\s*(?:skill\s*)?([a-z][a-z0-9-]{1,63})\b",
+        r"(?:使用|用|按|遵循|走|加载|应用)\s*skill\s*[:：]?\s*([a-z][a-z0-9-]{1,63})(?![a-z0-9-])",
         re.IGNORECASE,
     ),
-    re.compile(r"\bskill\s*[:：]\s*([a-z][a-z0-9-]{1,63})\b", re.IGNORECASE),
-    re.compile(r"\buse\s+skill\s+([a-z][a-z0-9-]{1,63})\b", re.IGNORECASE),
+    re.compile(
+        r"(?:使用|用|按|遵循|走|加载|应用)\s*([a-z][a-z0-9-]{1,63})(?:\s*(?:技能|skill\b)|(?<=-skill)(?![a-z0-9-]))",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bskill\s*[:：]\s*([a-z][a-z0-9-]{1,63})(?![a-z0-9-])", re.IGNORECASE),
+    re.compile(r"\buse\s+skill\s+([a-z][a-z0-9-]{1,63})(?![a-z0-9-])", re.IGNORECASE),
 )
 
 
@@ -472,8 +477,10 @@ def format_skill_catalog(registry: SkillRegistry, *, scope: SkillScope = "agent"
     ]
     if scope == "agent":
         lines.append(
-            "加载正文：调用工具 load_workflow_skill（参数 skill_id，目录名）；"
-            "display name 有歧义时必须用 skill_id。allowed_tools 不授予权限。"
+            "根据用户任务和目录描述自行判断是否需要 Skill，不要求用户知道或指定名称；"
+            "相关且正文未加载时先单独调用 load_workflow_skill（参数 skill_id，目录名），"
+            "读到正文后再执行依赖该技能的操作；无适用 Skill 时正常继续。"
+            "display name 有歧义时用 skill_id。allowed_tools 不授予权限。"
         )
     for descriptor in descriptors:
         triggers = "、".join(descriptor.triggers[:8]) or "(无触发词)"

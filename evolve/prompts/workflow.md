@@ -2,7 +2,7 @@
 
 ## 整理类 evolved 工具
 
-以下工具经 `run_evolved` 调用（`status=active` 即可，**不**要求先确认 workflow 主题）。先 `dry_run: true` 预览并等待用户确认。`path` 均相对 **workspace**。
+以下工具经 `run_evolved` 调用（`status=active` 即可，**不**要求先确认 workflow 主题）。只读扫描无需等待额外的人工预览确认，但仍须遵循工具自身及 Executor 的确认策略；移动、重命名等修改先用 `dry_run: true` 检查预览，再按 Executor 的风险和确认策略执行，不能自行绕过授权。`path` 均相对 **workspace**。
 细节也可：`read_file evolve/tool-catalog/buckets/organize.md`。
 
 | 工具 | 作用 |

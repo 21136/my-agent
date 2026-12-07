@@ -123,6 +123,78 @@ VERIFY_BODY_MARKER
         self.assertIsNotNone(block)
         self.assertTrue("未找到" in block or "unknown skill" in block)
 
+    def test_ordinary_language_does_not_require_skills(self) -> None:
+        for with_same_named_skills in (False, True):
+            if with_same_named_skills:
+                for name in ("html", "python"):
+                    self._write(
+                        name,
+                        f"""---
+name: {name}
+description: Unrelated workflow.
+triggers: []
+allowed_tools: []
+risk_level: low
+verification: inspect
+version: 1.0.0
+---
+
+BODY_{name}
+""",
+                    )
+                invalidate_skill_index_cache(self.root)
+            for text in ("请使用 HTML 构建页面", "请用 Python 写脚本"):
+                for allow_auto_load in (False, True):
+                    with self.subTest(
+                        same_named_skills=with_same_named_skills, text=text,
+                        allow_auto_load=allow_auto_load,
+                    ):
+                        state, block = prepare_skill_turn(
+                            state=None,
+                            user_text=text,
+                            skills_root=self.root,
+                            scope="agent",
+                            allow_auto_load=allow_auto_load,
+                        )
+                        self.assertIsNone(block)
+                        self.assertFalse(state.explicit_required)
+                        if not allow_auto_load:
+                            self.assertFalse(state.loaded)
+
+    def test_explicit_skill_formats_load_or_block_when_unknown(self) -> None:
+        self._write(
+            "example-skill",
+            """---
+name: example-skill
+description: Explicit workflow.
+triggers: []
+allowed_tools: []
+risk_level: low
+verification: inspect
+version: 1.0.0
+---
+
+EXPLICIT_BODY
+""",
+        )
+        for template in ("请使用 skill {}", "skill: {}", "use skill {}"):
+            with self.subTest(format=template, known=True):
+                state, block = prepare_skill_turn(
+                    state=None, user_text=template.format("example-skill"),
+                    skills_root=self.root, scope="agent", allow_auto_load=False,
+                )
+                self.assertIsNone(block)
+                self.assertIn("example-skill", state.explicit_required)
+                self.assertIn("example-skill", state.loaded)
+            with self.subTest(format=template, known=False):
+                state, block = prepare_skill_turn(
+                    state=None, user_text=template.format("missing-skill"),
+                    skills_root=self.root, scope="agent", allow_auto_load=False,
+                )
+                self.assertIsNotNone(block)
+                self.assertTrue("未找到" in block or "unknown skill" in block)
+                self.assertFalse(state.loaded)
+
     def test_multi_skill_budget(self) -> None:
         for name, trigger in (("skill-a", "alpha"), ("skill-b", "beta")):
             self._write(

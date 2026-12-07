@@ -147,9 +147,9 @@ test("crash reopen GUI: late WS recovery warn, honest labels, cancel after recon
     });
     const work = page.locator("#unified-current-work");
     const body = await work.innerText();
-    assert.match(body, /结果待确认/);
-    assert.match(body, /执行状态待确认/);
-    assert.match(body, /crashed worker task\s*\n\s*结果待确认/);
+    assert.match(body, /结果待你确认/);
+    assert.match(body, /same-process live task\s*\n\s*进行中/);
+    assert.match(body, /crashed worker task\s*\n\s*结果待你确认/);
     assert.doesNotMatch(body, /当前记录版本不可用/);
 
     const queuePanel = await activateQueueSegment(work, page);

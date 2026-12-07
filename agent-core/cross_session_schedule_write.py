@@ -186,13 +186,19 @@ def recover_cross_session_schedule_unknown(
     capability: CrossSessionScheduleWriteCapability, *,
     source_authorization: AuthorizedProjectRecordSource,
 ) -> bool:
-    """Conservatively retain an interrupted claim as unknown; never release it."""
+    """Recognize an already-unknown exact claim without writing the source Session.
+
+    The authorization receipt is read-only and process-local. It cannot prove that
+    a cross-session worker stopped after the parent restarted, so this helper
+    deliberately performs no recovery mutation.
+    """
     with _LOCK:
         issued = _CAPABILITIES.get(capability) if type(capability) is CrossSessionScheduleWriteCapability else None
     if (issued is None or not issued["used"]
             or type(source_authorization) is not AuthorizedProjectRecordSource
             or not _is_issued_authorized_project_record_source(source_authorization)
             or source_authorization.authorization_id != capability.source_authorization_id
+            or source_authorization.conversation_id != capability.parent_session_id
             or source_authorization.store.session_id != capability.source_session_id
             or source_authorization.project_id != capability.project_id):
         return False
@@ -200,13 +206,33 @@ def recover_cross_session_schedule_unknown(
         reader = _reader_for(source_authorization.store)
         reader._validate_scope()
         store = WorkRecordStore(reader._session)
-        store.mark_schedule_claim_unknown(
-            capability.item_id, capability.requirement_id,
-            owner_id=capability.reservation.worker_id,
-            reservation_id=capability.reservation.reservation_id,
-            parent_run_id=capability.reservation.parent_run_id,
-        )
-        return True
+        item = store.get_item(capability.item_id)
+        if (type(item) is not dict
+                or item.get("scope") != {"kind": "project", "project_id": capability.project_id}):
+            return False
+        requirements = item.get("requirements")
+        matches = [row for row in requirements if type(row) is dict
+                   and row.get("requirement_id") == capability.requirement_id] if type(requirements) is list else []
+        if len(matches) != 1:
+            return False
+        requirement = matches[0]
+        claim = requirement.get("schedule_claim")
+        reservation = capability.reservation
+        if (requirement.get("current_run_id") is not None
+                or type(claim) is not dict
+                or requirement.get("text") != capability.requirement_text
+                or any(claim.get(key) != value for key, value in (
+                    ("source_session_id", capability.source_session_id),
+                    ("project_id", capability.project_id),
+                    ("item_id", capability.item_id),
+                    ("requirement_id", capability.requirement_id),
+                    ("owner_id", reservation.worker_id),
+                    ("reservation_id", reservation.reservation_id),
+                    ("parent_run_id", reservation.parent_run_id),
+                ))):
+            return False
+        return (requirement.get("status") == "unknown"
+                and claim.get("state") == "unknown")
     except Exception:
         return False
 

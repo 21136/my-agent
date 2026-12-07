@@ -14,12 +14,13 @@ if str(_AGENT_CORE) not in sys.path:
 
 from paths import AgentPaths, read_agent_state_payload
 from project_api import perform_project_thread_new
-from project_cli import ParsedProjectCommand, confirm_project_plan, run_project_command
+from project_cli import ParsedProjectCommand, bind_project_session, confirm_project_plan, run_project_command
 from project_mode import create_project, normalize_project_id, project_dir
 from project_switch import (
     PROJECT_THREAD_ARCHIVE_KEY,
     read_project_sessions,
     read_project_thread_archive,
+    record_project_session,
     start_new_project_thread,
 )
 from session import create_new, session_history_event
@@ -49,13 +50,12 @@ class ProjectThreadTests(unittest.TestCase):
             shutil.rmtree(self.paths.data / "sessions" / sid, ignore_errors=True)
 
     def _open_project(self, project_id: str | None = None) -> None:
+        """Set up a project-shell session; companion project.open only registers."""
         pid = normalize_project_id(project_id or self.project_id)
-        run_project_command(
-            self.session,
-            self.paths,
-            ParsedProjectCommand(kind="open", project_id=pid),
-            output_fn=lambda _line: None,
-        )
+        bind_project_session(self.session, pid)
+        self.session.meta.active_shell = "project"
+        self.session.save()
+        record_project_session(self.paths, pid, self.session.conversation_id)
         self.assertEqual(self.session.meta.project_id, pid)
 
     def test_read_project_thread_archive_missing_key(self) -> None:

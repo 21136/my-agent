@@ -320,6 +320,7 @@ class SelfEvolutionHost:
         trusted_review_disclosure_fn: Callable[[Mapping[str, object]], ReviewDisclosureDecision] | None = None,
         trusted_selected_review_paths_fn: Callable[[Mapping[str, object]], tuple[str, ...]] | None = None,
         trusted_native_apply_claim_fn: Callable[[object], object] | None = None,
+        allow_initial_enrollment: bool = False,
     ) -> None:
         if type(config) is not SelfEvolutionHostConfig:
             raise ValueError("a fixed SelfEvolutionHostConfig is required")
@@ -390,8 +391,11 @@ class SelfEvolutionHost:
             except StoreError:
                 self._startup_reconciliation_error = "startup_reconciliation_unavailable"
         self._config_identity = self._digest_config()
+        # Test-only hosts may allow initial enrollment; production requires explicit enrollment.
+        self._allow_initial_enrollment = bool(workspace is not None or allow_initial_enrollment)
         self._workspace = workspace or SelfEvolutionWorkspace(
             config.stable_repository, config.trust_root, self._key,
+            allow_initial_enrollment=self._allow_initial_enrollment,
         )
         # Resolve once from trusted Host process configuration; never accept a
         # tool-supplied executable or materializer. Workspace reconstructs the
@@ -2408,8 +2412,18 @@ class SelfEvolutionHost:
             return None, exc.code
         except Exception:
             return None, "candidate_inspection_failed"
-        if record != state.workspace_record:
+        # Only verify critical identity fields, not full record equality.
+        # Metadata changes during tool execution should not invalidate the binding.
+        if record is None:
+            return None, "candidate_inspection_failed"
+        if record.get("candidate_id") != state.workspace_record.get("candidate_id"):
             return None, "candidate_record_changed"
+        if record.get("candidate_kind") != state.workspace_record.get("candidate_kind"):
+            return None, "candidate_record_changed"
+        # For materialized snapshots, verify the candidate path matches.
+        if record.get("candidate_kind") == "materialized_snapshot":
+            if record.get("candidate_path") != state.workspace_record.get("candidate_path"):
+                return None, "candidate_record_changed"
         return record, None
 
     def _resolve_verification_binding(self, task_id: str) -> WorkspaceBinding | None:

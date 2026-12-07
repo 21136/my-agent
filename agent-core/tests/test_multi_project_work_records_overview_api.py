@@ -13,11 +13,17 @@ if str(_CORE) not in sys.path:
 
 from multi_project_work_record_authorization import authorize_project_record_sources
 from multi_project_work_record_bindings import AuthorizedProjectRecordSource
-from multi_project_work_records_overview_api import query_authorized_project_records_overview
+from multi_project_work_records_overview_api import (
+    _MAX_PREVIEW_BLOCKED,
+    _MAX_PREVIEW_CANDIDATES,
+    _schedule_requirement_projection,
+    query_authorized_project_records_overview,
+)
 from paths import AgentPaths
 from project_switch import record_project_session
 from session import Session, SessionMeta, create_new
 from work_records import WorkRecordStore
+from work_records_schedule_preview import build_schedule_preview, pick_schedule_batch
 
 
 def _fixture(root: Path):
@@ -79,6 +85,26 @@ def test_structured_multi_project_overview_requires_host_receipts_and_filters_ex
         assert group["items"][0]["requirements"][0]["requirement_id"] == requirement["requirement_id"]
         assert group["items"][0]["current_results"][0]["read_status"] == "unknown"
         assert group["items"][0]["requirements"][0]["text"] == f"change {project_id}"
+
+
+def test_schedule_preview_respects_cross_item_dependencies_from_source(tmp_path):
+    parent, projects = _fixture(tmp_path)
+    project_id, source_session, _item, _requirement = projects[0]
+    store = WorkRecordStore(source_session)
+    scope = {"kind": "project", "project_id": project_id}
+    prerequisite = store.create_item(title="prerequisite", scope=scope)
+    target = store.create_item(title="target", scope=scope)
+    prereq = store.add_requirement(prerequisite["item_id"], "finish prerequisite", event_id="prereq")
+    dependent = store.add_requirement(target["item_id"], "change target", event_id="dependent")
+    store.set_requirement_control(target["item_id"], dependent["requirement_id"],
+        action="set_dependencies", expected_status="pending", event_id="deps", idempotency_key="deps",
+        depends_on_refs=[{"item_id": prerequisite["item_id"], "requirement_id": prereq["requirement_id"]}])
+    sources = authorize_project_record_sources(parent, [project_id], confirm_fn=lambda *_: "y", cancel_event=Event())
+    result = query_authorized_project_records_overview(parent, [project_id], sources, cancel_event=Event())
+    preview = result["schedule_preview"]
+    assert dependent["requirement_id"] not in [row["requirement_id"] for row in preview["candidates"]]
+    blocked = next(row for row in preview["blocked"] if row["requirement_id"] == dependent["requirement_id"])
+    assert any("跨事项依赖" in reason for reason in blocked["reasons"])
 
 
 def test_authorized_requirement_history_pages_are_bounded_and_revision_bound(tmp_path):
@@ -277,3 +303,206 @@ def test_selected_projects_history_is_one_merged_revision_bound_page(tmp_path):
         history_page_size=1,
     )
     assert stale["state"] == "error" and stale.get("history", []) == []
+
+
+def _uncertain_item(store: WorkRecordStore, project_id: str, index: int) -> dict:
+    scope = {"kind": "project", "project_id": project_id}
+    item = store.create_item(title=f"uncertain {index}", scope=scope)
+    requirement = store.add_requirement(item["item_id"], f"uncertain {index}", event_id=f"uncertain-{index}")
+    store.begin_requirement_run(item["item_id"], requirement["requirement_id"],
+                                run_id=f"uncertain-run-{index}", expected_current_run_id=None)
+    store.record_result_if_current_run(
+        item["item_id"], requirement["requirement_id"], run_id=f"uncertain-run-{index}",
+        result_id=f"uncertain-result-{index}", status="unknown", summary="synthetic uncertainty",
+        verification={"status": "not_verified"},
+    )
+    return item
+
+
+def test_truncated_display_still_previews_hidden_high_priority_item_from_full_snapshot(tmp_path):
+    parent, projects = _fixture(tmp_path)
+    project_id, source_session, _item, _requirement = projects[0]
+    store = WorkRecordStore(source_session)
+    scope = {"kind": "project", "project_id": project_id}
+    # The fixture already has one uncertain item; four more fill the visible
+    # five-item page so the pending high-priority item is display-truncated.
+    for index in range(4):
+        _uncertain_item(store, project_id, index)
+    hidden_item = store.create_item(title="hidden high priority", scope=scope)
+    store.set_item_priority(hidden_item["item_id"], 5, event_id="hidden-priority", idempotency_key="hidden-priority")
+    hidden = store.add_requirement(hidden_item["item_id"], "hidden high priority task", event_id="hidden-priority-task")
+    # A ready item in an unselected project must never enter this preview.
+    _other_id, other_source, _other_item, _other_requirement = projects[1]
+    other_store = WorkRecordStore(other_source)
+    other = other_store.create_item(title="unselected ready", scope={"kind": "project", "project_id": _other_id})
+    other_store.add_requirement(other["item_id"], "unselected ready task", event_id="unselected-ready")
+
+    sources = authorize_project_record_sources(parent, [project_id], confirm_fn=lambda *_: "y", cancel_event=Event())
+    result = query_authorized_project_records_overview(parent, [project_id], sources, cancel_event=Event())
+
+    group = next(group for group in result["groups"] if group["id"] == project_id)
+    assert group["omitted_item_count"] == 1
+    displayed_item_ids = {item["item_id"] for item in group["items"]}
+    assert hidden_item["item_id"] not in displayed_item_ids
+    preview = result["schedule_preview"]
+    assert [row["requirement_id"] for row in preview["candidates"]] == [hidden["requirement_id"]]
+    assert preview["candidates"][0]["priority"] == 5
+    assert all(row["project_id"] == project_id for row in preview["candidates"])
+    assert preview["omissions"] == []
+    assert any("仅覆盖本次所选项目" in text for text in preview["limitations"])
+
+
+def test_truncated_display_resolves_hidden_cross_item_dependency_from_full_snapshot(tmp_path):
+    parent, projects = _fixture(tmp_path)
+    project_id, source_session, _item, _requirement = projects[0]
+    store = WorkRecordStore(source_session)
+    scope = {"kind": "project", "project_id": project_id}
+    dependency_item = store.create_item(title="dependency item", scope=scope)
+    for index in range(5):
+        filler = store.add_requirement(dependency_item["item_id"], f"queued filler {index}",
+                                       event_id=f"queued-filler-{index}")
+        store.set_requirement_control(
+            dependency_item["item_id"], filler["requirement_id"], action="queue", expected_status="pending",
+            event_id=f"queue-filler-{index}", idempotency_key=f"queue-filler-{index}",
+        )
+    prerequisite = store.add_requirement(dependency_item["item_id"], "hidden prerequisite", event_id="hidden-prereq")
+    dependent = store.add_requirement(dependency_item["item_id"], "hidden dependency target", event_id="hidden-dependent")
+    store.set_requirement_control(
+        dependency_item["item_id"], dependent["requirement_id"], action="queue", expected_status="pending",
+        event_id="queue-dependent", idempotency_key="queue-dependent",
+        depends_on_refs=[{"item_id": dependency_item["item_id"], "requirement_id": prerequisite["requirement_id"]}],
+    )
+    sources = authorize_project_record_sources(parent, [project_id], confirm_fn=lambda *_: "y", cancel_event=Event())
+    result = query_authorized_project_records_overview(parent, [project_id], sources, cancel_event=Event())
+
+    group = next(group for group in result["groups"] if group["id"] == project_id)
+    displayed_item = next(item for item in group["items"] if item["item_id"] == dependency_item["item_id"])
+    # Requirement pagination keeps the six queued rows and hides the pending
+    # prerequisite, so the display groups no longer contain the dependency.
+    assert displayed_item["omitted_requirement_count"] == 1
+    displayed_requirement_ids = {row["requirement_id"] for row in displayed_item["requirements"]}
+    assert prerequisite["requirement_id"] not in displayed_requirement_ids
+    assert dependent["requirement_id"] in displayed_requirement_ids
+
+    preview = result["schedule_preview"]
+    assert dependent["requirement_id"] not in [row["requirement_id"] for row in preview["candidates"]]
+    blocked = next(row for row in preview["blocked"] if row["requirement_id"] == dependent["requirement_id"])
+    assert any("尚未完成" in reason for reason in blocked["reasons"])
+    # The full scheduling projection resolves the hidden prerequisite instead of
+    # pretending the dependency is outside the authorized preview.
+    assert not any("不在已授权预览中" in reason for reason in blocked["reasons"])
+
+
+def test_hidden_claimed_requirement_never_becomes_a_candidate_or_leaks_claim_identities(tmp_path):
+    parent, projects = _fixture(tmp_path)
+    project_id, source_session, _item, _requirement = projects[0]
+    store = WorkRecordStore(source_session)
+    scope = {"kind": "project", "project_id": project_id}
+    for index in range(4):
+        _uncertain_item(store, project_id, index)
+    claimed_item = store.create_item(title="hidden claimed", scope=scope)
+    store.set_item_priority(claimed_item["item_id"], 5, event_id="claimed-priority", idempotency_key="claimed-priority")
+    claimed = store.add_requirement(claimed_item["item_id"], "hidden claimed task", event_id="claimed-task")
+    revision = store.with_locked_data(lambda data: data["revision"])
+    store.claim_scheduled_requirement(
+        project_id, claimed_item["item_id"], claimed["requirement_id"],
+        expected_revision=revision, owner_id="secret-owner-id",
+        reservation_id="secret-reservation-id", parent_run_id="secret-parent-run-id",
+    )
+    revision_after_claim = store.with_locked_data(lambda data: data["revision"])
+
+    sources = authorize_project_record_sources(parent, [project_id], confirm_fn=lambda *_: "y", cancel_event=Event())
+    result = query_authorized_project_records_overview(parent, [project_id], sources, cancel_event=Event())
+
+    group = next(group for group in result["groups"] if group["id"] == project_id)
+    assert claimed_item["item_id"] not in {item["item_id"] for item in group["items"]}
+    preview = result["schedule_preview"]
+    assert claimed["requirement_id"] not in [row["requirement_id"] for row in preview["candidates"]]
+    blocked = next(row for row in preview["blocked"] if row["requirement_id"] == claimed["requirement_id"])
+    assert any("claim" in reason for reason in blocked["reasons"])
+    serialized = json.dumps({"groups": result["groups"], "schedule_preview": preview}, ensure_ascii=False)
+    for secret in ("secret-owner-id", "secret-reservation-id", "secret-parent-run-id"):
+        assert secret not in serialized
+    # Read-only: the overview must not inspect, release or rewrite the claim.
+    assert store.with_locked_data(lambda data: data["revision"]) == revision_after_claim
+    read_back = store.with_locked_data(lambda data: [
+        requirement for item in data["items"] if item["item_id"] == claimed_item["item_id"]
+        for requirement in item["requirements"] if requirement["requirement_id"] == claimed["requirement_id"]
+    ])
+    assert len(read_back) == 1 and read_back[0]["schedule_claim"]["state"] == "claimed"
+
+
+def test_schedule_projection_keeps_null_schedule_claim_unclaimed():
+    base = {"requirement_id": "requirement-1", "text": "ready task", "status": "pending",
+            "depends_on": [], "depends_on_refs": []}
+    # Real store rows may carry the field with a JSON null; that must not be
+    # mistaken for an unknown persisted claim and block every normal item.
+    assert _schedule_requirement_projection({**base, "schedule_claim": None})["schedule_claim"] is None
+    assert _schedule_requirement_projection(base)["schedule_claim"] is None
+    claimed = _schedule_requirement_projection({
+        **base, "schedule_claim": {"state": "claimed", "owner_id": "private-owner",
+                                   "reservation_id": "private-reservation"},
+    })
+    assert claimed["schedule_claim"] == {"state": "claimed"}
+    assert "private-owner" not in json.dumps(claimed) and "private-reservation" not in json.dumps(claimed)
+    preview = build_schedule_preview([{
+        "kind": "project", "id": "project-alpha", "omitted_item_count": 0,
+        "items": [{"item_id": "item-1", "priority": 3, "omitted_requirement_count": 0,
+                   "requirements": [{**base, "schedule_claim": None}]}],
+    }])
+    assert [row["requirement_id"] for row in preview["candidates"]] == ["requirement-1"]
+
+
+def test_schedule_preview_output_is_bounded_and_discloses_candidate_truncation(tmp_path):
+    parent, projects = _fixture(tmp_path)
+    project_id, source_session, _item, _requirement = projects[0]
+    store = WorkRecordStore(source_session)
+    scope = {"kind": "project", "project_id": project_id}
+    for index in range(_MAX_PREVIEW_CANDIDATES + 3):
+        item = store.create_item(title=f"ready {index}", scope=scope)
+        store.add_requirement(item["item_id"], f"ready task {index}", event_id=f"ready-{index}")
+    sources = authorize_project_record_sources(parent, [project_id], confirm_fn=lambda *_: "y", cancel_event=Event())
+    result = query_authorized_project_records_overview(parent, [project_id], sources, cancel_event=Event())
+
+    preview = result["schedule_preview"]
+    # Large same-project backlogs no longer block the entire selected project:
+    # one highest-priority head remains runnable and the rest stay queued.
+    assert len(preview["candidates"]) == 1
+    assert preview["candidates"][0]["project_id"] == project_id
+    assert preview["omissions"] == []
+    assert any("每个所选项目的最高优先级候选" in text for text in preview["limitations"])
+
+
+def test_schedule_preview_blocked_rows_are_bounded_and_disclose_truncation(tmp_path):
+    parent, projects = _fixture(tmp_path)
+    project_id, source_session, _item, _requirement = projects[0]
+    store = WorkRecordStore(source_session)
+    scope = {"kind": "project", "project_id": project_id}
+    total = _MAX_PREVIEW_BLOCKED + 7
+    for index in range(total):
+        item = store.create_item(title=f"oversized {index}", scope=scope)
+        store.add_requirement(item["item_id"], "x" * 1300, event_id=f"oversized-{index}")
+    sources = authorize_project_record_sources(parent, [project_id], confirm_fn=lambda *_: "y", cancel_event=Event())
+    result = query_authorized_project_records_overview(parent, [project_id], sources, cancel_event=Event())
+
+    preview = result["schedule_preview"]
+    assert preview["candidates"] == []
+    assert len(preview["blocked"]) == _MAX_PREVIEW_BLOCKED
+    assert any("已截断" in text and "另有 7 行未显示" in text for text in preview["limitations"])
+
+
+def test_schedule_preview_stays_limited_to_the_selected_projects(tmp_path):
+    parent, projects = _fixture(tmp_path)
+    for project_id, source_session, _item, _requirement in projects:
+        store = WorkRecordStore(source_session)
+        item = store.create_item(title=f"ready {project_id}", scope={"kind": "project", "project_id": project_id})
+        store.add_requirement(item["item_id"], f"ready task {project_id}", event_id=f"ready-{project_id}")
+    selected = projects[0][0]
+    sources = authorize_project_record_sources(parent, [selected], confirm_fn=lambda *_: "y", cancel_event=Event())
+    result = query_authorized_project_records_overview(parent, [selected], sources, cancel_event=Event())
+
+    assert [group["id"] for group in result["groups"]] == [selected]
+    preview = result["schedule_preview"]
+    assert preview["candidates"] and all(row["project_id"] == selected for row in preview["candidates"])
+    assert all(row["project_id"] == selected for row in preview["blocked"])
+    assert any(selected in text and "仅覆盖本次所选项目" in text for text in preview["limitations"])

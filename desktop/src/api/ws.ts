@@ -87,6 +87,8 @@ export type ExecutionStateName =
   | "paused"
   | "failed";
 
+export type RecoveryNoticeCode = "startup_recovery_unresolved";
+
 export interface ProjectArtifactSummary {
   path: string;
   role: string;
@@ -164,6 +166,9 @@ export type WorkCardResultViewEvent = { type: "work-card.result.view.done"; stat
 export type WorkRecordControlAction = "set_dependencies" | "queue" | "wait_confirmation" | "release_confirmation" | "stop" | "continue" | "cancel_execution" | "revise_requirement" | "set_priority" | "copy_requirement_to_new_item" | "merge_independent_item" | "inspect_unknown_claim";
 export type WorkRecordControlDoneEvent = { type: "work-record.control.done"; session_id: string; request_id: string; item_id: string; project_id?: string; requirement_id?: string; action: WorkRecordControlAction; status: "applied" | "rejected"; message: string };
 export type WorkRecordScheduleDispatchDoneEvent = { type: "work-records.schedule.dispatch.done"; session_id: string; request_id: string; status: "applied" | "rejected"; message: string; tool_ok?: boolean; workers?: unknown[] | null };
+export type ProjectItemDetailRequirement = { id: string; text: string; status: string; dependencies: string[]; claim: { state: "claimed" | "unknown" } | null };
+export type ProjectItemDetail = { item_id: string; title: string; priority: number; status: string; requirement_count: number; requirements: ProjectItemDetailRequirement[]; omitted_requirement_count: number; current_results: Array<{ requirement_id: string; result_id: string; status: string; summary: string }> };
+export type ProjectItemsPageResultEvent = { type: "work-records.project-items.result"; session_id: string; request_id: string; project_id: string; status: "ok" | "error"; page: { scope: "project_item_page_v1"; project_id: string; source_session_id: string; revision: number; items: ProjectItemDetail[]; offset: number; total: number; has_more: boolean; next_cursor: string | null } | null; reason: string; };
 export type OverviewResultState = "no_records" | "visible" | "collapsed" | "cancelled" | "error" | "expired";
 export type OverviewReadStatus = "viewed" | "unread" | "unknown";
 export type WorkRecordsOverviewPageFacts = { kind: "items" | "requirements"; group_kind: "project" | "independent" | "linked_source_snapshot"; group_id: string; item_id: string | null; offset: number; total: number; has_more: boolean; next_cursor: string | null };
@@ -272,6 +277,7 @@ export type ServerEvent =
   | AutoRecognitionStateEvent
   | WorkRecordControlDoneEvent
   | WorkRecordScheduleDispatchDoneEvent
+  | ProjectItemsPageResultEvent
   | GoalStateEvent
   | SelfEvolutionSnapshotEvent
   | SelfEvolutionUpdateEvent
@@ -374,6 +380,8 @@ export type ServerEvent =
       level?: "info" | "warn";
       text: string;
       run_id?: string;
+      code?: RecoveryNoticeCode;
+      session_id?: string;
     }
   | { type: "checker.verdict"; tool_name: string; verdict: "pass" | "fail" | "warn" }
   | { type: "turn.end"; ok: boolean; finish_reason: string; run_id?: string }
@@ -402,7 +410,7 @@ export type ServerEvent =
   | { type: "assistant.delta"; text: string; run_id?: string }
   | { type: "assistant.done"; text: string; run_id?: string; finish_reason?: string }
   | { type: "reasoning.delta"; text: string; run_id?: string }
-  | { type: "notice"; text: string }
+  | { type: "notice"; text: string; code?: RecoveryNoticeCode; session_id?: string }
   | { type: "work-record.post-turn.result"; session_id: string; request_id: string; outcome: "recorded" | "already_recorded" | "not_recorded" | "append_not_allowed" | "uncertain"; message?: string }
   | { type: "error"; message: string }
   | { type: "confirm.request"; request_id: string; preview: string; allow_approve_all: boolean; run_id?: string; confirm_kind?: "work_record_post_turn" | "external_handoff_review"; confirm_subtype?: "work_record_reply_excerpt" | "work_record_auto_candidate" | "project_worker_requirement_verification"; work_record_candidate?: unknown; project_worker_verification?: unknown; session_id?: string }
@@ -1179,7 +1187,8 @@ export class AgentWsClient {
   private linkedItemCopyIdentities = new Map<string, { projectId: string; itemId: string }>();
   private linkedProjectSessionCopyIdentities = new Map<string, { projectId: string; mappingClaim: "not_asserted" }>();
   private receiptBacklogSignature = "";
-  private overviewPending = new Map<string, string>();
+  private overviewPending = new Map<string, { sessionId: string; projectIds?: string[] }>();
+  private projectItemsPending = new Map<string, { sessionId: string; projectId: string; pageSize: number }>();
   private workRecordControlPending = new Map<string, { sessionId: string; itemId: string; projectId: string; requirementId: string; action: WorkRecordControlAction }>();
   private scheduleDispatchPending = new Map<string, { sessionId: string }>();
   private destroyed = false;
@@ -1280,6 +1289,7 @@ export class AgentWsClient {
     this.cardRetired.clear();
     this.cardProjectId = null;
     this.overviewPending.clear();
+    this.projectItemsPending.clear();
     this.workRecordControlPending.clear();
     this.scheduleDispatchPending.clear();
     const url = `ws://${this.host}:${this.port}`;
@@ -1399,6 +1409,8 @@ export class AgentWsClient {
             if (!this.acceptScheduleDispatchDone(data)) return;
           } else if (data.type === "work-records.overview.result") {
             if (!this.acceptWorkRecordsOverviewResult(data)) return;
+          } else if (data.type === "work-records.project-items.result") {
+            if (!this.acceptProjectItemsPageResult(data)) return;
           } else if (data.type === "work-card.present") {
             if (!this.acceptWorkCardPresent(data)) return;
           } else if (typeof data.type === "string" && data.type.startsWith("work-card.") && !this.acceptCardEvent(data)) return;
@@ -1430,6 +1442,7 @@ export class AgentWsClient {
       this.cardRetired.clear();
       this.cardProjectId = null;
       this.overviewPending.clear();
+    this.projectItemsPending.clear();
     this.workRecordControlPending.clear();
     this.scheduleDispatchPending.clear();
       settle(new Error("WebSocket closed before connection opened"));
@@ -1674,6 +1687,81 @@ export class AgentWsClient {
     return true;
   }
 
+  queryProjectItemsPage(options: { projectId: string; cursor?: string; pageSize?: number }): string {
+    if (!cardObject(options) || Object.keys(options).some(key => !["projectId", "cursor", "pageSize"].includes(key))
+        || !nonempty(options.projectId) || options.projectId.length > 128
+        || (options.cursor !== undefined && (!nonempty(options.cursor) || options.cursor.length > 2048))
+        || (options.pageSize !== undefined && (!Number.isInteger(options.pageSize) || options.pageSize < 1 || options.pageSize > 20))) {
+      throw new Error("invalid project item page request");
+    }
+    if (!this.currentConversationId) throw new Error("project item page requires a current session banner");
+    const requestId = crypto.randomUUID();
+    if (!WORK_CARD_UUID.test(requestId) || this.projectItemsPending.has(requestId)) throw new Error("invalid or reused project item page request UUID");
+    const sessionId = this.currentConversationId;
+    const pageSize = options.pageSize ?? 5;
+    this.projectItemsPending.set(requestId, { sessionId, projectId: options.projectId, pageSize });
+    try {
+      this.send({type:"work-records.project-items.query",session_id:sessionId,request_id:requestId,
+        project_id:options.projectId,page_size:pageSize,...(options.cursor===undefined?{}:{cursor:options.cursor})});
+    } catch (error) { this.projectItemsPending.delete(requestId); throw error; }
+    return requestId;
+  }
+
+  private acceptProjectItemsPageResult(value: unknown): value is ProjectItemsPageResultEvent {
+    if (!cardObject(value) || value.type !== "work-records.project-items.result"
+        || typeof value.request_id !== "string" || !WORK_CARD_UUID.test(value.request_id)) return false;
+    const pending = this.projectItemsPending.get(value.request_id);
+    const correlated = !!pending && pending.sessionId === this.currentConversationId && value.session_id === pending.sessionId;
+    const validEnvelope = !!pending && correlated && value.project_id === pending.projectId
+        && ["ok", "error"].includes(String(value.status)) && typeof value.reason === "string";
+    let validPage = false;
+    if (validEnvelope && value.status === "error") validPage = value.page === null
+      && Object.keys(value).every(key => ["type", "session_id", "request_id", "project_id", "status", "page", "reason"].includes(key));
+    else if (validEnvelope) {
+      const page=value.page;
+      const validRequirement = (row: unknown): boolean => cardObject(row)
+        && exactCardKeys(row, ["id", "text", "status", "dependencies", "claim"])
+        && nonempty(row.id) && row.id.length <= 256 && typeof row.text === "string"
+        && new TextEncoder().encode(row.text).length <= 4096 && typeof row.status === "string" && row.status.length <= 64
+        && Array.isArray(row.dependencies) && row.dependencies.length <= 64
+        && row.dependencies.every(dep => nonempty(dep) && dep.length <= 256)
+        && (row.claim === null || (cardObject(row.claim) && exactCardKeys(row.claim, ["state"])
+          && ["claimed", "unknown"].includes(String(row.claim.state))));
+      const validItem = (item: unknown): boolean => cardObject(item)
+        && exactCardKeys(item, ["item_id", "title", "priority", "status", "requirement_count", "requirements", "omitted_requirement_count", "current_results"])
+        && nonempty(item.item_id) && item.item_id.length <= 256 && typeof item.title === "string"
+        && new TextEncoder().encode(item.title).length <= 4096 && Number.isInteger(item.priority)
+        && Number(item.priority) >= 0 && Number(item.priority) <= 5 && typeof item.status === "string"
+        && item.status.length <= 64 && nonnegative(item.requirement_count) && item.requirement_count <= 500
+        && Array.isArray(item.requirements) && item.requirements.length <= 20
+        && nonnegative(item.omitted_requirement_count)
+        && item.requirement_count === item.requirements.length + item.omitted_requirement_count
+        && Array.isArray(item.current_results) && item.current_results.length <= item.requirements.length
+        && item.requirements.every(validRequirement)
+        && new Set(item.requirements.map(row => cardObject(row) ? row.id : "")).size === item.requirements.length
+        && item.current_results.every(row => cardObject(row)
+          && exactCardKeys(row, ["requirement_id", "result_id", "status", "summary"])
+          && nonempty(row.requirement_id) && row.requirement_id.length <= 256
+          && nonempty(row.result_id) && row.result_id.length <= 256 && typeof row.status === "string"
+          && row.status.length <= 64 && typeof row.summary === "string" && new TextEncoder().encode(row.summary).length <= 4096);
+      validPage = cardObject(page) && exactCardKeys(page, ["scope", "project_id", "source_session_id", "revision", "items", "offset", "total", "has_more", "next_cursor"])
+          && page.scope==="project_item_page_v1" && page.project_id===pending.projectId
+          && nonempty(page.source_session_id) && page.source_session_id.length <= 128
+          && nonnegative(page.revision) && nonnegative(page.offset) && nonnegative(page.total)
+          && Array.isArray(page.items) && page.items.length<=pending.pageSize && page.offset + page.items.length <= page.total
+          && (page.has_more === (page.offset + page.items.length < page.total)) && typeof page.has_more==="boolean"
+          && (page.has_more ? nonempty(page.next_cursor) && page.next_cursor.length <= 2048 : page.next_cursor===null)
+          && page.items.every(validItem)
+          && Object.keys(value).every(key => ["type", "session_id", "request_id", "project_id", "status", "page", "reason"].includes(key));
+    }
+    if (validPage) { this.projectItemsPending.delete(value.request_id); return true; }
+    if (correlated && pending) {
+      this.projectItemsPending.delete(value.request_id);
+      for (const handler of this.handlers) handler({ ...(value as ProjectItemsPageResultEvent), status: "error", page: null, reason: "client_rejected_invalid_result" });
+    }
+    return false;
+  }
+
   queryWorkRecordsOverview(options: { cursor?: string; pageSize?: number; detailPaging?: boolean; projectIds?: string[]; history?: { projectId: string; itemId: string; requirementId: string; cursor?: string }; mergedHistory?: { cursor?: string } } = {}): string {
     if (!cardObject(options) || Object.keys(options).some(key => !["cursor", "pageSize", "detailPaging", "projectIds", "history", "mergedHistory"].includes(key))) throw new Error("invalid work-records overview options");
     if (options.history && (!options.projectIds?.includes(options.history.projectId) || !nonempty(options.history.itemId)
@@ -1693,7 +1781,7 @@ export class AgentWsClient {
     const requestId = crypto.randomUUID();
     if (!WORK_CARD_UUID.test(requestId) || this.overviewPending.has(requestId)) throw new Error("invalid or reused work-records overview request UUID");
     const sessionId = this.currentConversationId;
-    this.overviewPending.set(requestId, sessionId);
+    this.overviewPending.set(requestId, { sessionId, projectIds: options.projectIds?.slice() });
     try {
       this.send({ type: "work-records.overview.query", session_id: sessionId, request_id: requestId,
         ...(options.cursor === undefined ? {} : { cursor: options.cursor }), page_size: pageSize,
@@ -1732,10 +1820,65 @@ export class AgentWsClient {
   }
 
   private acceptWorkRecordsOverviewResult(event: unknown): event is WorkRecordsOverviewResultEvent {
+    if (!cardObject(event) || event.type !== "work-records.overview.result") return false;
+    const requestId = typeof event.request_id === "string" ? event.request_id : null;
+    const pending = requestId === null ? undefined : this.overviewPending.get(requestId);
+    // Only a frame bound to this client's pending request for the same live
+    // session may settle it. Unrelated stale or spoofed frames are ignored so
+    // the genuine reply can still arrive.
+    const correlated = !!pending && pending.sessionId === this.currentConversationId
+      && event.session_id === pending.sessionId;
+    if (this.validateWorkRecordsOverviewResult(event)) return true;
+    if (!correlated || requestId === null) return false;
+    // The reply bound to this request/session is invalid. Accepting any part of
+    // it would surface forged data, and ignoring it would leave the shell's
+    // pending request (and its same-session queue) blocked forever. Fail closed
+    // with a local, fully canonical terminal event instead.
+    this.failCorrelatedWorkRecordsOverviewRequest(requestId);
+    return false;
+  }
+
+  /** Locally settle a pending overview request whose sole correlated reply was invalid. */
+  private failCorrelatedWorkRecordsOverviewRequest(requestId: string): void {
+    const pending = this.overviewPending.get(requestId);
+    if (!pending || pending.sessionId !== this.currentConversationId) return;
+    this.overviewPending.delete(requestId);
+    const failure: WorkRecordsOverviewResultEvent = {
+      type: "work-records.overview.result",
+      session_id: pending.sessionId,
+      request_id: requestId,
+      state: "error",
+      reason: "invalid_result",
+      groups: [],
+      unread_important_results: [],
+      unread_status: "unknown",
+      visibility_limitations: ["client_rejected_invalid_result"],
+      visibility_counts: { visible_groups: 0, visible_items: 0, collapsed_groups: 0, collapsed_items: 0,
+        attention_visible_items: 0, attention_visible_groups: 0 },
+      snapshot_id: null,
+      page: { page_size: 6, offset: 0, total_groups: 0, total_visible_groups: 0, total_visible_items: 0,
+        total_collapsed_groups: 0, total_collapsed_items: 0, has_more: false, next_cursor: null },
+    };
+    if (pending.projectIds !== undefined) {
+      failure.aggregation_scope = "selected_project_sessions";
+      failure.selected_project_ids = pending.projectIds.slice();
+    }
+    for (const handler of this.handlers) handler(failure);
+  }
+
+  private validateWorkRecordsOverviewResult(event: Record<string, unknown>): event is WorkRecordsOverviewResultEvent {
     if (cardObject(event) && event.type === "work-records.overview.result"
       && ["error", "cancelled", "expired"].includes(String(event.state))) {
       // Invalid terminal-shaped data must not fall through and be accepted as a successful projection.
       return this.acceptOverviewTerminalFailure(event);
+    }
+    if (cardObject(event) && event.type === "work-records.overview.result" && typeof event.request_id === "string") {
+      const selected = this.overviewPending.get(event.request_id)?.projectIds as string[] | undefined;
+      if (selected) {
+        if (event.aggregation_scope !== "selected_project_sessions" || !stringArray(event.selected_project_ids)
+          || event.selected_project_ids.length !== selected.length
+          || selected.some(id => !(event.selected_project_ids as string[]).includes(id))) return false;
+      } else if (event.aggregation_scope !== undefined || event.selected_project_ids !== undefined) return false;
     }
     if (cardObject(event) && event.type === "work-records.overview.result" && event.history_page !== undefined) {
       const page = event.history_page;
@@ -1745,7 +1888,7 @@ export class AgentWsClient {
       const selectedProjectIds = event.selected_project_ids;
       if (event.history_scope === "selected_projects_history") {
         if (typeof event.request_id !== "string" || !WORK_CARD_UUID.test(event.request_id)
-          || event.session_id !== this.currentConversationId || this.overviewPending.get(event.request_id) !== event.session_id
+          || event.session_id !== this.currentConversationId || this.overviewPending.get(event.request_id)?.sessionId !== event.session_id
           || event.aggregation_scope !== "selected_project_sessions" || !stringArray(selectedProjectIds)
           || !["visible", "no_records"].includes(String(event.state)) || !Array.isArray(mergedSources) || !Array.isArray(rows)
           || (event.state === "no_records" && rows.length !== 0)
@@ -1773,7 +1916,7 @@ export class AgentWsClient {
         return true;
       }
       if (typeof event.request_id !== "string" || !WORK_CARD_UUID.test(event.request_id)
-        || event.session_id !== this.currentConversationId || this.overviewPending.get(event.request_id) !== event.session_id
+        || event.session_id !== this.currentConversationId || this.overviewPending.get(event.request_id)?.sessionId !== event.session_id
         || event.aggregation_scope !== "selected_project_sessions" || !Array.isArray(event.selected_project_ids)
         || !event.selected_project_ids.includes(event.history_project_id as string)
         || !nonempty(event.history_item_id) || !nonempty(event.history_requirement_id)
@@ -1791,7 +1934,7 @@ export class AgentWsClient {
     if (!cardObject(event) || event.type !== "work-records.overview.result"
       || typeof event.request_id !== "string" || !WORK_CARD_UUID.test(event.request_id)
       || typeof event.session_id !== "string" || event.session_id !== this.currentConversationId
-      || this.overviewPending.get(event.request_id) !== event.session_id
+      || this.overviewPending.get(event.request_id)?.sessionId !== event.session_id
       || !["no_records", "visible", "collapsed", "cancelled", "error", "expired"].includes(String(event.state))
       || (event.work_record_revision !== undefined && (!Number.isSafeInteger(event.work_record_revision) || Number(event.work_record_revision) < 0))
       || !Array.isArray(event.groups) || !Array.isArray(event.unread_important_results)
@@ -1806,10 +1949,21 @@ export class AgentWsClient {
       || !(event.detail_page === undefined || event.detail_page === null || cardObject(event.detail_page))) return false;
     const counts = event.visibility_counts;
     const page = event.page;
-    const countFields = ["visible_groups", "visible_items", "collapsed_groups", "collapsed_items", "attention_visible_items", "attention_visible_groups"];
+    const selectedIds = this.overviewPending.get(event.request_id)?.projectIds as string[] | undefined;
+    const selectedProjection = !!selectedIds && event.aggregation_scope === "selected_project_sessions"
+      && stringArray(event.selected_project_ids) && event.selected_project_ids.length === selectedIds.length
+      && selectedIds.every(id => (event.selected_project_ids as string[]).includes(id));
+    if (selectedIds && !selectedProjection) return false;
+    const countFields = ["visible_groups", "visible_items", "collapsed_groups", "collapsed_items"];
     if (!countFields.every(key => nonnegative(counts[key]))) return false;
-    if ((counts.attention_visible_items as number) > (counts.visible_items as number)) return false;
-    if ((counts.attention_visible_groups as number) > (counts.visible_groups as number)) return false;
+    const attentionMissing = counts.attention_visible_items === undefined && counts.attention_visible_groups === undefined;
+    if (attentionMissing && selectedProjection) {
+      // Cross-session attention is not projected: preserve unknown, never invent zero.
+      counts.attention_visible_items = null;
+      counts.attention_visible_groups = null;
+    } else if (!nonnegative(counts.attention_visible_items) || !nonnegative(counts.attention_visible_groups)
+      || counts.attention_visible_items > (counts.visible_items as number)
+      || counts.attention_visible_groups > (counts.visible_groups as number)) return false;
     const pageFields = ["page_size", "offset", "total_groups", "total_visible_groups", "total_visible_items", "total_collapsed_groups", "total_collapsed_items"];
     if (!pageFields.every(key => nonnegative(page[key]))) return false;
     const pageSize = page.page_size as number;
@@ -1822,7 +1976,19 @@ export class AgentWsClient {
       || page.total_visible_items !== counts.visible_items || page.total_collapsed_groups !== counts.collapsed_groups
       || page.total_collapsed_items !== counts.collapsed_items || offset > totalVisibleGroups
       || event.groups.length > pageSize || offset + event.groups.length > totalVisibleGroups
-      || event.groups.some((group: unknown) => !this.validOverviewGroup(group))) return false;
+      || event.groups.some((group: unknown) => !this.validOverviewGroup(group, selectedProjection))) return false;
+    if (selectedProjection && (event.detail_page != null || page.offset !== 0 || page.has_more !== false
+      || event.groups.length !== (event.selected_project_ids as string[]).length
+      || event.groups.some((group: WorkRecordsOverviewGroup) => group.kind !== "project"
+        || !(event.selected_project_ids as string[]).includes(group.id))
+      || new Set(event.groups.map((group: WorkRecordsOverviewGroup) => group.id)).size !== event.groups.length
+      || event.groups.reduce((sum: number, group: WorkRecordsOverviewGroup) => sum + group.item_count, 0) !== counts.visible_items)) return false;
+    if (event.schedule_preview !== undefined) {
+      // Never trust a preview on an ordinary or detail response; its declared
+      // basis and source scope must match the locally authorized selection.
+      if (!selectedProjection || !this.validSchedulePreview(event.schedule_preview,
+        event.groups as WorkRecordsOverviewGroup[], event.selected_project_ids as string[])) return false;
+    }
     if (event.detail_page !== undefined && event.detail_page !== null) {
       const detail = event.detail_page as Record<string, unknown>;
       if (!this.validOverviewPageFacts(detail, detail.kind as "items" | "requirements", String(detail.group_kind),
@@ -1860,7 +2026,7 @@ export class AgentWsClient {
       || !["error", "cancelled", "expired"].includes(String(event.state))) return false;
     if (typeof event.request_id !== "string" || !WORK_CARD_UUID.test(event.request_id)
       || typeof event.session_id !== "string" || event.session_id !== this.currentConversationId
-      || this.overviewPending.get(event.request_id) !== event.session_id
+      || this.overviewPending.get(event.request_id)?.sessionId !== event.session_id
       || typeof event.reason !== "string" || !/^[a-z0-9_]{1,96}$/.test(event.reason)) return false;
     const allowed = new Set(["type", "session_id", "request_id", "state", "reason", "groups",
       "unread_important_results", "unread_status", "visibility_limitations", "visibility_counts",
@@ -1910,6 +2076,119 @@ export class AgentWsClient {
     return true;
   }
 
+  /**
+   * Validate a read-only scheduling preview against the authorization that
+   * produced it. The preview must explicitly declare its basis (state,
+   * limitations, and the exact omissions list) and every row must stay inside
+   * the selected project-source scope. Candidates for a complete large-record
+   * snapshot may legitimately fall outside the truncated visible groups, so
+   * identity is not limited to loaded rows; when a row is visible in this
+   * projection its priority/status/task are additionally cross-checked.
+   */
+  private validSchedulePreview(value: unknown, groups: WorkRecordsOverviewGroup[], selectedIds: string[]): value is WorkRecordsSchedulePreview {
+    if (!cardObject(value) || !Array.isArray(value.candidates) || !Array.isArray(value.blocked)
+      || value.candidates.length > 6 || value.blocked.length > 48
+      || !this.validSchedulePreviewStrings(value.limitations, 16)) return false;
+    if (Object.keys(value).some(key => !["state", "candidates", "blocked", "limitations", "omissions"].includes(key))) return false;
+    if (value.state !== "visible" && value.state !== "unavailable") return false;
+    if (value.state === "unavailable") {
+      return value.candidates.length === 0 && value.blocked.length === 0
+        && (value.omissions === undefined
+          || Array.isArray(value.omissions) && value.omissions.length === 0);
+    }
+    // A visible preview must state its omission basis explicitly; silently
+    // dropping the field would make an incomplete page look complete.
+    if (!Array.isArray(value.omissions)
+      || !this.validSchedulePreviewStrings(value.omissions, 1024, 512)) return false;
+    const omissions = value.omissions as string[];
+    if (new Set(omissions).size !== omissions.length
+      || omissions.some(token => !this.validScheduleOmission(token, selectedIds))) return false;
+    if (omissions.length > 0 && value.candidates.length > 0) return false;
+    const requirements = new Map<string, { item: WorkRecordsOverviewItem; requirement: WorkRecordsOverviewRequirement }>();
+    for (const group of groups) {
+      if (group.kind !== "project") continue;
+      for (const item of group.items) {
+        for (const requirement of item.requirements) {
+          requirements.set(`${group.id}\u0000${item.item_id}\u0000${requirement.requirement_id}`, { item, requirement });
+        }
+      }
+    }
+    const seen = new Set<string>();
+    return value.candidates.every(row => this.validSchedulePreviewRow(row, requirements, seen, selectedIds, true))
+      && value.blocked.every(row => this.validSchedulePreviewRow(row, requirements, seen, selectedIds, false));
+  }
+
+  /** A preview omission must name an authorized selected project source. */
+  private validScheduleOmission(token: string, selectedIds: string[]): boolean {
+    for (const id of selectedIds) {
+      if (!token.startsWith(`${id}:`)) continue;
+      const rest = token.slice(id.length + 1);
+      if (rest === "omitted_items") return true;
+      if (rest.endsWith(":omitted_requirements") && rest.length > ":omitted_requirements".length) return true;
+    }
+    return false;
+  }
+
+  private validSchedulePreviewRow(
+    row: unknown,
+    requirements: Map<string, { item: WorkRecordsOverviewItem; requirement: WorkRecordsOverviewRequirement }>,
+    seen: Set<string>,
+    selectedIds: string[],
+    candidate: boolean,
+  ): boolean {
+    if (!cardObject(row)) return false;
+    const candidateKeys = ["project_id", "item_id", "requirement_id", "priority", "task",
+      "suggested_read_targets", "suggested_write_targets"];
+    // With pagination omissions the server demotes candidate rows into blocked
+    // display rows that retain their prefill fields; allow that exact superset.
+    const blockedKeys = [...candidateKeys, "reasons"];
+    const allowed = candidate ? candidateKeys : blockedKeys;
+    if (Object.keys(row).some(key => !allowed.includes(key))) return false;
+    const required = candidate ? candidateKeys : ["project_id", "item_id", "requirement_id", "priority", "reasons"];
+    if (required.some(key => !(key in row))) return false;
+    if (![row.project_id, row.item_id, row.requirement_id].every(nonempty)) return false;
+    if ((row.item_id as string).length > 512 || (row.requirement_id as string).length > 512) return false;
+    if (!selectedIds.includes(row.project_id as string)) return false;
+    const key = `${row.project_id}\u0000${row.item_id}\u0000${row.requirement_id}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    if (!nonnegative(row.priority) || row.priority > 5) return false;
+    const known = requirements.get(key);
+    // Loaded rows are evidence-bearing: never let a preview contradict them.
+    if (known && (row.priority !== (known.item.priority ?? 3)
+      || !["queued", "pending"].includes(known.requirement.status))) return false;
+    if (!candidate && !this.validSchedulePreviewStrings(row.reasons, 32)) return false;
+    const hasPrefill = ["task", "suggested_read_targets", "suggested_write_targets"].filter(field =>
+      Object.prototype.hasOwnProperty.call(row, field)).length;
+    if (!candidate && hasPrefill === 0) return true;
+    if (hasPrefill !== 3) return false;
+    const task = row.task;
+    if (typeof task !== "string" || !task.trim() || task.length > 1200) return false;
+    if (known && task !== known.requirement.text.trim()) return false;
+    return this.validScheduleTargets(row.suggested_read_targets)
+      && this.validScheduleTargets(row.suggested_write_targets);
+  }
+
+  private validSchedulePreviewStrings(value: unknown, maxItems: number, maxLength = 2048): value is string[] {
+    if (!Array.isArray(value) || value.length > maxItems) return false;
+    return value.every(item => typeof item === "string" && item.trim().length > 0
+      && item.length <= maxLength && !/[\u0000-\u001f\u007f]/.test(item));
+  }
+
+  private validScheduleTargets(value: unknown): value is string[] {
+    if (!Array.isArray(value) || value.length < 1 || value.length > 12) return false;
+    const seen = new Set<string>();
+    for (const target of value) {
+      if (typeof target !== "string" || target.length === 0 || target.length > 240
+        || /[\u0000-\u001f\u007f]/.test(target)
+        || target.startsWith("/") || target.startsWith("\\") || /^[a-z]:/i.test(target)
+        || target.split(/[\\/]+/).some(segment => segment === "" || segment === "." || segment === "..")) return false;
+      if (seen.has(target)) return false;
+      seen.add(target);
+    }
+    return true;
+  }
+
   private validSourceOverview(value: Record<string, unknown>): boolean {
     const source = value.source_snapshot;
     const id = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -1948,7 +2227,7 @@ export class AgentWsClient {
       && Array.isArray(item.requirements) && item.requirements.every((req: unknown) => cardObject(req) && req.status === "unknown"
         && bounded(req.status_at_capture) && Array.isArray(req.worker_facts) && req.worker_facts.length <= 20 && req.worker_facts.every(validFact)));
   }
-  private validOverviewGroup(value: unknown): value is WorkRecordsOverviewGroup {
+  private validOverviewGroup(value: unknown, selected = false): value is WorkRecordsOverviewGroup {
     if (!cardObject(value) || (value.kind !== "project" && value.kind !== "independent" && value.kind !== "linked_source_snapshot")
       || !nonempty(value.id) || value.visibility !== "visible" || !nonempty(value.status)
       || !cardObject(value.status_counts) || !Array.isArray(value.items)
@@ -1957,6 +2236,9 @@ export class AgentWsClient {
       || (value.source_session_id !== undefined && !nonempty(value.source_session_id))
       || (value.source_revision !== undefined && !nonnegative(value.source_revision))
       || (value.omitted_item_count !== undefined && !nonnegative(value.omitted_item_count))) return false;
+    if (selected && (value.kind !== "project" || !nonempty(value.source_session_id) || !nonnegative(value.source_revision)
+      || !nonnegative(value.omitted_item_count) || value.items.length + value.omitted_item_count !== value.item_count
+      || Object.prototype.hasOwnProperty.call(value, "items_page"))) return false;
     if (value.kind === "linked_source_snapshot" && !this.validSourceOverview(value)) return false;
     const hasItemsPage = Object.prototype.hasOwnProperty.call(value, "items_page");
     const itemsPage = value.items_page as WorkRecordsOverviewPageFacts | null | undefined;
@@ -1977,7 +2259,12 @@ export class AgentWsClient {
         || (item.omitted_requirement_count !== undefined && !nonnegative(item.omitted_requirement_count))
         || !cardObject(item.status_counts) || !Object.values(item.status_counts).every(nonnegative)
         || !Array.isArray(item.requirements) || !Array.isArray(item.current_results)) return false;
-      requirementCount += item.requirements.length;
+      if (selected && (!nonnegative(item.omitted_requirement_count) || item.requirements_page !== undefined)) return false;
+      const itemTotal = item.requirements.length + (selected ? item.omitted_requirement_count as number : 0);
+      if (!Number.isSafeInteger(itemTotal)) return false;
+      if (selected && Object.values(item.status_counts).reduce<number>((sum, count) => sum + (count as number), 0) !== itemTotal) return false;
+      requirementCount += itemTotal;
+      if (!Number.isSafeInteger(requirementCount)) return false;
       if (!item.requirements.every((req: unknown) => {
         if (!cardObject(req) || !nonempty(req.requirement_id) || typeof req.text !== "string" || !nonempty(req.status)) return false;
         if (req.depends_on !== undefined
@@ -2002,6 +2289,15 @@ export class AgentWsClient {
       if (!item.current_results.every((result: unknown) => cardObject(result) && nonempty(result.requirement_id)
         && nonempty(result.result_id) && nonempty(result.status)
         && ["viewed", "unread", "unknown"].includes(String(result.read_status)))) return false;
+    }
+    if (selected) {
+      const statusTotal = Object.values(value.status_counts).reduce<number>((sum, count) => sum + (count as number), 0);
+      if (!Number.isSafeInteger(statusTotal) || statusTotal !== value.requirement_count || requirementCount > value.requirement_count
+        || (value.omitted_item_count === 0 && requirementCount !== value.requirement_count)) return false;
+      for (const [status, count] of Object.entries(value.status_counts)) {
+        if (value.items.reduce((sum, item) => sum + (item.status_counts[status] ?? 0), 0) > (count as number)) return false;
+      }
+      return value.items.every(item => Object.keys(item.status_counts).every(status => status in (value.status_counts as Record<string, unknown>)));
     }
     const completeItemCount = value.items.every(item => !Object.prototype.hasOwnProperty.call(item, "requirements_page")
       || item.requirements_page?.offset === 0 && item.requirements_page.total === item.requirements.length

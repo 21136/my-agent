@@ -34,6 +34,8 @@ test("schedule dispatch payload matches authorized candidate and explicit paths"
     candidateIndex: 0, taskText: "Fix the exact bug", readText: "PROJECT.md", writeText: "NOTES.md",
   }]);
   assert.equal(payload.workers[0].task, "Fix the exact bug");
+  assert.deepEqual(payload.projectIds, ["p1"]);
+  assert.deepEqual(result.selected_project_ids, ["p1", "p2"]);
   assert.deepEqual(payload.workers[0].write_targets, ["NOTES.md"]);
   assert.deepEqual(payload.workers[0].read_targets, ["PROJECT.md"]);
 });
@@ -74,6 +76,23 @@ test("schedule launcher prefills task and paths and exposes one-click dispatch C
   assert.deepEqual(scheduledWorkerCandidates(completedHead).map(row => row.projectId), ["p2"]);
 });
 
+test("loaded authorized item detail enables hidden preview candidates and incomplete detail blocks launch", () => {
+  const hidden = { ...result.schedule_preview.candidates[0], item_id: "hidden", requirement_id: "hidden-r", task: "Hidden exact task" };
+  const hiddenResult = { ...result, schedule_preview: { ...result.schedule_preview, candidates: [hidden] },
+    groups: result.groups.map((group: any) => group.id === "p1" ? { ...group, items: [] } : group) };
+  assert.deepEqual(scheduledWorkerCandidates(hiddenResult), []);
+  assert.match(renderScheduleLaunchForm(hiddenResult), /详情尚未全部加载/);
+  const details = [{ projectId: "p1", items: [{ item_id: "hidden", title: "Hidden", priority: 5, status: "queued",
+    requirement_count: 1, requirements: [{ id: "hidden-r", text: "Hidden exact task", status: "queued", dependencies: [], claim: null }],
+    omitted_requirement_count: 0, current_results: [] }] }];
+  assert.equal(scheduledWorkerCandidates(hiddenResult, details)[0].task, "Hidden exact task");
+  const payload = buildScheduleDispatchWorkers(hiddenResult, [{ candidateIndex: 0, taskText: "Hidden exact task",
+    readText: "PROJECT.md", writeText: "NOTES.md" }], details);
+  assert.equal(payload.workers[0].item_id, "hidden");
+  assert.throws(() => buildScheduleDispatchWorkers(hiddenResult, [{ candidateIndex: 0, taskText: "Hidden exact task",
+    readText: "PROJECT.md", writeText: "NOTES.md" }]));
+});
+
 test("schedule launch uses direct work-records.schedule.dispatch instead of chat", () => {
   const source = readFileSync(new URL("../src/shells/unified/index.ts", import.meta.url), "utf8");
   const handlerStart = source.indexOf('scheduleForm?.querySelector<HTMLButtonElement>("[data-schedule-launch-send]")');
@@ -81,7 +100,21 @@ test("schedule launch uses direct work-records.schedule.dispatch instead of chat
   assert.notEqual(handlerStart, -1);
   const handler = source.slice(handlerStart, handlerEnd);
   assert.match(handler, /dispatchScheduleWorkers/);
+  assert.match(handler, /selectedProjectItemPages/);
+  assert.match(handler, /buildScheduleDispatchWorkers\(currentWorkOverviewResult, rows, loadedProjectItems\)/);
   assert.doesNotMatch(handler, /sendMessage\(/);
+});
+
+test("project detail pages require matching source revision and offset before accumulation", () => {
+  const source = readFileSync(new URL("../src/shells/unified/index.ts", import.meta.url), "utf8");
+  const pageStart = source.indexOf('case "work-records.project-items.result"');
+  const pageEnd = source.indexOf('case "work-records.overview.result"', pageStart);
+  const handler = source.slice(pageStart, pageEnd);
+  assert.match(handler, /overviewGroup\.source_session_id === event\.page\.source_session_id/);
+  assert.match(handler, /overviewGroup\.source_revision === event\.page\.revision/);
+  assert.match(handler, /event\.page\.offset !== current\.requestedOffset/);
+  assert.match(handler, /\[\.\.\.current\.page\.items, \.\.\.event\.page\.items\]/);
+  assert.match(handler, /current\.page\.total !== event\.page\.total/);
 });
 
 test("parallel batch includes up to six distinct projects from preview order", () => {

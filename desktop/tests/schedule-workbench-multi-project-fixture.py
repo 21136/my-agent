@@ -2,10 +2,13 @@
 
 Never starts an Agent, worker, or live model. Mirrors confirm-gated overview reads,
 schedule_preview, dispatch acknowledgement, and post-dispatch in_progress projection.
+The selected-project projection follows the agent-core response shape: bounded
+items/requirements report omission counts instead of an `items_page` placeholder.
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import uuid
 from websockets.asyncio.server import serve
@@ -17,6 +20,16 @@ SOURCE_SESSIONS = {
     "synthetic-b": "source-session-b",
     "synthetic-c": "source-session-c",
 }
+SOURCE_REVISION = 3
+OVERVIEW_LIMITATIONS = [
+    "cross_session_result_read_receipts_not_projected",
+    "bounded_project_items_and_requirements",
+]
+PREVIEW_LIMITATIONS = [
+    "只读预览；不会启动任务或修改事项状态",
+    "仅基于已授权且有界的项目概况",
+    "候选不代表运行授权或满足启动门槛；实际启动仍须通过当前运行与需求文本校验",
+]
 
 
 def _task(project_id: str) -> str:
@@ -30,7 +43,7 @@ def _candidate(project_id: str, index: int) -> dict:
         "requirement_id": f"req-{index}",
         "priority": 4 - min(index, 3),
         "task": _task(project_id),
-        "suggested_read_targets": ["PROJECT.md"],
+        "suggested_read_targets": ["PROJECT.md", "README.md"],
         "suggested_write_targets": ["NOTES.md"],
     }
 
@@ -45,30 +58,34 @@ def _group(project_id: str, *, status: str, index: int, source_session: str | No
         "status_counts": {status: 1},
         "item_count": 1,
         "requirement_count": 1,
-        "items_page": None,
+        "omitted_item_count": 0,
         "items": [{
             "item_id": f"item-{index}",
             "title": f"Harness item {project_id}",
             "status": status,
             "status_counts": {status: 1},
             "priority": 4 - min(index, 3),
+            "omitted_requirement_count": 0,
             "current_results": [],
             "requirements": [{
                 "requirement_id": f"req-{index}",
                 "text": _task(project_id),
                 "status": requirement_status,
+                "depends_on": [],
+                "schedule_claim": {"state": "claimed"} if status == "in_progress" else None,
+                "history": [],
             }],
         }],
     }
     if source_session:
         group["source_session_id"] = source_session
-        group["source_revision"] = 3
+        group["source_revision"] = SOURCE_REVISION
     return group
 
 
-def _page(visible_groups: int, visible_items: int) -> dict:
+def _page(visible_groups: int, visible_items: int, *, page_size: int | None = None) -> dict:
     return {
-        "page_size": 6,
+        "page_size": page_size if page_size is not None else (visible_groups or 1),
         "offset": 0,
         "total_groups": visible_groups,
         "total_visible_groups": visible_groups,
@@ -80,70 +97,81 @@ def _page(visible_groups: int, visible_items: int) -> dict:
     }
 
 
+def _fingerprint(project_ids: list[str], groups: list[dict]) -> str:
+    """Mirror agent-core's canonical snapshot digest instead of a label string."""
+    payload = {
+        "current_session_id": SESSION,
+        "sources": [
+            {"project_id": project_id, "session_id": SOURCE_SESSIONS[project_id],
+             "revision": SOURCE_REVISION}
+            for project_id in project_ids
+        ],
+        "groups": groups,
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _overview(
     request_id: str,
     project_ids: list[str],
     *,
     mode: str,
 ) -> dict:
-    candidates = [_candidate(project_id, index + 1) for index, project_id in enumerate(project_ids)]
     if mode == "in_progress":
         groups = [
             _group(project_id, status="in_progress", index=index + 1, source_session=SOURCE_SESSIONS[project_id])
             for index, project_id in enumerate(project_ids)
         ]
-        schedule_preview = {
-            "state": "visible",
-            "candidates": [],
-            "blocked": [{"project_id": project_id, "item_id": f"item-{index + 1}",
-                         "requirement_id": f"req-{index + 1}", "priority": 3,
-                         "reasons": ["要求正在执行；请先在概况中请求停止 worker"]}
-                        for index, project_id in enumerate(project_ids)],
-            "limitations": ["进行中的要求不会出现在可启动候选中"],
-            "omissions": [],
-        }
+        candidates = []
     else:
         groups = [_group(project_id, status="queued", index=index + 1, source_session=SOURCE_SESSIONS[project_id])
                   for index, project_id in enumerate(project_ids)]
-        schedule_preview = {
-            "state": "visible",
-            "candidates": candidates,
-            "blocked": [],
-            "limitations": [],
-            "omissions": [],
-        }
+        candidates = [_candidate(project_id, index + 1) for index, project_id in enumerate(project_ids)]
+    schedule_preview = {
+        "state": "visible",
+        "candidates": candidates,
+        "blocked": [],
+        "limitations": list(PREVIEW_LIMITATIONS),
+        "omissions": [],
+    }
+    total_items = sum(group["item_count"] for group in groups)
     return {
         "type": "work-records.overview.result",
         "session_id": SESSION,
         "request_id": request_id,
-        "state": "visible",
+        "state": "visible" if total_items else "no_records",
         "aggregation_scope": "selected_project_sessions",
         "selected_project_ids": project_ids,
-        "work_record_revision": 1,
+        "work_record_revision": SOURCE_REVISION,
         "schedule_preview": schedule_preview,
         "groups": groups,
+        "detail_page": None,
         "unread_important_results": [],
+        "unread_important_results_total": 0,
+        "unread_important_results_truncated": False,
         "unread_status": "unknown",
-        "visibility_limitations": ["mixed_current_and_confirmed_project_snapshots"],
+        "visibility_limitations": list(OVERVIEW_LIMITATIONS),
         "visibility_counts": {
             "visible_groups": len(groups),
-            "visible_items": len(groups),
+            "visible_items": total_items,
             "collapsed_groups": 0,
             "collapsed_items": 0,
-            "attention_visible_items": len(groups),
-            "attention_visible_groups": len(groups),
         },
-        "snapshot_id": f"synthetic-{mode}-{len(project_ids)}",
-        "page": _page(len(groups), len(groups)),
+        "snapshot_id": _fingerprint(project_ids, groups),
+        "page": _page(len(groups), total_items),
     }
 
 
 def _local_overview(request_id: str) -> dict:
     """Session-local probe after session.banner auto-query.
 
-    `shouldShowCurrentWorkOverview` treats `no_records` + `unread_status: known` as hidden
-    before `visibility_limitations` are consulted; use `unknown` so the topbar pill stays
-    mounted while mapped project sources are available.
+    The real current-session projection has no rows here and reports no limitations.
+    `shouldShowCurrentWorkOverview` hides `no_records` + `unread_status: known` before
+    mapped project sources can be selected, so this synthetic probe keeps `unknown`
+    while staying otherwise faithful to the local overview envelope.
     """
     return {
         "type": "work-records.overview.result",
@@ -151,9 +179,12 @@ def _local_overview(request_id: str) -> dict:
         "request_id": request_id,
         "state": "no_records",
         "groups": [],
+        "detail_page": None,
         "unread_important_results": [],
+        "unread_important_results_total": 0,
+        "unread_important_results_truncated": False,
         "unread_status": "unknown",
-        "visibility_limitations": ["mapped_project_sources_available_for_schedule"],
+        "visibility_limitations": [],
         "visibility_counts": {
             "visible_groups": 0,
             "visible_items": 0,
@@ -162,8 +193,9 @@ def _local_overview(request_id: str) -> dict:
             "attention_visible_items": 0,
             "attention_visible_groups": 0,
         },
-        "snapshot_id": None,
-        "page": _page(0, 0),
+        "snapshot_id": _fingerprint([], []),
+        "work_record_revision": 0,
+        "page": _page(0, 0, page_size=6),
     }
 
 

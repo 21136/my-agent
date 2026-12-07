@@ -218,6 +218,85 @@ html[data-theme="dark"] .unified-shell.is-current-work-overlay .unified-stage::b
 .cw-metric strong { display: block; margin-top: 0.12rem; font-size: 1rem; }
 .cw-panel { display: block; }
 
+.cw-multi-project-rollup {
+  margin-top: 0.55rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid color-mix(in srgb, var(--ma-border) 62%, transparent);
+}
+.cw-multi-project-rollup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.cw-multi-project-rollup-head h4 { margin: 0; font-size: 0.8rem; font-weight: 650; }
+.cw-multi-project-rollup-head > span,
+.cw-multi-project-rollup-meta {
+  color: var(--ma-text-muted);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+}
+.cw-multi-project-rollup-note,
+.cw-multi-project-rollup-caveat {
+  margin: 0.25rem 0 0;
+  color: var(--ma-text-muted);
+  font-size: 0.68rem;
+  line-height: 1.4;
+}
+.cw-multi-project-rollup-list {
+  display: grid;
+  gap: 0.12rem;
+  margin: 0.3rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.cw-multi-project-rollup-row { min-width: 0; }
+.cw-multi-project-rollup-select {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.12rem 0.5rem;
+  width: 100%;
+  min-height: 2.65rem;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ma-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cw-multi-project-rollup-select:hover,
+.cw-multi-project-rollup-select:focus-visible,
+.cw-multi-project-rollup-select.is-selected {
+  border-color: color-mix(in srgb, var(--ma-accent) 34%, var(--ma-border));
+  background: color-mix(in srgb, var(--ma-accent) 7%, transparent);
+}
+.cw-multi-project-rollup-source {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  color: var(--ma-text-muted);
+  font-size: 0.64rem;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cw-multi-project-rollup-select > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.cw-multi-project-rollup-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.1rem 0.35rem;
+  text-align: right;
+}
+.cw-multi-project-rollup-priority { white-space: nowrap; }
+
 .current-work-board {
   display: flex;
   flex-direction: column;

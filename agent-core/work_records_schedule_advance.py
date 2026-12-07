@@ -6,7 +6,7 @@ from typing import Any, Mapping, Sequence
 from multi_project_work_record_bindings import AuthorizedProjectRecordSource, _is_issued_authorized_project_record_source
 from project_worker_host import ProjectWorkerHost
 from project_worker_limits import schedule_dispatch_batch_max
-from work_records_schedule_preview import build_schedule_preview, pick_schedule_batch
+from work_records_schedule_preview import build_schedule_preview, pick_distinct_project_schedule_batch
 
 _MAX_DISPATCH = schedule_dispatch_batch_max()
 _MAX_TASK_CHARS = 8_000
@@ -63,6 +63,7 @@ def _schedule_groups(sources: Mapping[str, AuthorizedProjectRecordSource]) -> li
                     "text": req.get("text", "") if type(req.get("text")) is str else "",
                     "status": req.get("status"),
                     "depends_on": req.get("depends_on", []),
+                    "depends_on_refs": req.get("depends_on_refs", []),
                     "schedule_claim": req.get("schedule_claim"),
                 } for req in item.get("requirements", [])],
             } for item in source_items if type(item) is dict
@@ -119,7 +120,7 @@ def validate_schedule_dispatch(
          "requirement_id": row["requirement_id"], "priority": row["priority"]}
         for row in normalized
     ]
-    picked = pick_schedule_batch(preview, enabled=True, limit=len(schedule_candidates))
+    picked = pick_distinct_project_schedule_batch(preview, enabled=True, limit=len(schedule_candidates))
     eligible = {(row["project_id"], row["item_id"], row["requirement_id"], row["priority"]) for row in picked}
     requested = {(row["project_id"], row["item_id"], row["requirement_id"], row["priority"]) for row in schedule_candidates}
     if not requested <= eligible or (len(schedule_candidates) > 1 and eligible != requested):

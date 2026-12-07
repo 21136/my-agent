@@ -69,6 +69,7 @@ test("linked source snapshot detail button sends its cursor and merges only the 
       window.overviewRequests = [];
       const handlers = new Set();
       const client = new Proxy({
+        connect: async () => {},
         listSessionsMerged: async () => [],
         onEvent(handler) { handlers.add(handler); return () => handlers.delete(handler); },
         queryWorkRecordsOverview(options) {
@@ -96,7 +97,7 @@ test("linked source snapshot detail button sends its cursor and merges only the 
     await page.evaluate(event => window.respondOverview(event), overviewRequest(calls[1].id, [first, second]));
 
     const firstGroup = page.locator(".unified-current-work-group").filter({ hasText: "synthetic-source-one" });
-    const button = firstGroup.locator(".unified-current-work-detail-more");
+    const button = firstGroup.locator(".unified-current-work-detail-more:visible");
     assert.equal(await button.count(), 1, "the linked source snapshot exposes its server cursor button");
     await button.click();
     await waitForCalls(3);
@@ -107,12 +108,12 @@ test("linked source snapshot detail button sends its cursor and merges only the 
     const response = overviewRequest(calls[2].id, [firstPage]);
     response.detail_page = firstPage.items_page;
     await page.evaluate(event => window.respondOverview(event), response);
-    await firstGroup.getByText("source one second").waitFor();
+    await firstGroup.getByRole("button", { name: /source one second/ }).waitFor();
     assert.equal(await firstGroup.getByText("source two first").count(), 0);
     const secondGroup = page.locator(".unified-current-work-group").filter({ hasText: "synthetic-source-two" });
-    assert.equal(await secondGroup.getByText("source two first").count(), 1,
+    assert.equal(await secondGroup.getByRole("button", { name: /source two first/ }).count(), 1,
       "a detail response focused on one source snapshot does not alter another group");
-    await secondGroup.locator(".unified-current-work-detail-more").click();
+    await secondGroup.locator(".unified-current-work-detail-more:visible").click();
     await waitForCalls(4);
     calls = await page.evaluate(() => window.overviewRequests);
     assert.equal(calls[3].options.cursor, "two-cursor");

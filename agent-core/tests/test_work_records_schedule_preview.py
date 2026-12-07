@@ -3,11 +3,15 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 _CORE = Path(__file__).resolve().parents[1]
 if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
-from work_records_schedule_preview import build_schedule_preview, pick_schedule_batch
+from work_records_schedule_preview import (
+    build_schedule_preview, pick_distinct_project_schedule_batch, pick_schedule_batch,
+)
 
 
 def test_preview_orders_ready_items_and_reports_unmet_or_unseen_dependencies():
@@ -90,6 +94,37 @@ def test_preview_treats_invalid_dependency_shapes_as_blocked():
     assert result["blocked"][0]["reasons"] == ["依赖信息无效"]
 
 
+@pytest.mark.parametrize("status,expected", [("pending", False), ("completed", True), (None, False)])
+def test_preview_cross_item_dependencies_stay_within_project_and_do_not_leak_claim(status, expected):
+    target = {"requirement_id": "target", "text": "target", "status": "queued",
+              "depends_on": [], "depends_on_refs": [{"item_id": "upstream", "requirement_id": "dep"}],
+              "schedule_claim": None}
+    groups = [{"kind": "project", "id": "a", "items": [
+        {"item_id": "downstream", "requirements": [target]},
+        {"item_id": "upstream", "requirements": ([] if status is None else [{
+            "requirement_id": "dep", "text": "dep", "status": status, "depends_on": [],
+            "schedule_claim": {"owner_id": "secret-owner", "reservation_id": "secret-reservation"},
+        }])},
+    ]}, {"kind": "project", "id": "b", "items": [{"item_id": "upstream", "requirements": [{
+        "requirement_id": "dep", "text": "other", "status": "completed", "depends_on": [],
+        "schedule_claim": None,
+    }]}]}]
+    preview = build_schedule_preview(groups)
+    assert any(r["requirement_id"] == "target" for r in preview["candidates"]) is expected
+    assert any(r["requirement_id"] == "target" for r in preview["blocked"]) is (not expected)
+    assert "secret-owner" not in repr(preview) and "secret-reservation" not in repr(preview)
+
+
+@pytest.mark.parametrize("refs", [None, "invalid", [{}], [{"item_id": "x", "requirement_id": 1}]])
+def test_preview_rejects_malformed_cross_item_refs(refs):
+    result = build_schedule_preview([{"kind": "project", "id": "a", "items": [{
+        "item_id": "i", "requirements": [{"requirement_id": "r", "text": "task", "status": "queued",
+            "depends_on": [], "depends_on_refs": refs, "schedule_claim": None}],
+    }]}])
+    assert result["candidates"] == []
+    assert "跨事项依赖信息无效" in result["blocked"][0]["reasons"]
+
+
 def test_preview_returns_unavailable_for_non_list_projection():
     assert build_schedule_preview(None) == {
         "state": "unavailable", "candidates": [], "blocked": [],
@@ -148,6 +183,33 @@ def test_picker_requires_explicit_opt_in_complete_preview_and_finite_limit():
     preview["omissions"] = ["hidden rows"]
     with pytest.raises(ValueError, match="complete authorized"):
         pick_schedule_batch(preview, enabled=True)
+
+
+def test_picker_preserves_global_priority_prefix_for_existing_callers():
+    rows = [
+        {"project_id": "a", "item_id": "high", "requirement_id": "r", "priority": 5},
+        {"project_id": "a", "item_id": "mid", "requirement_id": "r", "priority": 4},
+        {"project_id": "b", "item_id": "low", "requirement_id": "r", "priority": 3},
+    ]
+    preview = {"state": "visible", "candidates": list(reversed(rows)), "omissions": []}
+    assert pick_schedule_batch(preview, enabled=True, limit=2) == tuple(rows[:2])
+
+
+def test_picker_project_distinct_batch_uses_highest_per_project_and_checks_all_rows():
+    rows = [
+        {"project_id": "b", "item_id": "b1", "requirement_id": "r", "priority": 3},
+        {"project_id": "a", "item_id": "a2", "requirement_id": "r", "priority": 4},
+        {"project_id": "a", "item_id": "a1", "requirement_id": "r", "priority": 5},
+    ]
+    preview = {"state": "visible", "candidates": rows, "omissions": []}
+    assert pick_distinct_project_schedule_batch(preview, enabled=True, limit=2) == (rows[2], rows[0])
+    assert preview["candidates"] == rows
+    duplicate = {**preview, "candidates": [*rows, dict(rows[1])]}
+    with pytest.raises(ValueError, match="duplicate"):
+        pick_distinct_project_schedule_batch(duplicate, enabled=True, limit=1)
+    malformed = {**preview, "candidates": [*rows, {**rows[0], "priority": True}]}
+    with pytest.raises(ValueError, match="priority"):
+        pick_distinct_project_schedule_batch(malformed, enabled=True, limit=1)
 
 
 def test_preview_never_promotes_candidates_when_projection_is_truncated():
