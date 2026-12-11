@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event, Lock, RLock
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 from urllib.parse import urlsplit
 import json
 import logging
@@ -327,6 +327,10 @@ def run_project_worker_model_loop(
     *,
     client: LLMClient,
     max_requests: int = DEFAULT_MAX_REQUESTS,
+    live_instruction_fn: Callable[[], list[dict[str, str]]] | None = None,
+    live_instruction_sent_fn: Callable[[list[dict[str, str]]], None] | None = None,
+    before_tool_checkpoint_fn: Callable[[], list[dict[str, str]]] | None = None,
+    live_write_checkpoint_fn: Callable[[Callable[[], Any]], tuple[bool, Any]] | None = None,
 ) -> ProjectWorkerModelOutcome:
     """Run a real but tightly bounded worker loop under the coordinator lease.
 
@@ -410,10 +414,28 @@ def run_project_worker_model_loop(
                     return _failure(spec, "cancelled", "cancelled", requests=requests)
                 if client._active_client is not None:
                     return _failure(spec, "failed", "llm_client_busy", requests=requests)
+                pending_instruction_rows: list[dict[str, str]] = []
                 for _ in range(max_requests):
                     if cancel.is_set():
                         return _failure(spec, "cancelled", "cancelled", requests=requests,
                                         tool_calls=tool_calls, writes=writes)
+                    # Drain this reservation before constructing each request, including
+                    # its first request when it waited in the dispatch queue.
+                    if live_instruction_fn is not None:
+                        try:
+                            ready_rows = live_instruction_fn()
+                            if type(ready_rows) is not list or any(
+                                type(row) is not dict or type(row.get("request_id")) is not str
+                                or type(row.get("text")) is not str or not row["text"].strip()
+                                for row in ready_rows
+                            ):
+                                raise ValueError("invalid live instruction")
+                        except Exception:
+                            return _failure(spec, "failed", "live_instruction_checkpoint_failed",
+                                            requests=requests, tool_calls=tool_calls, writes=writes)
+                        for row in ready_rows:
+                            messages.append({"role": "user", "content": row["text"]})
+                        pending_instruction_rows.extend(ready_rows)
                     source_check = {"reason": "scope_changed"}
 
                     def before_confirmed_post() -> bool:
@@ -445,8 +467,11 @@ def run_project_worker_model_loop(
                         "turn_epoch": spec.turn_epoch,
                     }
                     def record_post_attempt() -> None:
-                        nonlocal requests
+                        nonlocal requests, pending_instruction_rows
                         requests += 1
+                        if pending_instruction_rows and live_instruction_sent_fn is not None:
+                            live_instruction_sent_fn(pending_instruction_rows)
+                            pending_instruction_rows = []
 
                     confirmation_wait_ms = 0
 
@@ -523,7 +548,43 @@ def run_project_worker_model_loop(
                     if not _raw_tool_calls_are_intact(response):
                         return _failure(spec, "failed", "multiple_or_malformed_tool_calls",
                                         requests=requests, tool_calls=tool_calls, writes=writes)
+                    # A live instruction arriving while the model was thinking invalidates
+                    # that response before any tool side effect. Keep call/result pairing
+                    # for protocol continuity, then ask again with the new user direction.
+                    live_rows: list[dict[str, str]] = []
+                    if live_instruction_fn is not None:
+                        try:
+                            candidate_rows = live_instruction_fn()
+                            if type(candidate_rows) is list:
+                                live_rows = [row for row in candidate_rows if (
+                                    type(row) is dict and type(row.get("request_id")) is str
+                                    and type(row.get("text")) is str and row.get("text", "").strip()
+                                )]
+                        except Exception:
+                            return _failure(spec, "failed", "live_instruction_checkpoint_failed",
+                                            requests=requests, tool_calls=tool_calls, writes=writes)
+                    if live_rows:
+                        if response.tool_calls:
+                            messages.append({"role": "assistant", "content": response.content,
+                                             "tool_calls": response.tool_calls})
+                            for raw_call in response.tool_calls:
+                                call_id, _name, _arguments = _parse_call(raw_call)
+                                messages.append(_tool_message(call_id, {
+                                    "ok": False, "error": "discarded_for_live_instruction",
+                                }))
+                        for row in live_rows:
+                            messages.append({"role": "user", "content": row["text"]})
+                        pending_instruction_rows.extend(live_rows)
+                        continue
                     if not response.tool_calls:
+                        final_feedback = []
+                        if live_instruction_fn is not None:
+                            final_feedback = live_instruction_fn()
+                        if final_feedback:
+                            for row in final_feedback:
+                                messages.append({"role": "user", "content": row["text"]})
+                            pending_instruction_rows.extend(final_feedback)
+                            continue
                         if response.finish_reason != "stop" or not (response.content or "").strip():
                             return _failure(spec, "failed", "incomplete_model_response",
                                             requests=requests, tool_calls=tool_calls, writes=writes)
@@ -543,6 +604,22 @@ def run_project_worker_model_loop(
                     except Exception:
                         return _failure(spec, "failed", "invalid_tool_call",
                                         requests=requests, tool_calls=tool_calls, writes=writes)
+                    if before_tool_checkpoint_fn is not None:
+                        try:
+                            late_feedback = before_tool_checkpoint_fn()
+                        except Exception:
+                            return _failure(spec, "failed", "live_instruction_checkpoint_failed",
+                                            requests=requests, tool_calls=tool_calls, writes=writes)
+                        if late_feedback:
+                            messages.append({"role": "assistant", "content": response.content,
+                                             "tool_calls": response.tool_calls})
+                            messages.append(_tool_message(call_id, {
+                                "ok": False, "error": "discarded_for_live_instruction",
+                            }))
+                            for row in late_feedback:
+                                messages.append({"role": "user", "content": row["text"]})
+                            pending_instruction_rows.extend(late_feedback)
+                            continue
                     tool_calls += 1
                     if name == "load_worker_workflow_skill":
                         from skill_runtime import worker_tool_load_workflow_skill
@@ -769,7 +846,24 @@ def run_project_worker_model_loop(
                         write_started = time.perf_counter()
                         spec.executor.confirm_fn = timed_write_confirm
                         try:
-                            result: ToolResult = scoped.run("patch_file" if is_patch else "write_text", inner)
+                            if live_write_checkpoint_fn is None:
+                                result: ToolResult = scoped.run("patch_file" if is_patch else "write_text", inner)
+                            else:
+                                allowed, checkpoint_result = live_write_checkpoint_fn(
+                                    lambda: scoped.run("patch_file" if is_patch else "write_text", inner),
+                                )
+                                if not allowed:
+                                    late_feedback = checkpoint_result
+                                    messages.append({"role": "assistant", "content": response.content,
+                                                     "tool_calls": response.tool_calls})
+                                    messages.append(_tool_message(call_id, {
+                                        "ok": False, "error": "discarded_for_live_instruction",
+                                    }))
+                                    for row in late_feedback:
+                                        messages.append({"role": "user", "content": row["text"]})
+                                    pending_instruction_rows.extend(late_feedback)
+                                    continue
+                                result = checkpoint_result
                         except ProjectWorkerCancelled:
                             if scoped.has_write_attempted(path):
                                 return record_unknown_write(path, "cancelled", status="cancelled")

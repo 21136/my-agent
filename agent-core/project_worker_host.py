@@ -386,7 +386,14 @@ class ProjectWorkerHost:
         self._reservation_instance_id = str(uuid4())
         self._reservation_sequence = 0
         self._reservations: dict[str, tuple[ProjectWorkerReservation, bool]] = {}
+        self._reservation_sessions: dict[str, Session] = {}
+        self._live_operation_locks: dict[str, Lock] = {}
         self._reservations_by_parent: dict[tuple[str, str, int], set[str]] = {}
+        self._live_instruction_queues: dict[str, list[dict[str, str]]] = {}
+        self._live_instruction_receipts: dict[tuple[str, str], dict[str, Any]] = {}
+        self._live_instruction_callbacks: dict[tuple[str, str], Callable[[str, str], None]] = {}
+        self._live_instruction_terminal_reservations: set[str] = set()
+        self._live_worker_started_reservations: set[str] = set()
         self._active_worker_cancels: dict[str, tuple[ProjectWorkerReservation, ProjectWorkerCancelTarget, Event, Callable[[ProjectWorkerCancelTarget, ProjectWorkerReservation], bool]]] = {}
         self._accepted_worker_stops: dict[str, ProjectWorkerCancelTarget] = {}
         self._terminal_user_stops: dict[str, tuple[ProjectWorkerHostOutcome, ProjectWorkerTerminalStopReceipt]] = {}
@@ -468,6 +475,8 @@ class ProjectWorkerHost:
                 )
                 reservations.append(reservation)
                 self._reservations[reservation.reservation_id] = (reservation, False)
+                self._reservation_sessions[reservation.reservation_id] = session
+                self._live_operation_locks[reservation.reservation_id] = Lock()
                 parent_reservations.add(reservation.reservation_id)
         return tuple(reservations)
 
@@ -682,6 +691,11 @@ class ProjectWorkerHost:
             pending: dict[str, tuple[str, str]] = {}
             undeclared_read_corrections = 0
             undeclared_write_corrections = 0
+            accepted_feedback = [receipt["text"] for (rid, _request_id), receipt
+                                 in self._live_instruction_receipts.items()
+                                 if rid == reservation.reservation_id
+                                 and receipt.get("state") in {"queued", "in_worker_request"}]
+            seen_feedback: list[str] = []
             for message in messages[2:]:
                 if type(message) is not dict:
                     return False
@@ -727,6 +741,14 @@ class ProjectWorkerHost:
                         pending[call_id] = (name, path)
                     else:
                         return False
+                elif role == "user":
+                    if pending or set(message) != {"role", "content"}:
+                        return False
+                    content = message.get("content")
+                    if (type(content) is not str
+                            or seen_feedback.count(content) >= accepted_feedback.count(content)):
+                        return False
+                    seen_feedback.append(content)
                 elif role == "tool":
                     call_id = message.get("tool_call_id")
                     source = pending.pop(call_id, None)
@@ -735,6 +757,10 @@ class ProjectWorkerHost:
                         return False
                     result = json.loads(message["content"])
                     name, path = source
+                    if (type(result) is dict and result == {
+                            "ok": False, "error": "discarded_for_live_instruction"}
+                            and accepted_feedback):
+                        continue
                     if name == "read_project_file":
                         if (type(result) is dict and set(result) == {"ok", "path", "content", "truncated"}
                                 and result.get("ok") is True and result.get("path") == path
@@ -786,6 +812,163 @@ class ProjectWorkerHost:
             return
         with self._batch_authorization_lock:
             self._batch_authorizations.pop(grant.grant_id, None)
+
+    def enqueue_live_instruction(
+        self, session: Session, *, run_id: str, project_id: str, request_id: str, text: str,
+        on_state: Callable[[str, str], None] | None = None,
+    ) -> dict[str, str]:
+        """Queue feedback only for one exact reservation in this parent run.
+
+        Reservations are created before dispatch, so this also accepts work waiting
+        behind the concurrency cap. The per-reservation operation lock makes queue
+        acceptance mutually exclusive with the start of a file write.
+        """
+        try:
+            conversation_id = session.conversation_id
+        except Exception:
+            conversation_id = ""
+        if (type(session) is not Session or type(run_id) is not str or not run_id
+                or type(project_id) is not str or _safe_project_id(project_id) != project_id
+                or type(request_id) is not str or not request_id or len(request_id) > 200
+                or type(text) is not str or not text.strip() or len(text) > _MAX_HOST_TASK_CHARS
+                or any(ord(char) < 32 and char not in "\n\t" for char in text)):
+            return {"state": "undelivered", "reason": "invalid_instruction"}
+        with self._reservation_lock:
+            matches = [reservation for reservation, _consumed in self._reservations.values()
+                       if self._reservation_sessions.get(reservation.reservation_id) is session
+                       and reservation.conversation_id == conversation_id
+                       and reservation.parent_run_id == run_id
+                       and reservation.project_id == project_id
+                       and reservation.reservation_id not in self._live_instruction_terminal_reservations]
+            if len(matches) != 1:
+                return {"state": "undelivered", "reason": "reservation_not_unique"}
+            reservation = matches[0]
+            operation_lock = self._live_operation_locks.get(reservation.reservation_id)
+        if operation_lock is None:
+            return {"state": "undelivered", "reason": "reservation_ended"}
+        with operation_lock:
+            with self._reservation_lock:
+                if (self._reservations.get(reservation.reservation_id, (None, False))[0] != reservation
+                        or reservation.reservation_id in self._live_instruction_terminal_reservations):
+                    return {"state": "undelivered", "reason": "reservation_ended"}
+                identity = (reservation.reservation_id, request_id)
+                old = self._live_instruction_receipts.get(identity)
+                if old is not None:
+                    return ({key: value for key, value in old.items() if key != "text"} if old.get("text") == text else {
+                        "state": "undelivered", "reason": "request_id_conflict"})
+                receipt = {"state": "queued", "reason": "accepted", "reservation_id": reservation.reservation_id,
+                           "request_id": request_id, "text": text,
+                           "history": [{"state": "queued", "reason": "accepted"}]}
+                if on_state is not None:
+                    if not callable(on_state):
+                        return {"state": "undelivered", "reason": "invalid_state_callback"}
+                    self._live_instruction_callbacks[identity] = on_state
+                self._live_instruction_receipts[identity] = receipt
+                self._live_instruction_queues.setdefault(reservation.reservation_id, []).append(receipt)
+            self._notify_live_instruction_state(reservation.reservation_id, request_id, "queued", "accepted")
+            return {key: value for key, value in receipt.items() if key != "text"}
+
+    def get_live_instruction_state(self, reservation_id: str, request_id: str) -> dict[str, Any]:
+        """Read the auditable state for one exact host-issued reservation/request pair."""
+        if type(reservation_id) is not str or type(request_id) is not str:
+            return {"state": "undelivered", "reason": "identity_mismatch"}
+        with self._reservation_lock:
+            receipt = self._live_instruction_receipts.get((reservation_id, request_id))
+            if receipt is None:
+                return {"state": "undelivered", "reason": "unknown_request"}
+            return {key: value for key, value in receipt.items() if key != "text"}
+
+    def _notify_live_instruction_state(self, reservation_id: str, request_id: str,
+                                       state: str, reason: str) -> None:
+        with self._reservation_lock:
+            callback = self._live_instruction_callbacks.get((reservation_id, request_id))
+        if callback is not None:
+            try:
+                callback(state, reason)
+            except Exception:
+                pass
+
+    def _take_live_instructions(self, reservation: ProjectWorkerReservation) -> list[dict[str, str]]:
+        with self._reservation_lock:
+            rows = self._live_instruction_queues.pop(reservation.reservation_id, [])
+            return [dict(row) for row in rows if self._live_instruction_receipts.get(
+                (reservation.reservation_id, row["request_id"]), {}).get("state") == "queued"]
+
+    def _run_live_write_checkpoint(self, reservation: ProjectWorkerReservation,
+                                   operation: Callable[[], Any]) -> tuple[bool, Any]:
+        """Hold this reservation's gate through the actual write, not just its check."""
+        operation_lock = self._live_operation_locks.get(reservation.reservation_id)
+        if operation_lock is None:
+            return False, []
+        with operation_lock:
+            with self._reservation_lock:
+                queued = [dict(row) for row in self._live_instruction_queues.get(
+                    reservation.reservation_id, [])]
+                if queued:
+                    self._live_instruction_queues[reservation.reservation_id] = []
+                    return False, queued
+                if reservation.reservation_id in self._live_instruction_terminal_reservations:
+                    return False, []
+            # enqueue_live_instruction must acquire this same per-worker gate. A
+            # feedback request cannot be acknowledged between this check and the
+            # operation's real start/completion; sibling projects stay unblocked.
+            return True, operation()
+
+    def _mark_live_instructions_sent(self, reservation: ProjectWorkerReservation,
+                                     rows: list[dict[str, str]]) -> None:
+        changed: list[str] = []
+        with self._reservation_lock:
+            for row in rows:
+                request_id = row.get("request_id")
+                receipt = self._live_instruction_receipts.get((reservation.reservation_id, request_id))
+                if receipt is not None and receipt.get("state") == "queued":
+                    receipt["state"] = "in_worker_request"
+                    receipt["reason"] = "included_in_model_request"
+                    receipt["history"].append({"state": "in_worker_request", "reason": "included_in_model_request"})
+                    changed.append(request_id)
+        for request_id in changed:
+            self._notify_live_instruction_state(
+                reservation.reservation_id, request_id, "in_worker_request", "included_in_model_request",
+            )
+
+    def _finish_live_instructions(self, reservation: ProjectWorkerReservation) -> None:
+        self._finish_live_instructions_by_id(reservation.reservation_id)
+
+    def _finish_live_instructions_by_id(self, reservation_id: str) -> None:
+        notifications: list[tuple[str, Callable[[str, str], None]]] = []
+        with self._reservation_lock:
+            self._live_instruction_terminal_reservations.add(reservation_id)
+            self._live_worker_started_reservations.discard(reservation_id)
+            self._live_instruction_queues.pop(reservation_id, None)
+            for (rid, request_id), receipt in self._live_instruction_receipts.items():
+                if rid == reservation_id and receipt.get("state") == "queued":
+                    receipt["state"] = "undelivered"
+                    receipt["reason"] = "worker_ended_before_delivery"
+                    receipt["history"].append({"state": "undelivered", "reason": "worker_ended_before_delivery"})
+                    callback = self._live_instruction_callbacks.get((rid, request_id))
+                    if callback is not None:
+                        notifications.append((request_id, callback))
+        for _request_id, callback in notifications:
+            try:
+                callback("undelivered", "worker_ended_before_delivery")
+            except Exception:
+                pass
+
+    def live_instruction_candidates(self, session: Session, *, run_id: str) -> tuple[dict[str, str], ...]:
+        """Return all nonterminal reservation projects for a session/run, including pending dispatch."""
+        if type(session) is not Session or type(run_id) is not str or not run_id:
+            return ()
+        with self._reservation_lock:
+            return tuple({
+                "reservation_id": reservation.reservation_id,
+                "project_id": reservation.project_id,
+                "task_id": reservation.task_id,
+                "state": "active" if reservation.reservation_id in self._live_worker_started_reservations else "pending",
+            } for reservation, consumed in self._reservations.values()
+                if self._reservation_sessions.get(reservation.reservation_id) is session
+                and reservation.conversation_id == session.conversation_id
+                and reservation.parent_run_id == run_id
+                and reservation.reservation_id not in self._live_instruction_terminal_reservations)
 
     def active_writing_project_ids(self, conversation_id: str) -> frozenset[str]:
         """Parent-session projects that currently hold a started worker reservation."""
@@ -934,6 +1117,7 @@ class ProjectWorkerHost:
             released = 0
             for reservation_id in reservation_ids:
                 stored = self._reservations.pop(reservation_id, None)
+                self._reservation_sessions.pop(reservation_id, None)
                 if stored is None:
                     continue
                 reservation = stored[0]
@@ -944,6 +1128,8 @@ class ProjectWorkerHost:
                     reservation.turn_epoch, reservation.project_id, reservation.task_id,
                 ))
                 released += 1
+        for reservation_id in reservation_ids:
+            self._finish_live_instructions_by_id(reservation_id)
         with self._batch_authorization_lock:
             for grant_id, (grant, _claimed) in list(self._batch_authorizations.items()):
                 if (grant.conversation_id, grant.parent_run_id, grant.turn_epoch) == parent_key:
@@ -1085,6 +1271,10 @@ class ProjectWorkerHost:
         ended_indexes: set[int] = set()
 
         def record_end(index: int, outcome: ProjectWorkerHostOutcome) -> None:
+            # Feedback eligibility ends per reservation as soon as that item is
+            # terminal; never wait for slower siblings to finish the whole batch.
+            if index < len(active_reservations):
+                self._finish_live_instructions(active_reservations[index])
             with started_indexes_lock:
                 if index not in started_indexes or index in ended_indexes:
                     return
@@ -1200,6 +1390,10 @@ class ProjectWorkerHost:
                         record_end(index, outcomes[index])
                         continue
                     active[future] = (index, root_identity)
+                    with self._reservation_lock:
+                        self._live_worker_started_reservations.add(
+                            active_reservations[index].reservation_id,
+                        )
                     active_roots.add(root_identity)
                 if active:
                     done, _ = wait(tuple(active), return_when=FIRST_COMPLETED)
@@ -1281,17 +1475,22 @@ class ProjectWorkerHost:
         )
         if error is not None:
             return _host_failure(session, request, error, reservation=reservation)
-        return self._run_reserved(
-            session, request, reservation,
-            scope_confirm_fn=scope_confirm_fn,
-            outbound_request_confirm_fn=outbound_request_confirm_fn,
-            write_confirm_fn=write_confirm_fn,
-            cancel_event=cancel_event,
-            live_binding_check=live_binding_check,
-            max_requests=max_requests,
-            before_worker_start=before_worker_start,
-            batch_authorization=batch_authorization,
-        )
+        with self._reservation_lock:
+            self._live_worker_started_reservations.add(reservation.reservation_id)
+        try:
+            return self._run_reserved(
+                session, request, reservation,
+                scope_confirm_fn=scope_confirm_fn,
+                outbound_request_confirm_fn=outbound_request_confirm_fn,
+                write_confirm_fn=write_confirm_fn,
+                cancel_event=cancel_event,
+                live_binding_check=live_binding_check,
+                max_requests=max_requests,
+                before_worker_start=before_worker_start,
+                batch_authorization=batch_authorization,
+            )
+        finally:
+            self._finish_live_instructions(reservation)
 
     def _run_reserved(
         self,
@@ -1556,6 +1755,12 @@ class ProjectWorkerHost:
         try:
             model_turn = run_project_worker_model_loop(
                 spec, request.task, client=client, max_requests=max_requests,
+                live_instruction_fn=lambda: self._take_live_instructions(reservation),
+                live_instruction_sent_fn=lambda rows: self._mark_live_instructions_sent(reservation, rows),
+                before_tool_checkpoint_fn=lambda: self._take_live_instructions(reservation),
+                live_write_checkpoint_fn=lambda operation: self._run_live_write_checkpoint(
+                    reservation, operation,
+                ),
             )
         except Exception:
             return fail("worker_loop_failed", "failed")

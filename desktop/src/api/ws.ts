@@ -287,6 +287,7 @@ export type ServerEvent =
   | { type: "client.connection.closed" }
   | { type: "client.connection.opened" }
   | { type: "user.message.persisted"; session_id: string; request_id: string }
+  | { type: "project.worker.feedback.state"; session_id: string; request_id: string; project_id: string; project_name?: string; run_id: string; state: "queued" | "in_worker_request" | "undelivered"; reason?: string | null }  | { type: "project.worker.feedback.state"; session_id: string; request_id: string; project_id: string; project_name?: string; run_id: string; state: "queued" | "in_worker_request" | "undelivered"; reason?: string | null }
   | { type: "chat.start"; request_id: string; work_run_id: string; session_id: string }
   | { type: "chat.delta"; request_id: string; work_run_id: string; session_id: string; text: string }
   | { type: "chat.done"; request_id: string; work_run_id: string; session_id: string; text: string; finish_reason: string }

@@ -725,3 +725,170 @@ def test_cancellation_raised_after_write_attempt_retains_unknown_receipt(monkeyp
         assert result.writes[0].verification == "readback_failed"
         assert result.writes[0].readback_succeeded is False
         assert result.verification_level == "not_verified"
+
+
+def test_live_instruction_discards_stale_write_call_and_retries_with_paired_transcript(monkeypatch):
+    with temporary_agent_paths(copy_tool_dirs=("common/write_text",)) as paths:
+        responses = [
+            ({"role": "assistant", "content": None, "tool_calls": [_tool_call(
+                "write_project_file", {"path": "result.txt", "content": "stale"})]}, "tool_calls"),
+            ({"role": "assistant", "content": "Applied the updated direction.", "tool_calls": []}, "stop"),
+        ]
+        client, spec, _cancel, requests, _urls = _harness(paths, monkeypatch, responses)
+        delivered = False
+
+        def take_instruction():
+            nonlocal delivered
+            if delivered or not requests:
+                return []
+            delivered = True
+            return [{"request_id": "feedback-1", "text": "Use the revised approach instead."}]
+
+        result = run_project_worker_model_loop(
+            spec, "Create result.txt.", client=client, live_instruction_fn=take_instruction,
+        )
+        assert result.status == "model_turn_finished"
+        assert result.requests == 2
+        assert result.writes == ()
+        assert not (paths.workspace / "worker-a" / "result.txt").exists()
+        retry_messages = requests[1]["messages"]
+        assert retry_messages[-3]["role"] == "assistant"
+        assert retry_messages[-2]["role"] == "tool"
+        assert json.loads(retry_messages[-2]["content"])["error"] == "discarded_for_live_instruction"
+        assert retry_messages[-1] == {"role": "user", "content": "Use the revised approach instead."}
+
+
+def test_identical_live_feedback_is_retained_and_marked_only_at_request_attempt(monkeypatch):
+    with temporary_agent_paths(copy_tool_dirs=("common/write_text",)) as paths:
+        responses = [
+            ({"role": "assistant", "content": None, "tool_calls": [_tool_call(
+                "write_project_file", {"path": "result.txt", "content": "stale"})]}, "tool_calls"),
+            ({"role": "assistant", "content": "Done with both directions.", "tool_calls": []}, "stop"),
+        ]
+        client, spec, _cancel, requests, _urls = _harness(paths, monkeypatch, responses)
+        ready = False
+        transitions: list[list[str]] = []
+
+        def take_rows():
+            nonlocal ready
+            if ready or not requests:
+                return []
+            ready = True
+            return [
+                {"request_id": "feedback-a", "text": "Same instruction."},
+                {"request_id": "feedback-b", "text": "Same instruction."},
+            ]
+
+        result = run_project_worker_model_loop(
+            spec, "Create result.txt.", client=client,
+            live_instruction_fn=take_rows,
+            live_instruction_sent_fn=lambda rows: transitions.append([r["request_id"] for r in rows]),
+        )
+        assert result.status == "model_turn_finished"
+        assert transitions == [["feedback-a", "feedback-b"]]
+        assert requests[1]["messages"][-2:] == [
+            {"role": "user", "content": "Same instruction."},
+            {"role": "user", "content": "Same instruction."},
+        ]
+        assert not (paths.workspace / "worker-a" / "result.txt").exists()
+
+
+def test_feedback_arriving_during_final_text_is_re_requested(monkeypatch):
+    with temporary_agent_paths(copy_tool_dirs=("common/write_text",)) as paths:
+        responses = [
+            ({"role": "assistant", "content": "Old final answer.", "tool_calls": []}, "stop"),
+            ({"role": "assistant", "content": "Final answer after feedback.", "tool_calls": []}, "stop"),
+        ]
+        client, spec, _cancel, requests, _urls = _harness(paths, monkeypatch, responses)
+        calls = 0
+
+        def take_row():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                return [{"request_id": "during-final", "text": "Please revise before finishing."}]
+            return []
+
+        result = run_project_worker_model_loop(
+            spec, "Summarize.", client=client, live_instruction_fn=take_row,
+        )
+        assert result.status == "model_turn_finished"
+        assert result.final_text == "Final answer after feedback."
+        assert requests[1]["messages"][-1] == {
+            "role": "user", "content": "Please revise before finishing.",
+        }
+
+
+def test_feedback_at_pre_tool_checkpoint_prevents_write_start(monkeypatch):
+    with temporary_agent_paths(copy_tool_dirs=("common/write_text",)) as paths:
+        responses = [
+            ({"role": "assistant", "content": None, "tool_calls": [_tool_call(
+                "write_project_file", {"path": "result.txt", "content": "stale"})]}, "tool_calls"),
+            ({"role": "assistant", "content": "Replanned safely.", "tool_calls": []}, "stop"),
+        ]
+        client, spec, _cancel, requests, _urls = _harness(paths, monkeypatch, responses)
+        sent = False
+
+        def pre_tool():
+            nonlocal sent
+            if sent:
+                return []
+            sent = True
+            return [{"request_id": "racing-feedback", "text": "Before the write, revise."}]
+
+        result = run_project_worker_model_loop(
+            spec, "Write a result.", client=client,
+            live_instruction_fn=lambda: [], before_tool_checkpoint_fn=pre_tool,
+        )
+        assert result.status == "model_turn_finished"
+        assert result.writes == ()
+        assert not (paths.workspace / "worker-a" / "result.txt").exists()
+        assert requests[1]["messages"][-1] == {
+            "role": "user", "content": "Before the write, revise.",
+        }
+
+
+def test_queued_feedback_enters_first_request_with_one_request_budget(monkeypatch):
+    with temporary_agent_paths(copy_tool_dirs=("common/write_text",)) as paths:
+        responses = [({"role": "assistant", "content": "Revised.", "tool_calls": []}, "stop")]
+        client, spec, _cancel, requests, _urls = _harness(paths, monkeypatch, responses)
+        queued = [{"request_id": "queued-before-start", "text": "Use the new direction."}]
+        states = []
+
+        def take():
+            result = list(queued)
+            queued.clear()
+            return result
+
+        result = run_project_worker_model_loop(
+            spec, "Original task", client=client, max_requests=1,
+            live_instruction_fn=take,
+            live_instruction_sent_fn=lambda rows: states.append((len(requests), list(rows))),
+        )
+        assert result.status == "model_turn_finished"
+        assert len(requests) == 1
+        assert requests[0]["messages"][-1] == {"role": "user", "content": "Use the new direction."}
+        assert states == [(0, [{"request_id": "queued-before-start", "text": "Use the new direction."}])]
+
+
+def test_queued_feedback_is_not_marked_delivered_when_outbound_denied(monkeypatch):
+    with temporary_agent_paths(copy_tool_dirs=("common/write_text",)) as paths:
+        client, spec, _cancel, requests, _urls = _harness(
+            paths, monkeypatch, [({"role": "assistant", "content": "unused", "tool_calls": []}, "stop")],
+        )
+        spec = replace(spec, outbound_request_confirm_fn=lambda _preview: "n")
+        queued = [{"request_id": "pending", "text": "New direction"}]
+        sent = []
+
+        def take():
+            rows = list(queued)
+            queued.clear()
+            return rows
+
+        result = run_project_worker_model_loop(
+            spec, "Original task", client=client, max_requests=1,
+            live_instruction_fn=take, live_instruction_sent_fn=lambda rows: sent.extend(rows),
+        )
+        assert result.error_code == "outbound_request_denied"
+        assert requests == []
+        assert sent == []

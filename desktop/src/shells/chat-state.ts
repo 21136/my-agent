@@ -4,6 +4,7 @@ import { requiresExternalHandoffReview, parseExternalHandoffReview } from "./uni
 import {
   isCompanionOrchestrationOnlyChatText,
   polishSystemNoticeText,
+  projectWorkerFeedbackStatusText,
   polishToolProgressText,
   stripCompanionOrchestrationProse,
 } from "./unified/system-notice-copy";
@@ -734,6 +735,7 @@ export function createChatSession(
   const postTurnConfirmations = new Map<string, { sessionId: string; done: boolean; subtype?: "work_record_reply_excerpt" | "work_record_auto_candidate" }>();
   const requirementVerificationConfirmations = new Map<string, { sessionId: string; runId: string; done: boolean; payload: unknown; preview: string }>();
   const postTurnResults = new Set<string>();
+  const projectWorkerFeedbackStates = new Map<string, string>();
   const controlConfirmations = new Set<string>();
 
   let turnKeySeq = 0;
@@ -1659,6 +1661,16 @@ export function createChatSession(
       case "chat.error":
       case "chat.cancel.result":
         return handleParallelChatEvent(event);
+      case "project.worker.feedback.state": {
+        if (event.session_id !== model.sessionId || !event.request_id || !event.project_id || !event.run_id) return false;
+        const prior = projectWorkerFeedbackStates.get(event.request_id);
+        const rank = { queued: 1, in_worker_request: 2, undelivered: 3 };
+        if (!(event.state in rank) || (prior && rank[event.state] <= rank[prior as keyof typeof rank])) return false;
+        projectWorkerFeedbackStates.set(event.request_id, event.state);
+        model.blocks.push({ kind: "notice", text: projectWorkerFeedbackStatusText(event.state, event.project_name ?? event.project_id, event.reason), plainText: true });
+        notify();
+        return true;
+      }
       case "work.instruction.state":
         return handleWorkInstructionState(event);
       case "companion.orchestration.state":

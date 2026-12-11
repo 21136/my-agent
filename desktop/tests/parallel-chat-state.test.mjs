@@ -166,3 +166,22 @@ test("parallel interrupted reply renders its partial bubble with one inline inte
   assert.doesNotMatch(html, /role="alert"|聊天失败/);
   assert.equal((html.match(/回复未完整收到/g) || []).length, 1);
 });
+
+test("project worker feedback states are consumed by the chat reducer and shown distinctly", () => {
+  const chat = setup();
+  const base = {
+    type: "project.worker.feedback.state",
+    session_id: sessionId,
+    request_id: "feedback-request-1",
+    project_id: "beta",
+    project_name: "Beta",
+    run_id: runId,
+  };
+  assert.equal(chat.handleEvent({ ...base, state: "queued" }), true);
+  assert.match(chat.model.blocks.at(-1).text, /已将反馈排入.*队列/);
+  assert.equal(chat.handleEvent({ ...base, state: "queued" }), false);
+  assert.equal(chat.handleEvent({ ...base, state: "in_worker_request" }), true);
+  assert.match(chat.model.blocks.at(-1).text, /不代表已执行或完成修改/);
+  assert.equal(chat.handleEvent({ ...base, state: "undelivered", reason: "project_ambiguous" }), true);
+  assert.match(chat.model.blocks.at(-1).text, /未送达.*项目目标不明确.*没有转派/);
+});

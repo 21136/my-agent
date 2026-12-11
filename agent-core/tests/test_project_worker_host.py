@@ -19,7 +19,10 @@ import llm_client
 from llm_client import LLMClient, LLMConfig
 from project_mode import create_project
 from project_worker_execution import PROJECT_WORKER_COORDINATOR
-from project_worker_host import ProjectWorkerCancelTarget, ProjectWorkerHost, ProjectWorkerHostRequest
+from project_worker_host import (
+    ProjectWorkerCancelTarget, ProjectWorkerHost, ProjectWorkerHostOutcome,
+    ProjectWorkerHostRequest,
+)
 from session import create_new
 from tests.isolation_helpers import temporary_agent_paths
 
@@ -1743,3 +1746,243 @@ def test_worker_batch_trace_marks_model_failure_failed_without_error_details(mon
         assert [row["phase"] for row in rows] == ["queued", "authorized", "ended"]
         assert rows[-1]["status"] == "failed"
         assert "PRIVATE_PROVIDER_ERROR" not in "\n".join(row.getMessage() for row in caplog.records)
+
+
+def test_live_instruction_binds_unique_reserved_project_including_queued_worker(monkeypatch):
+    with temporary_agent_paths() as paths:
+        create_project(paths, "project-alpha", project_template="light")
+        create_project(paths, "project-beta", project_template="light")
+        create_project(paths, "project-gamma", project_template="light")
+        session = create_new(paths, conversation_id="20261207-live000001")
+        session._ordinary_work_intent = "execute"
+        host, _clients = _host(paths, monkeypatch, lambda request: pytest.fail("not dispatched"))
+        requests = [_request(name, f"task-{name}", "explicit") for name in (
+            "project-alpha", "project-beta", "project-gamma")]
+        requests.append(_request("project-alpha", "task-project-alpha-2", "second task"))
+        reservations = host.reserve_many(
+            session, requests, parent_run_id="main-run", turn_epoch=1,
+            live_binding_check=_reservation_live(session, "main-run", 1),
+        )
+        # Third reservation may still be waiting behind the host's two-worker limit.
+        states: list[tuple[str, str]] = []
+        candidates = host.live_instruction_candidates(session, run_id="main-run")
+        assert len(candidates) == 4
+        assert candidates[2]["project_id"] == "project-gamma"
+        assert candidates[2]["state"] == "pending"
+        accepted = host.enqueue_live_instruction(
+            session, run_id="main-run", project_id="project-gamma",
+            request_id="feedback-1", text="Update the implementation detail",
+            on_state=lambda state, reason: states.append((state, reason)),
+        )
+        assert accepted["state"] == "queued"
+        assert accepted["reason"] == "accepted"
+        assert states == [("queued", "accepted")]
+        duplicate_text = host.enqueue_live_instruction(
+            session, run_id="main-run", project_id="project-gamma",
+            request_id="feedback-2", text="Update the implementation detail",
+        )
+        assert duplicate_text["state"] == "queued"
+        taken = host._take_live_instructions(reservations[2])
+        assert len(taken) == 2
+        # Draining is not delivery: status remains queued until a validated POST attempt.
+        assert host.get_live_instruction_state(reservations[2].reservation_id, "feedback-1")["state"] == "queued"
+        host._mark_live_instructions_sent(reservations[2], taken)
+        assert host.get_live_instruction_state(reservations[2].reservation_id, "feedback-1")["state"] == "in_worker_request"
+        pending_at_end = host.enqueue_live_instruction(
+            session, run_id="main-run", project_id="project-gamma",
+            request_id="feedback-3", text="queued immediately before termination",
+        )
+        assert pending_at_end["state"] == "queued"
+        duplicate_receipt = host.enqueue_live_instruction(
+            session, run_id="main-run", project_id="project-gamma",
+            request_id="feedback-1", text="Update the implementation detail",
+        )
+        assert duplicate_receipt["request_id"] == accepted["request_id"]
+        assert duplicate_receipt["state"] == "in_worker_request"
+        assert host.enqueue_live_instruction(
+            session, run_id="other-run", project_id="project-gamma",
+            request_id="feedback-x", text="wrong run",
+        )["state"] == "undelivered"
+        assert host.enqueue_live_instruction(
+            session, run_id="main-run", project_id="project-alpha",
+            request_id="feedback-y", text="must be unique",
+        )["state"] == "undelivered"
+        host.release_parent_run(conversation_id=session.conversation_id,
+                                parent_run_id="main-run", turn_epoch=1)
+        state = host.get_live_instruction_state(reservations[2].reservation_id, "feedback-1")
+        assert state["state"] == "in_worker_request"
+        assert state["history"] == [
+            {"state": "queued", "reason": "accepted"},
+            {"state": "in_worker_request", "reason": "included_in_model_request"},
+        ]
+        assert host.get_live_instruction_state(reservations[2].reservation_id, "feedback-3")["state"] == "undelivered"
+        assert states[-1] == ("in_worker_request", "included_in_model_request")
+        assert host.get_live_instruction_state(reservations[2].reservation_id, "feedback-2")["state"] == "in_worker_request"
+        assert host.live_instruction_candidates(session, run_id="main-run") == ()
+
+
+def test_feedback_enqueue_cannot_be_acknowledged_in_write_checkpoint_gap(monkeypatch):
+    with temporary_agent_paths() as paths:
+        create_project(paths, "project-race", project_template="light")
+        session = create_new(paths, conversation_id="20261207-live-race01")
+        session._ordinary_work_intent = "execute"
+        host, _clients = _host(paths, monkeypatch, lambda request: pytest.fail("not dispatched"))
+        request = _request("project-race", "task-race", "explicit")
+        reservation = host.reserve_many(
+            session, [request], parent_run_id="race-run", turn_epoch=1,
+            live_binding_check=_reservation_live(session, "race-run", 1),
+        )[0]
+        operation_started = threading.Event()
+        release_write = threading.Event()
+        write_completed = threading.Event()
+        accepted: list[dict[str, str]] = []
+
+        def simulated_write():
+            operation_started.set()
+            assert release_write.wait(2)
+            write_completed.set()
+            return "written"
+
+        operation_result: list[tuple[bool, Any]] = []
+        writer = threading.Thread(target=lambda: operation_result.append(
+            host._run_live_write_checkpoint(reservation, simulated_write)))
+        writer.start()
+        assert operation_started.wait(2)
+        sender_attempting = threading.Event()
+        def send_feedback():
+            sender_attempting.set()
+            accepted.append(host.enqueue_live_instruction(
+                session, run_id="race-run", project_id="project-race", request_id="feedback-race",
+                text="Revise after the current write."))
+        sender = threading.Thread(target=send_feedback)
+        sender.start()
+        assert sender_attempting.wait(2)
+        # The feedback cannot be reported queued while the real write is in flight.
+        assert not accepted
+        release_write.set()
+        writer.join(2)
+        sender.join(2)
+        assert not writer.is_alive() and not sender.is_alive()
+        assert operation_result == [(True, "written")]
+        assert write_completed.is_set()
+        assert accepted[0]["state"] == "queued"
+
+
+def test_run_many_marks_each_reservation_terminal_before_sibling_finishes(monkeypatch):
+    with temporary_agent_paths() as paths:
+        create_project(paths, "project-fast", project_template="light")
+        create_project(paths, "project-slow", project_template="light")
+        session = create_new(paths, conversation_id="20261207-live-end01")
+        session._ordinary_work_intent = "execute"
+        host, _clients = _host(paths, monkeypatch, lambda request: pytest.fail("not dispatched"))
+        requests = [
+            _request("project-fast", "task-fast", "fast"),
+            _request("project-slow", "task-slow", "slow"),
+        ]
+        reservations = host.reserve_many(
+            session, requests, parent_run_id="end-run", turn_epoch=1,
+            live_binding_check=_reservation_live(session, "end-run", 1),
+        )
+        fast_started = threading.Event()
+        fast_finish = threading.Event()
+        slow_started = threading.Event()
+        slow_finish = threading.Event()
+
+        def fake_run(_session, request, reservation, **kwargs):
+            batch_trace = kwargs["batch_trace"]
+            _batch_id, _queued_at, index, started_indexes, _started_lock = batch_trace
+            with _started_lock:
+                started_indexes.add(index)
+            if request.project_id == "project-fast":
+                fast_started.set()
+                assert fast_finish.wait(3)
+            else:
+                slow_started.set()
+                assert slow_finish.wait(3)
+            return ProjectWorkerHostOutcome(
+                worker_id=reservation.worker_id, run_id=reservation.parent_run_id,
+                turn_epoch=reservation.turn_epoch, conversation_id=reservation.conversation_id,
+                project_id=reservation.project_id, task_id=reservation.task_id,
+                status="blocked", error_code="test_terminal",
+                parent_run_id=reservation.parent_run_id, worker_run_id=reservation.worker_run_id,
+                reservation_id=reservation.reservation_id,
+            )
+
+        host._run_reserved = fake_run
+        run_result: list[tuple[ProjectWorkerHostOutcome, ...]] = []
+        runner = threading.Thread(target=lambda: run_result.append(host.run_many(
+            session, requests, scope_confirm_fn=lambda _preview: "y",
+            outbound_request_confirm_fn=lambda _preview: "y",
+            write_confirm_fn=lambda _preview, _all: "y", cancel_event=threading.Event(),
+            parent_run_id="end-run", turn_epoch=1,
+            live_binding_check=_reservation_live(session, "end-run", 1),
+            reservations=reservations,
+        )))
+        runner.start()
+        assert fast_started.wait(3) and slow_started.wait(3)
+        assert host.enqueue_live_instruction(
+            session, run_id="end-run", project_id="project-fast", request_id="fast-feedback",
+            text="fast worker feedback",
+        )["state"] == "queued"
+        fast_finish.set()
+        fast_terminal = False
+        for _ in range(100):
+            if host.get_live_instruction_state(reservations[0].reservation_id, "fast-feedback")["state"] == "undelivered":
+                fast_terminal = True
+                break
+            threading.Event().wait(0.01)
+        assert fast_terminal
+        assert host.enqueue_live_instruction(
+            session, run_id="end-run", project_id="project-fast", request_id="after-end",
+            text="must not be accepted after this worker ended",
+        )["state"] == "undelivered"
+        remaining = host.live_instruction_candidates(session, run_id="end-run")
+        assert [row["project_id"] for row in remaining] == ["project-slow"]
+        slow_finish.set()
+        runner.join(3)
+        assert not runner.is_alive()
+        assert len(run_result[0]) == 2
+
+
+def test_first_request_batch_feedback_requires_exact_host_admission(monkeypatch):
+    from project_worker_model_loop import TOOL_DEFINITIONS, build_worker_system_prompt
+
+    with temporary_agent_paths() as paths:
+        create_project(paths, "project-alpha", project_template="light")
+        create_project(paths, "project-beta", project_template="light")
+        session = create_new(paths, conversation_id="20261207-first-feedback")
+        session._ordinary_work_intent = "execute"
+        host, _clients = _host(paths, monkeypatch, lambda _request: pytest.fail("no model"))
+        alpha = _request("project-alpha", "task-a", "Original task")
+        beta = _request("project-beta", "task-b", "Other task")
+        live = _reservation_live(session, "parent-run", 1)
+        reservations = host.reserve_many(session, [alpha, beta], parent_run_id="parent-run",
+                                         turn_epoch=1, live_binding_check=live)
+        grant = host.authorize_batch(session, [alpha, beta], reservations,
+                                     confirm_fn=lambda _preview: "y", cancel_event=threading.Event(),
+                                     parent_run_id="parent-run", turn_epoch=1, live_binding_check=live)
+        assert grant is not None
+        assert host.enqueue_live_instruction(session, run_id="parent-run", project_id="project-alpha",
+                                             request_id="legit", text="Approved feedback")["state"] == "queued"
+        assert host.enqueue_live_instruction(session, run_id="parent-run", project_id="project-beta",
+                                             request_id="sibling", text="Sibling feedback")["state"] == "queued"
+        system = build_worker_system_prompt(
+            alpha.project_id, alpha.read_targets, alpha.write_targets, task=alpha.task.strip(),
+            skills_root=paths.evolve / "skills", conversation_id=session.conversation_id,
+            worker_task_id=alpha.task_id, authorized_skill_ids=alpha.authorized_skill_ids,
+        )
+        def preview(text):
+            return json.dumps({
+                "method": "POST", "model_id": grant.model_id, "vendor": grant.provider,
+                "endpoint": grant.endpoint, "session_id": grant.conversation_id,
+                "headers": {"Authorization": "[redacted]", "Content-Type": "application/json"},
+                "scope": {"project_id": alpha.project_id, "project_root": "workspace/project-alpha",
+                          "read_targets": list(alpha.read_targets), "write_targets": list(alpha.write_targets),
+                          "run_id": "parent-run", "turn_epoch": 1, "request_number": 1},
+                "provider_payload": {"model": grant.provider_model, "temperature": 0.0, "stream": False,
+                    "tools": TOOL_DEFINITIONS, "messages": [{"role": "system", "content": system},
+                    {"role": "user", "content": alpha.task}, {"role": "user", "content": text}]},
+            })
+        assert host._batch_outbound_preview_matches(preview("Approved feedback"), grant, session, alpha, reservations[0])
+        assert not host._batch_outbound_preview_matches(preview("Forged feedback"), grant, session, alpha, reservations[0])
+        assert not host._batch_outbound_preview_matches(preview("Sibling feedback"), grant, session, alpha, reservations[0])

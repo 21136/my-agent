@@ -123,3 +123,8 @@ test("delivery and work-instruction labels hide success noise", () => {
   assert.equal(copy.parallelChatUserFootnote("interrupted"), null);
   assert.match(copy.workInstructionChatStatusLabel("undelivered", "范围不允许"), /未送达/);
 });
+test("project worker feedback notices distinguish queue, request entry, and undelivered without claiming execution", () => {
+  assert.match(copy.projectWorkerFeedbackStatusText("queued", "Beta"), /已将反馈排入.*队列/);
+  assert.match(copy.projectWorkerFeedbackStatusText("in_worker_request", "Beta"), /不代表已执行或完成修改/);
+  assert.match(copy.projectWorkerFeedbackStatusText("undelivered", "Beta", "project_ambiguous"), /未送达.*项目目标不明确.*没有转派/);
+});

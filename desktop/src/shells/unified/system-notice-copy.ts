@@ -324,3 +324,16 @@ export function polishStatusBarNotice(text: string): string {
   if (!polished) return "";
   return polished.length > 48 ? `${polished.slice(0, 48)}…` : polished;
 }
+
+/** Explicit delivery states; entering a request is not evidence that work was performed. */
+export function projectWorkerFeedbackStatusText(
+  state: "queued" | "in_worker_request" | "undelivered",
+  projectName: string,
+  reason?: string | null,
+): string {
+  const project = projectName.trim() || "指定项目";
+  if (state === "queued") return `已将反馈排入「${project}」Worker 队列；尚未确认进入 Worker 请求。`;
+  if (state === "in_worker_request") return `「${project}」Worker 已将反馈纳入请求上下文；这不代表已执行或完成修改。`;
+  const detail = reason === "project_ambiguous" ? "项目目标不明确" : reason === "project_not_authorized_or_active" ? "项目未授权或 Worker 已不在运行" : "当前无法送达";
+  return `「${project}」Worker 反馈未送达（${detail}）；没有转派到其他项目。`;
+}

@@ -9870,6 +9870,96 @@ class WsSessionHandler:
         except Exception:
             return "clarify", "router_unavailable"
 
+    async def _classify_project_worker_feedback(
+        self, text: str, session: Session, project_labels: dict[str, str],
+    ) -> tuple[str, str | None, str | None]:
+        """Semantic-only project feedback routing; candidate IDs come from trusted host state."""
+        from project_worker_feedback import resolve_feedback_target
+        try:
+            from llm_client import LLMClient
+            from llm_role_model_preferences import load_role_model_preferences
+
+            session.ensure_messages_loaded()
+            with session._messages_instance_lock:
+                history = [
+                    {"role": row.get("role"), "content": row.get("content")}
+                    for row in session.messages[-24:]
+                    if type(row) is dict and row.get("role") in {"user", "assistant"}
+                    and type(row.get("content")) is str
+                ]
+            candidates = [{"project_id": pid, "name": name} for pid, name in project_labels.items()]
+            prompt = (
+                "PROJECT_WORKER_FEEDBACK_ROUTER v1. Classify the final user message using same-session history and these "
+                "currently active, already authorized project-worker candidates: " +
+                json.dumps(candidates, ensure_ascii=False) + ". Return ONLY JSON: "
+                "{\"route\":\"feedback|not_feedback|clarify\",\"confidence\":\"high|low\",\"project_id\":\"exact candidate ID|ambiguous|none\"}. "
+                "feedback means a clear, direct, single-project opinion or instruction intended for that project's running worker, "
+                "not a request to the main Agent. Use exact candidate ID. Match project names/aliases from context, not ID text alone. "
+                "If multiple projects, an unmapped project, quoted/negated discussion, uncertain intent, or unclear target, choose clarify. "
+                "Ordinary chat and additional instructions to the main Agent are not feedback. Never use keyword rules; do not infer from "
+                "mere project mention. Do not answer or call tools."
+            )
+            client = LLMClient(paths=self.paths)
+            model = load_role_model_preferences(self.paths)["main"]
+            with model_request_scope("project_worker_feedback_router"):
+                response = await asyncio.to_thread(
+                    client.chat,
+                    [{"role": "system", "content": prompt}, *history, {"role": "user", "content": text}],
+                    model=model, tools=[],
+                )
+            if response.tool_calls or type(response.content) is not str:
+                return "not_feedback", None, None
+            decision = json.loads(response.content)
+            if type(decision) is not dict or decision.get("route") not in {"feedback", "not_feedback", "clarify"}:
+                return "not_feedback", None, None
+            if decision.get("route") == "not_feedback":
+                return "not_feedback", None, None
+            if decision.get("route") == "clarify" or decision.get("confidence") != "high":
+                return "clarify", "project_feedback_ambiguous", None
+            project_id, reason = resolve_feedback_target(
+                {**decision, "route": "project_worker_feedback"},
+                mapped_project_ids=project_labels, active_project_ids=project_labels,
+            )
+            return ("feedback", None, project_id) if project_id else ("clarify", reason, None)
+        except Exception:
+            # Optional routing must not steal ordinary chat or primary-Agent follow-ups.
+            return "not_feedback", None, None
+
+    def _active_project_worker_feedback_candidates(
+        self, session: Session, repl: Any, run_id: str,
+    ) -> dict[str, str]:
+        host = getattr(getattr(repl, "agent", None), "project_worker_host", None)
+        candidates_fn = getattr(host, "live_instruction_candidates", None)
+        enqueue = getattr(host, "enqueue_live_instruction", None)
+        if not callable(candidates_fn) or not callable(enqueue):
+            return {}
+        try:
+            from multi_project_work_records import _read_project_sessions
+            from project_mode import list_projects, project_dir
+            mapped_ids = set(_read_project_sessions(session.paths))
+            valid_ids = set(list_projects(session.paths))
+            # Includes reservations waiting behind the host concurrency cap; never broaden
+            # or change active_writing_project_ids semantics for unrelated callers.
+            rows = candidates_fn(session, run_id=run_id)
+            active_ids = {
+                row.get("project_id") for row in rows if type(row) is dict
+                and row.get("state") in {"active", "pending"}
+                and type(row.get("project_id")) is str
+            }
+            labels: dict[str, str] = {}
+            for pid in sorted(active_ids & mapped_ids & valid_ids):
+                title = pid
+                try:
+                    for line in (project_dir(session.paths, pid) / "PROJECT.md").read_text(encoding="utf-8").splitlines()[:12]:
+                        if line.startswith("# "):
+                            title = line[2:].strip() or pid
+                            break
+                except (OSError, UnicodeError):
+                    pass
+                labels[pid] = title
+            return labels
+        except Exception:
+            return {}
     @staticmethod
     def _active_work_clarification(reason: str | None) -> str:
         if reason in {"stop_request", "ambiguous_stop"}:
@@ -10224,6 +10314,69 @@ class WsSessionHandler:
                          "message": "\u672c\u8fde\u63a5\u7684\u8bf7\u6c42\u53bb\u91cd\u5bb9\u91cf\u5df2\u8fbe\u4e0a\u9650\uff1b\u672c\u6761\u672a\u5904\u7406\u3002"})
             return
         bridge._active_message_seen_requests.add(request_id)
+        feedback_candidates = self._active_project_worker_feedback_candidates(session, repl, work_snapshot.run_id)
+        if feedback_candidates:
+            from project_worker_feedback import resolve_feedback_target
+            feedback_route, feedback_reason, feedback_project_id = await self._classify_project_worker_feedback(
+                text, session, feedback_candidates,
+            )
+            if feedback_route == "clarify":
+                await self._dispatch_parallel_chat(
+                    message, repl, bridge, work_snapshot,
+                    forced_response="我无法唯一确认你要反馈给哪个正在运行的项目 Worker；没有转派。请明确项目名称，或说明这是给主 Agent 的补充指令。",
+                )
+                return
+            if feedback_route == "feedback" and feedback_project_id:
+                current = self._active_work_run_for_session(bridge, session)
+                if current is None or current.run_id != work_snapshot.run_id or current.state != "running":
+                    bridge.emit({"type": "chat.error", "request_id": request_id, "work_run_id": work_snapshot.run_id,
+                                 "session_id": session.conversation_id, "code": "run_ended_during_routing",
+                                 "message": "工作 run 已结束；反馈未投递。"})
+                    return
+                session.ensure_messages_loaded()
+                with session._messages_instance_lock:
+                    duplicate = any(
+                        type(row) is dict and type(row.get(HOST_INTERNAL_METADATA_KEY)) is dict
+                        and row[HOST_INTERNAL_METADATA_KEY].get("project_worker_feedback_request_id") == request_id
+                        for row in session.messages
+                    )
+                if duplicate:
+                    bridge.emit({"type": "project.worker.feedback.state", "session_id": session.conversation_id,
+                                 "request_id": request_id, "project_id": feedback_project_id,
+                                 "run_id": work_snapshot.run_id, "state": "undelivered", "reason": "duplicate_request"})
+                    return
+                session.append_message({
+                    "role": "user", "content": text,
+                    HOST_INTERNAL_METADATA_KEY: {"project_worker_feedback_request_id": request_id,
+                                                 "project_id": feedback_project_id, "run_id": work_snapshot.run_id},
+                })
+                bridge.emit({"type": "user.message.persisted", "session_id": session.conversation_id,
+                             "request_id": request_id})
+                host = repl.agent.project_worker_host
+                last_feedback_state: str | None = None
+                feedback_state_rank = {"queued": 1, "in_worker_request": 2, "undelivered": 3}
+                def on_feedback_state(state: str, reason: str | None = None) -> None:
+                    nonlocal last_feedback_state
+                    if state not in {"queued", "in_worker_request", "undelivered"}:
+                        state, reason = "undelivered", "invalid_host_state"
+                    if last_feedback_state is not None and feedback_state_rank[state] <= feedback_state_rank[last_feedback_state]:
+                        return
+                    last_feedback_state = state
+                    bridge.emit({"type": "project.worker.feedback.state", "session_id": session.conversation_id,
+                                 "request_id": request_id, "project_id": feedback_project_id,
+                                 "project_name": feedback_candidates.get(feedback_project_id, feedback_project_id),
+                                 "run_id": work_snapshot.run_id, "state": state, "reason": reason})
+                try:
+                    result = host.enqueue_live_instruction(
+                        session, run_id=work_snapshot.run_id, project_id=feedback_project_id,
+                        request_id=request_id, text=text, on_state=on_feedback_state,
+                    )
+                    if type(result) is not dict or result.get("state") not in {"queued", "undelivered"}:
+                        result = {"state": "undelivered", "reason": "invalid_host_result"}
+                except Exception:
+                    result = {"state": "undelivered", "reason": "host_unavailable"}
+                on_feedback_state(result["state"], result.get("reason"))
+                return
         with model_request_scope("active_work_router", request_id, run_id=work_snapshot.run_id):
             route, reason = await self._classify_active_work_message(text, session)
         current = self._active_work_run_for_session(bridge, session)
