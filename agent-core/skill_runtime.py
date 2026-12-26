@@ -519,12 +519,17 @@ def format_loaded_skill_context(
     return header + "\n\n".join(blocks)
 
 
-def build_skill_prompt_sections(session, skills_root) -> tuple[str, str]:
+def build_skill_prompt_sections(session, skills_root, *, compact: bool = False) -> tuple[str, str]:
     """Return (catalog, loaded_context) for loader overlay."""
     registry = get_skill_registry(skills_root)
     state = getattr(session, "_skill_runtime", None)
     scope = getattr(state, "scope", None) or "agent"
-    catalog = format_skill_catalog(registry, scope=scope)
+    if compact:
+        entries = [f"{item.skill_id}（{item.description[:48]}）" for item in _descriptors_for_scope(registry, scope)]
+        catalog = ("[Skill 目录] 按需先调用 load_workflow_skill，参数 skill_id。加载不授予权限。\n"
+                   + "\n".join(entries)) if entries else ""
+    else:
+        catalog = format_skill_catalog(registry, scope=scope)
     context = format_loaded_skill_context(registry, state)
     return catalog, context
 

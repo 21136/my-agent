@@ -16,6 +16,7 @@ LlmRole = Literal[
     "topic_routing",
     "evolve_checkpoint",
     "audit",
+    "diagnostic",
 ]
 
 _ROLE_ENV: dict[LlmRole, tuple[str, ...]] = {
@@ -23,6 +24,7 @@ _ROLE_ENV: dict[LlmRole, tuple[str, ...]] = {
     "checker": ("CHECKER_MODEL",),
     "deliverable_review": ("DELIVERABLE_REVIEW_MODEL",),
     "topic_routing": ("PLAN_SPAWN_MODEL",),
+    "diagnostic": ("DIAGNOSTIC_MODEL",),
 }
 
 _ROLE_DEFAULT_MODEL_ID: dict[LlmRole, str] = {
@@ -40,6 +42,7 @@ _ROLE_DEFAULT_TIER: dict[LlmRole, str] = {
     "topic_routing": "flash",
     "evolve_checkpoint": "flash",
     "audit": "pro",
+    "diagnostic": "flash",
 }
 
 
@@ -86,7 +89,7 @@ def resolve_model_id_for_role(
     session_meta = meta or SessionMeta()
 
     preference_role = "main" if role == "main_turn" else (
-        "subagent" if role in {"explore", "checker", "deliverable_review", "topic_routing"} else ""
+        "subagent" if role in {"explore", "checker", "deliverable_review", "topic_routing", "diagnostic"} else ""
     )
     role_settings = None
     if preference_role:

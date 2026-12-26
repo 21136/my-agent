@@ -530,7 +530,7 @@ def _vision_data_uris_for_attachment(
         return []
 
 
-def _multimodal_user_content(session: Session, content: str) -> list[dict[str, Any]] | None:
+def _multimodal_user_content(session: Session, content: str, *, images=None) -> list[dict[str, Any]] | None:
     if not content.strip().startswith("[附件]"):
         return None
     blocks: list[dict[str, Any]] = [{"type": "text", "text": content}]
@@ -542,6 +542,8 @@ def _multimodal_user_content(session: Session, content: str) -> list[dict[str, A
         ref, metadata = match.groups()
         mime = re.split(r"[;,；]", metadata.rsplit(",", maxsplit=1)[-1], maxsplit=1)[0].strip()
         for data_uri in _vision_data_uris_for_attachment(session, ref.strip(), mime):
+            if images is not None and mime.casefold().startswith("image/"):
+                images[ref.strip()] = data_uri
             detail = "high" if mime.casefold() == "application/pdf" else "auto"
             blocks.append(
                 {

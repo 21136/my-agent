@@ -1,0 +1,80 @@
+.error-diagnostic-card {
+  margin: .8rem 0;
+  padding: .9rem 1rem;
+  max-width: 58rem;
+  border: 1px solid color-mix(in srgb, var(--ma-accent, #8b83ff) 42%, var(--ma-border, #777));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--ma-surface, #202332) 92%, var(--ma-accent, #8b83ff));
+  color: var(--ma-text, inherit);
+  overflow-wrap: anywhere;
+}
+.error-diagnostic-header,
+.error-diagnostic-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6rem;
+}
+.error-diagnostic-header > span,
+.error-diagnostic-running,
+.error-diagnostic-failure,
+.error-diagnostic-details summary {
+  color: var(--ma-text-muted, #9299a8);
+  font-size: .84rem;
+}
+.error-diagnostic-summary { margin: .5rem 0; white-space: pre-wrap; }
+.error-diagnostic-report { margin: .55rem 0; }
+.error-diagnostic-running { margin: .45rem 0; }
+.error-diagnostic-failure { margin: .45rem 0; color: var(--ma-danger, #e87888); white-space: pre-wrap; }
+.error-diagnostic-actions { justify-content: flex-start; margin-top: .5rem; }
+.error-diagnostic-follow-up { display: flex; align-items: flex-end; gap: .5rem; margin-top: .65rem; }
+.error-diagnostic-follow-up textarea {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+  padding: .5rem .65rem;
+  border: 1px solid var(--ma-border, #777);
+  border-radius: 9px;
+  background: var(--ma-surface, #202332);
+  color: var(--ma-text, inherit);
+  font: inherit;
+}
+.error-diagnostic-details { margin-top: .7rem; border-top: 1px solid color-mix(in srgb, var(--ma-border, #777) 60%, transparent); padding-top: .45rem; }
+.error-diagnostic-details summary,
+.error-diagnostic-evidence summary { cursor: pointer; }
+.error-diagnostic-details ol { margin: .45rem 0; padding-left: 1.4rem; }
+.error-diagnostic-details li { padding: .2rem 0; }
+.error-diagnostic-details pre,
+.error-diagnostic-evidence pre {
+  max-height: 24rem;
+  overflow: auto;
+  padding: .65rem;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ma-surface, #202332) 78%, #000);
+  color: var(--ma-text-muted, #b5bac7);
+  font-size: .76rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.error-diagnostic-evidence { margin: .35rem 0; }
+@media (max-width: 560px) {
+  .error-diagnostic-card { padding: .75rem; }
+  .error-diagnostic-follow-up { align-items: stretch; flex-direction: column; }
+  .error-diagnostic-follow-up button { align-self: flex-end; }
+}
+
+.error-diagnostic-stopped > summary {
+  cursor: pointer;
+  width: fit-content;
+  max-width: 100%;
+  padding: .45rem .8rem;
+  border-radius: .8rem;
+  background: var(--ma-surface);
+  color: var(--ma-text);
+  font-size: .85rem;
+  overflow-wrap: anywhere;
+}
+
+.stopped-investigation { display: flex; align-items: flex-start; gap: .35rem; }
+.stopped-investigation > details { min-width: 0; }
+.stopped-investigation > button { background: var(--ma-surface); color: var(--ma-text); }

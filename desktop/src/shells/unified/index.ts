@@ -7,7 +7,9 @@ import { mountFileDrop } from "../../file-drop";
 import { hydrateMermaid, renderMarkdown } from "../../markdown";
 import { bindLazyMarkdownLookup, observeLazyMarkdown, resetLazyMarkdownObserver } from "../../lazy-markdown";
 import { formatUserMessageHtml, parseUserMessage } from "../../user-message";
-import { messageReadingLayout, readingBodyHtml, prepareLazyReadingBody } from "./message-reading";
+import { messageReadingLayout } from "./message-reading";
+import { assistantMessageParts, userMessageParts, bindMessageCopy, prepareMessageParts } from './message-parts';
+import { bindChatAppearance } from './chat-appearance';
 import { activityRevealScrollDelta } from "./activity-scroll";
 import { ProjectWorkerProgressStatus, PROJECT_WORKER_PROGRESS_TTL_MS } from "./project-worker-progress";
 import { SelfEvolutionProgress, SelfEvolutionRecovery, SelfEvolutionDiffReview, SelfEvolutionApply, renderSelfEvolutionReview, renderSelfEvolutionApplyControls, type SelfEvolutionDiffIdentity, type SelfEvolutionApplyResponseIdentity, type SelfEvolutionPhase } from "./self-evolution-progress";
@@ -95,30 +97,36 @@ import {
 import { renderProjectCompanionDockHtml } from "./sidebar-companion";
 import { bindChatFontControl, renderChatFontControl, syncChatFontControl } from "./chat-font-control";
 import { isSettingsSection, renderSettingsPane, renderSettingsSidebar, type SettingsSection } from "./settings-panel";
+import { buildUserMemoryAnalyzeRequest, buildUserMemoryChange, validateUserMemoryText, type UserMemoryAction, type UserMemoryKind, type UserMemoryViewState } from "./user-memory";
 import { McpSettingsController } from "./mcp-settings";
 import { writeTheme } from "../../settings";
-import { renderMusicPanel } from "./music-panel";
+import { bindMusicSuggestions, renderMusicPanel } from "./music-panel";
 import { bindSelfEvolutionAutoLaunch, renderShellDevPanel } from "./shell-dev-panel";
 import { shellDevPreviewBounds } from "./shell-dev-view-bounds";
 import { createManagedReviewController } from "./shell-dev-review";
 import { mountManagedReviewBrowser } from "./managed-review-browser";
 import { isAgentReadablePath, mountManagedSourceSelection } from "./managed-source-selection";
-import type { AgentWsClient, ApprovalPreferenceMode, LlmModelListItem, LlmRoleModelPreferences, MemoryItem, ProposalItem, SelfEvolutionSnapshotEvent, ServerEvent, WorkRecordsOverviewResultEvent, ProjectItemsPageResultEvent } from "../../api/ws";
+import type { AgentWsClient, ApprovalPreferenceMode, LlmModelListItem, LlmRoleModelPreferences, MemoryItem, ProposalItem, SelfEvolutionSnapshotEvent, ServerEvent, WebSearchProvider, WorkRecordsOverviewResultEvent, ProjectItemsPageResultEvent } from "../../api/ws";
 import type { ProjectDocItem } from "../../api/ws";
-import { renderGoalBudgetNotice, renderHistoricalGoalPauseMarker } from "./goal-budget";
-import { buildScheduleDispatchWorkers, renderScheduleLaunchForm } from "./schedule-launch";
+import { renderStopManager } from './stop-manager';
+import { mountTaskStrip } from './task-strip';
+import './task-strip.css';
+import { showWorkspaceBatch } from './workspace-batch';
+import { renderHistoricalGoalPauseMarker } from "./goal-budget";
+
 import { appendMergedHistoryPage, clearMergedHistory, resetMergedHistoryForFailure, type MergedHistoryRow, type MergedHistoryState } from "./merged-history-pages";
 import { evolutionView, type EvolutionProjection, type EvolutionView } from "../../evolution-state";
 import { parseProjectWorkerVerification, parseWorkRecordAutoCandidate, renderConfirmCardHtml, renderComposerOrdinaryConfirmDetailHtml, renderComposerScopedConfirmDetailHtml, summarizeConfirmPreview, isWorkCardRecallPreview, isConfirmChoiceAllowed, renderWorkCardRecallReadable, renderWorkCardRecallBatch, parseWorkRecordReplyExcerpt, isProjectWorkerBatchAuthorizationPreview, renderProjectWorkerBatchAuthorizationHtml } from "./confirm-preview";
 import { isWorkRecordsOverviewBriefing, renderWorkRecordsBriefingShell, workRecordsBriefingSummary } from "./companion-chat-briefing";
 import { WorkCardPresentationRegistry, WorkCardResultExcerptView, renderWorkCardEntry, requestHistoryCardRead, failPendingHistoryCardRead, shouldClearPendingHistoryCardReads, clearPendingHistoryCardReads, bindWorkCardResultViewEvents, bindWorkCardSnapshotViewEvents, receiveWorkCardPresentation, companionHomeDefersWorkCardChatPresentation } from "./work-card-presentation";
-import { mergeCurrentWorkOverviewDetailPage, appendCurrentWorkOverviewPage, buildCurrentWorkOverviewPanel, collectWorkRecordDependencyRefs, coalesceOverviewAttentionCounts, renderCurrentWorkShellPanel, currentWorkOverviewRecheckDelayMs, dispatchCurrentWorkOverviewRequest, shouldFallbackOverviewDetailPaging, shouldRefreshOverviewForExecutionState, shouldRestartOverviewAfterExpiredCursor, shouldScheduleOverviewVisibilityRecheck } from "./current-work-overview";
+import { mergeCurrentWorkOverviewDetailPage, appendCurrentWorkOverviewPage, buildCurrentWorkOverviewPanel, collectWorkRecordDependencyRefs, coalesceOverviewAttentionCounts, buildActivityPanel, currentWorkOverviewRecheckDelayMs, dispatchCurrentWorkOverviewRequest, shouldFallbackOverviewDetailPaging, shouldRefreshOverviewForExecutionState, shouldRestartOverviewAfterExpiredCursor, shouldScheduleOverviewVisibilityRecheck } from "./current-work-overview";
 import { UNIFIED_SHELL_UI_REVISION, UNIFIED_SHELL_UI_REVISION_KEY } from "./shell-ui-revision";
 import type { CurrentWorkLiveSessionInput } from "./current-work-live-session";
 import { mountToolDisplayEditor, openToolDisplayEditor } from "../../copy/tool-display-editor";
 import { onToolDisplayOverridesChange } from "../../copy/tool-display-overrides";
 import {
   addCompanionSticker,
+  applyPartnerNameFromServer,
   ambientRoutineStatus,
   buildCompanionSyncPayload,
   calibrateCompanionFirstMetFromSessions,
@@ -142,6 +150,7 @@ import { normalizeTurnEvidenceEvent } from "./turn-evidence";
 import "./unified.css";
 import "./topbar-shortcuts.css";
 import "./work-card.css";
+import "./error-diagnostics.css";
 import "./current-work-overview.css";
 import "./schedule-launch.css";
 import { projectRecentWorkActivity } from "./work-activity";
@@ -150,6 +159,7 @@ import "./neon-twin.css";
 import "./composer-companion.css";
 import "./sidebar-v2.css";
 import "./message-reading.css";
+import "./message-parts.css";
 import "./settings-panel.css";
 import "./music-panel.css";
 import "./shell-dev-panel.css";
@@ -242,11 +252,14 @@ export function mountUnifiedShell(
   let approvalPreferences: { mode: ApprovalPreferenceMode; savedMode: ApprovalPreferenceMode; known: boolean; pending: boolean; available: boolean; error: boolean; message: string } = {
     mode: "manual", savedMode: "manual", known: false, pending: false, available: false, error: false, message: "",
   };
+  let webSearchPreferences: { provider: WebSearchProvider; known: boolean; pending: boolean; error: string } = {
+    provider: "deepseek", known: false, pending: false, error: "",
+  };
   let currentWorkOverviewResult: WorkRecordsOverviewResultEvent | null = null;
   let currentSessionWorkOverviewResult: WorkRecordsOverviewResultEvent | null = null;
   let currentWorkRecoveryNotice: { sessionId: string; text: string } | null = null;
   let currentWorkOverviewOpen = false;
-  let currentWorkShellSegment: "overview" | "queue" | "schedule" = "queue";
+
   const selectedMultiProjectOverviewIds = new Set<string>();
   const currentWorkOverviewExpandedRequirementItemIds = new Set<string>();
   let currentWorkItemMergeMode = false;
@@ -266,6 +279,9 @@ export function mountUnifiedShell(
   const currentWorkOverviewRequests = new Map<string, { sessionId: string; cursor?: string; detail?: OverviewDetailTarget; history?: { projectId: string; itemId: string; requirementId: string }; mergedHistory?: { cursor?: string }; detailPaging: boolean; projectIds?: string[] }>();
   let mergedHistory: MergedHistoryState = { rows: [], page: null, sources: [] };
   const clearMergedHistoryState = (): void => { mergedHistory = clearMergedHistory(mergedHistory); };
+  let emergencyPending = false;
+  let emergencyMessage = "";
+  let stopControlState: Extract<ServerEvent, { type: "control.stop.state" }> | null = null;
   const topbarState: TopbarState = {
     proposals: [] as ProposalItem[],
     intentLabel: "",
@@ -588,61 +604,20 @@ export function mountUnifiedShell(
     };
   }
 
-  function mappedMultiProjectScheduleAvailable(): boolean {
-    return projectState.projects.some(project => Boolean(project.sessionId)
-      && project.id !== projectState.projectId && project.sessionId !== chat.model.sessionId);
-  }
-
   function refreshTopbar(): void {
     syncTopbarFromProject();
     topbarState.autoRecognition = { enabled: autoRecognition.enabled, pending: !!autoRecognition.pending, available: !!autoRecognition.sessionId && autoRecognition.sessionId === chat.model.sessionId, error: autoRecognition.error };
     const pendingHandoffs = externalHandoffPendingSessionId === chat.model.sessionId ? externalHandoffPendingItems : [];
     topbarState.externalHandoffPendingCount = pendingHandoffs.length;
     topbarState.externalHandoffPendingTitle = pendingHandoffs[0]?.title || "";
-    const mappedProjectChoices = projectState.projects.filter(project => Boolean(project.sessionId)
-      && project.id !== projectState.projectId && project.sessionId !== chat.model.sessionId);
-    const mappedProjectChoiceIds = new Set(mappedProjectChoices.map(project => project.id));
-    for (const selectedId of selectedMultiProjectOverviewIds) {
-      if (!mappedProjectChoiceIds.has(selectedId)) selectedMultiProjectOverviewIds.delete(selectedId);
-    }
-    const multiProjectAvailable = mappedProjectChoices.length > 0;
-    topbarState.currentWorkOverview = buildCurrentWorkOverviewPanel(currentWorkOverviewResult, {
-      open: currentWorkOverviewOpen,
-      loadingMore: currentWorkOverviewLoadingMore,
-      unavailable: currentWorkOverviewUnavailable || (multiProjectAvailable && !currentWorkOverviewResult),
-      expandedRequirementItemIds: currentWorkOverviewExpandedRequirementItemIds,
-      detailLoadingCursor: currentWorkOverviewDetailLoadingCursor,
-      liveSession: currentWorkLiveSessionInput(),
-      recoveryNotice: currentWorkRecoveryNotice?.sessionId === chat.model.sessionId ? currentWorkRecoveryNotice.text : null,
-      mappedMultiProjectSchedule: multiProjectAvailable,
-      itemReorganize: { mergeMode: currentWorkItemMergeMode, pickedItemIds: currentWorkItemMergePickedIds },
+    topbarState.currentWorkOverview = buildActivityPanel(currentWorkOverviewResult, {
+      name: currentPartnerName(), open: currentWorkOverviewOpen, live: currentWorkLiveSessionInput(),
+      control: stopControlState, proposals: topbarState.proposals.length + pendingHandoffs.length,
+      recovery: currentWorkRecoveryNotice?.sessionId === chat.model.sessionId ? currentWorkRecoveryNotice.text : undefined,
+      unavailable: currentWorkOverviewUnavailable, loadingMore: currentWorkOverviewLoadingMore,
+      expanded: currentWorkOverviewExpandedRequirementItemIds, cursor: currentWorkOverviewDetailLoadingCursor,
+      reorganize: { mergeMode: currentWorkItemMergeMode, pickedItemIds: currentWorkItemMergePickedIds },
     });
-    let currentWorkExtras = "";
-    for (const pageState of selectedProjectItemPages.values()) {
-      if (pageState.sessionId !== chat.model.sessionId || !pageState.page) continue;
-      const rows = pageState.page.items.map(item => { const requirements = item.requirements.map(requirement => `<li><strong>${escapeHtml(requirement.status)}</strong> · ${escapeHtml(requirement.text)}${requirement.dependencies.length ? ` · 依赖：${escapeHtml(requirement.dependencies.join("、"))}` : ""}${requirement.claim ? ` · claim：${escapeHtml(requirement.claim.state)}` : ""}</li>`).join(""); const results = item.current_results.map(result => `<li>${escapeHtml(result.requirement_id)} · ${escapeHtml(result.status)} · ${escapeHtml(result.summary)}</li>`).join(""); return `<li><details data-project-item-detail><summary>${escapeHtml(item.title || item.item_id)} · ${item.requirement_count} 条要求 · 优先级 ${item.priority} · ${escapeHtml(item.status)}</summary><p>事项 ID：<code>${escapeHtml(item.item_id)}</code></p><h5>要求详情</h5><ul>${requirements || "<li>无已加载要求</li>"}</ul><h5>当前结果</h5><ul>${results || "<li>没有当前结果</li>"}</ul>${item.omitted_requirement_count ? `<p class="cw-detail-caveat">还有 ${item.omitted_requirement_count} 条要求未加载；当前仅展示有界详情。</p>` : ""}</details></li>`; }).join("");
-      const next = pageState.page.has_more && pageState.page.next_cursor ? `<button type="button" data-project-items-next data-project-id="${escapeHtml(pageState.projectId)}">加载下一页事项</button>` : "";
-      currentWorkExtras += `<section class="unified-selected-project-overview" data-project-items-page><h4>项目 ${escapeHtml(pageState.projectId)} · 事项详情（${pageState.page.offset + pageState.page.items.length}/${pageState.page.total}）</h4><p class="cw-detail-caveat">来源版本 ${escapeHtml(String(pageState.page.revision))}；详情为只读授权投影，不代表项目全貌。</p><ul>${rows}</ul>${next}</section>`;
-    }
-    if (currentWorkOverviewResult?.aggregation_scope === "selected_project_sessions"
-      && currentWorkOverviewResult.schedule_preview) {
-      const loadedProjectItems = [...selectedProjectItemPages.values()]
-        .filter(pageState => pageState.sessionId === chat.model.sessionId && pageState.page)
-        .map(pageState => ({ projectId: pageState.projectId, items: pageState.page!.items }));
-      currentWorkExtras += renderScheduleLaunchForm(currentWorkOverviewResult, loadedProjectItems);
-    }
-    if (mergedHistory.page && mergedHistory.sources.length) {
-      const rows = mergedHistory.rows.map((row: MergedHistoryRow) => `<li>${escapeHtml(row.project_id)} · ${escapeHtml(row.item_title ?? row.item_id)} · ${escapeHtml(row.requirement_text ?? "")} · ${escapeHtml(row.status)} · ${escapeHtml(row.summary)} · ${escapeHtml(row.verification_status)}</li>`).join("");
-      const next = mergedHistory.page.has_more && mergedHistory.page.next_cursor ? `<button type="button" data-merged-history-next data-cursor="${escapeHtml(mergedHistory.page.next_cursor)}">加载下一页统一历史</button>` : "";
-      currentWorkExtras += `<section data-merged-history class="unified-selected-project-overview"><h4>所选项目统一历史（仅授权项目）</h4><p>来源版本：${mergedHistory.sources.map(source => `${escapeHtml(source.project_id)} / ${escapeHtml(source.session_id)} @${source.revision}`).join("；")}</p><ul>${rows}</ul>${next}</section>`;
-    }
-    if (multiProjectAvailable) {
-      const choices = mappedProjectChoices.map(project => {
-        const checked = selectedMultiProjectOverviewIds.has(project.id) ? " checked" : "";
-        return `<label><input type="checkbox" data-project-overview-id="${escapeHtml(project.id)}"${checked}> ${escapeHtml(project.id)}</label>`;
-      }).join("");
-      currentWorkExtras += `<section class="unified-selected-project-overview" data-selected-project-overview aria-label="选择项目来源"><header class="unified-selected-project-overview-head"><h3>选择项目来源（${mappedProjectChoices.length}）</h3><p class="unified-selected-project-overview-lede">勾选后点下方按钮发起<strong>只读</strong>聚合；经你确认后再启动任务。</p></header><div class="unified-selected-project-overview-popover"><div class="unified-selected-project-overview-list">${choices}</div><button type="button" class="unified-btn unified-btn-ghost" data-run-selected-project-overview>查看所选项目</button><button type="button" class="unified-btn unified-btn-ghost" data-run-selected-project-history>查看所选项目统一历史</button><p class="unified-selected-project-overview-help">概况与统一历史均需逐项确认授权；最多选择 6 个已映射项目。</p></div></section>`;
-    }
     renderTopbar(
       topbarEl,
       topbarState,
@@ -657,55 +632,34 @@ export function mountUnifiedShell(
       expandStructuredCurrentWorkOverview,
       selectSingleChatTool,
     );
+    topbarEl.insertAdjacentHTML('afterbegin', `<strong class="chat-space-name">✦ ${escapeHtml(currentPartnerName())}的空间</strong>`);
+    topbarEl.querySelector('.unified-topbar-trailing')?.insertAdjacentHTML('afterbegin', `
+      <button type="button" class="unified-btn chat-theme-switch" aria-label="切换深浅主题">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <path class="theme-moon" d="M21 13.3A9 9 0 0 1 10.7 3 9.1 9.1 0 1 0 21 13.3Z"/>
+          <g class="theme-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+        </svg>
+      </button>`);
+    syncThemeButton();
     if (approvalPreferences.known && approvalPreferences.available && !approvalPreferences.pending && approvalPreferences.mode === "unrestricted") {
-      topbarEl.insertAdjacentHTML("beforeend", '<div class="unified-approval-active" role="status" aria-live="polite"><span>全局审批已开启 · Agent「动手」</span><button type="button" data-action="approval-unrestricted-disable" aria-label="关闭全局无需逐次审批并清除设备记忆">关闭</button></div>');
+      topbarEl.insertAdjacentHTML("beforeend", '<div class="unified-approval-active" role="status" aria-live="polite"><span title="Agent 动手模式已开启全局无需逐次审批">全局免审批</span><button type="button" data-action="approval-unrestricted-disable" aria-label="关闭全局无需逐次审批并清除设备记忆">关闭</button></div>');
     }
     if (projectState.mainFocus === "settings") renderSettingsStage();
-    if (currentWorkOverviewOpen) renderCurrentWorkStage(currentWorkExtras);
+    if (currentWorkOverviewOpen) renderCurrentWorkStage();
     sizeCurrentWorkPopover();
     syncPendingConfirmComposerHint();
   }
 
-  function renderCurrentWorkStage(extrasHtml?: string): void {
-    const mappedScheduleChoices = projectState.projects.filter(project => Boolean(project.sessionId)
-      && project.id !== projectState.projectId && project.sessionId !== chat.model.sessionId);
-    const panel = topbarState.currentWorkOverview ?? buildCurrentWorkOverviewPanel(currentWorkOverviewResult, {
-      open: true,
-      loadingMore: currentWorkOverviewLoadingMore,
-      unavailable: currentWorkOverviewUnavailable,
-      expandedRequirementItemIds: currentWorkOverviewExpandedRequirementItemIds,
-      detailLoadingCursor: currentWorkOverviewDetailLoadingCursor,
-      liveSession: currentWorkLiveSessionInput(),
-      recoveryNotice: currentWorkRecoveryNotice?.sessionId === chat.model.sessionId ? currentWorkRecoveryNotice.text : null,
-      mappedMultiProjectSchedule: mappedScheduleChoices.length > 0,
-      itemReorganize: { mergeMode: currentWorkItemMergeMode, pickedItemIds: currentWorkItemMergePickedIds },
-    });
-    let extras = extrasHtml;
-    if (extras === undefined) {
-      extras = "";
-      if (currentWorkOverviewResult?.aggregation_scope === "selected_project_sessions"
-        && currentWorkOverviewResult.schedule_preview) {
-        const loadedProjectItems = [...selectedProjectItemPages.values()]
-          .filter(pageState => pageState.sessionId === chat.model.sessionId && pageState.page)
-          .map(pageState => ({ projectId: pageState.projectId, items: pageState.page!.items }));
-        extras += renderScheduleLaunchForm(currentWorkOverviewResult, loadedProjectItems);
-      }
-      const mappedProjectChoices = projectState.projects.filter(project => Boolean(project.sessionId)
-        && project.id !== projectState.projectId && project.sessionId !== chat.model.sessionId);
-      if (mappedProjectChoices.length) {
-        const choices = mappedProjectChoices.map(project => {
-          const checked = selectedMultiProjectOverviewIds.has(project.id) ? " checked" : "";
-          return `<label><input type="checkbox" data-project-overview-id="${escapeHtml(project.id)}"${checked}> ${escapeHtml(project.id)}</label>`;
-        }).join("");
-        extras += `<section class="unified-selected-project-overview" data-selected-project-overview aria-label="选择项目来源"><header class="unified-selected-project-overview-head"><h3>选择项目来源（${mappedProjectChoices.length}）</h3><p class="unified-selected-project-overview-lede">勾选后点下方按钮发起<strong>只读</strong>聚合；经你确认后再启动任务。</p></header><div class="unified-selected-project-overview-popover"><div class="unified-selected-project-overview-list">${choices}</div><button type="button" class="unified-btn unified-btn-ghost" data-run-selected-project-overview>查看所选项目</button><button type="button" class="unified-btn unified-btn-ghost" data-run-selected-project-history>查看所选项目统一历史</button><p class="unified-selected-project-overview-help">概况与统一历史均需逐项确认授权；最多选择 6 个已映射项目。</p></div></section>`;
-      }
-      if (mergedHistory.page && mergedHistory.sources.length) {
-        const rows = mergedHistory.rows.map((row: MergedHistoryRow) => `<li>${escapeHtml(row.project_id)} · ${escapeHtml(row.item_title ?? row.item_id)} · ${escapeHtml(row.requirement_text ?? "")} · ${escapeHtml(row.status)} · ${escapeHtml(row.summary)} · ${escapeHtml(row.verification_status)}</li>`).join("");
-        const next = mergedHistory.page.has_more && mergedHistory.page.next_cursor ? `<button type="button" data-merged-history-next data-cursor="${escapeHtml(mergedHistory.page.next_cursor)}">加载下一页统一历史</button>` : "";
-        extras += `<section data-merged-history class="unified-selected-project-overview"><h4>所选项目统一历史（仅授权项目）</h4><p>来源版本：${mergedHistory.sources.map(source => `${escapeHtml(source.project_id)} / ${escapeHtml(source.session_id)} @${source.revision}`).join("；")}</p><ul>${rows}</ul>${next}</section>`;
-      }
-    }
-    currentWorkEl.innerHTML = renderCurrentWorkShellPanel(panel, extras, currentWorkShellSegment);
+  function renderCurrentWorkStage(): void {
+    const panel = topbarState.currentWorkOverview;
+    if (!panel?.open) return;
+    const scroll = currentWorkEl.querySelector<HTMLElement>('.current-work-scroll')?.scrollTop ?? 0;
+    const stopOpen = currentWorkEl.querySelector<HTMLDetailsElement>('#stop-manager')?.open;
+    currentWorkEl.innerHTML = panel.bodyHtml;
+    const controls = currentWorkEl.querySelector<HTMLElement>('[data-activity-controls]');
+    if (controls) renderStopManager(controls, stopControlState, stopOpen, emergencyPending, emergencyMessage, escapeHtml);
+    const scroller = currentWorkEl.querySelector<HTMLElement>('.current-work-scroll');
+    if (scroller) scroller.scrollTop = scroll;
     bindCurrentWorkPage(currentWorkEl);
     requestAnimationFrame(() => sizeCurrentWorkPopover());
   }
@@ -713,62 +667,25 @@ export function mountUnifiedShell(
   function bindCurrentWorkPage(rootEl: HTMLElement): void {
     const closeCurrentWork = () => {
       currentWorkOverviewOpen = false;
-      currentWorkShellSegment = "queue";
+
       syncMainFocusView();
       refreshTopbar();
     };
     rootEl.querySelector<HTMLButtonElement>("#unified-current-work-close")?.addEventListener("click", closeCurrentWork);
     rootEl.querySelector<HTMLButtonElement>("[data-current-work-back-chat]")?.addEventListener("click", closeCurrentWork);
-    rootEl.querySelector<HTMLButtonElement>("[data-current-work-ask]")?.addEventListener("click", () => requestCurrentWorkOverview());
+    rootEl.querySelector('[data-activity="memory"]')?.addEventListener('click', () => {
+      closeCurrentWork();
+      selectSingleChatTool('settings');
+      selectSettingsSection('companion');
+      settingsEl.querySelector('#user-memory-heading')?.scrollIntoView({ block:'start' });
+    });
+    rootEl.querySelector('[data-activity="proposals"]')?.addEventListener('click', () => {
+      closeCurrentWork();
+      openProposals();
+    });
     rootEl.querySelector<HTMLButtonElement>("[data-current-work-more]")?.addEventListener("click", () => expandStructuredCurrentWorkOverview());
     rootEl.querySelectorAll<HTMLButtonElement>(".unified-current-work-detail-more[data-current-work-detail-cursor]").forEach(button => {
       button.addEventListener("click", () => requestCurrentWorkOverviewDetail(button));
-    });
-    const scheduleForm = rootEl.querySelector<HTMLElement>("[data-schedule-launch]");
-    scheduleForm?.querySelector<HTMLButtonElement>("[data-schedule-launch-send]")?.addEventListener("click", () => {
-      if (chat.isWorking() || chat.model.confirmPending || !isWorkbenchChatAllowed()
-        || currentWorkOverviewResult?.session_id !== chat.model.sessionId) {
-        setStatus("当前回合繁忙或会话已变化；未发送启动请求。"); return;
-      }
-      try {
-        const rows = [...scheduleForm?.querySelectorAll<HTMLElement>("[data-schedule-worker]") ?? []].map(worker => {
-          const index = Number(worker.dataset.candidateIndex);
-          return {
-            candidateIndex: index,
-            taskText: worker.querySelector<HTMLTextAreaElement>("[data-schedule-task]")?.value ?? "",
-            readText: worker.querySelector<HTMLTextAreaElement>("[data-schedule-read]")?.value ?? "",
-            writeText: worker.querySelector<HTMLTextAreaElement>("[data-schedule-write]")?.value ?? "",
-          };
-        });
-        const loadedProjectItems = [...selectedProjectItemPages.values()]
-          .filter(pageState => pageState.sessionId === chat.model.sessionId && pageState.page)
-          .map(pageState => ({ projectId: pageState.projectId, items: pageState.page!.items }));
-        const payload = buildScheduleDispatchWorkers(currentWorkOverviewResult, rows, loadedProjectItems);
-        client.dispatchScheduleWorkers(payload);
-        const count = payload.workers.length;
-        setStatus(count > 1
-          ? `已提交 ${count} 个项目的并行调度启动；等待逐项确认，进度见当前工作。`
-          : "调度启动请求已提交；等待服务端核对来源、并发上限及逐项确认。");
-      } catch (error) {
-        setStatus(`启动请求未发送：${error instanceof Error ? error.message : String(error)}`);
-      }
-    });
-    rootEl.querySelector<HTMLButtonElement>("[data-run-selected-project-history]")?.addEventListener("click", () => {
-      const selected = [...selectedMultiProjectOverviewIds];
-      if (!selected.length) { setStatus("请至少选择一个项目来源。"); return; }
-      clearMergedHistoryState();
-      if (queryStructuredCurrentWorkOverview(undefined, chat.model.sessionId, undefined, selected, undefined, {}) === "sent")
-        setStatus("正在逐页核实所选项目历史及来源版本…");
-    });
-    rootEl.querySelector<HTMLButtonElement>("button[data-merged-history-next]")?.addEventListener("click", button => {
-      const cursor = (button.currentTarget as HTMLButtonElement).dataset.cursor;
-      const selected = mergedHistory.sources.map(source => source.project_id);
-      if (!cursor || !selected.length || selected.some(id => !selectedMultiProjectOverviewIds.has(id))) {
-        clearMergedHistoryState();
-        setStatus("所选项目范围发生变化；统一历史游标已清除，请重新加载。"); refreshTopbar(); return;
-      }
-      if (queryStructuredCurrentWorkOverview(undefined, chat.model.sessionId, undefined, selected, undefined, { cursor }) === "sent")
-        setStatus("正在核实统一历史下一页及来源版本…");
     });
     rootEl.querySelectorAll<HTMLButtonElement>("button[data-project-items-next]").forEach(button => {
       button.addEventListener("click", () => {
@@ -847,53 +764,6 @@ export function mountUnifiedShell(
         }).catch(error => setStatus(`打开来源会话失败：${error instanceof Error ? error.message : String(error)}`));
       });
     });
-    const selectedProjectPanel = rootEl.querySelector<HTMLElement>("[data-selected-project-overview]");
-    if (selectedProjectPanel) {
-      selectedProjectPanel.querySelectorAll<HTMLInputElement>("input[data-project-overview-id]").forEach(input => {
-        input.addEventListener("change", () => {
-          const id = input.dataset.projectOverviewId;
-          if (!id) return;
-          if (input.checked) {
-            if (!selectedMultiProjectOverviewIds.has(id) && selectedMultiProjectOverviewIds.size >= 6) {
-              input.checked = false;
-              setStatus("一次最多选择 6 个项目来源。");
-              return;
-            }
-            selectedMultiProjectOverviewIds.add(id);
-          } else selectedMultiProjectOverviewIds.delete(id);
-          if (mergedHistory.sources.length && mergedHistory.sources.some(source => !selectedMultiProjectOverviewIds.has(source.project_id))) {
-            clearMergedHistoryState();
-            refreshTopbar();
-          }
-        });
-      });
-      selectedProjectPanel.querySelector<HTMLButtonElement>("[data-run-selected-project-overview]")?.addEventListener("click", () => {
-        const selected = [...selectedMultiProjectOverviewIds];
-        if (!selected.length) { setStatus("请至少选择一个项目来源。"); return; }
-        const outcome = queryStructuredCurrentWorkOverview(undefined, chat.model.sessionId, undefined, selected, undefined, undefined, true);
-        if (outcome === "queued") setStatus("当前概况查询繁忙；所选项目请求已排队，完成后发送。");
-        else if (outcome === "sent") setStatus("已提交多项目来源请求；确认其 Session 来源后才读取记录。");
-      });
-    }
-    function setCurrentWorkSegment(segment: "overview" | "queue" | "schedule"): void {
-      currentWorkShellSegment = segment;
-      rootEl.querySelector<HTMLElement>("[data-current-work-shell]")?.setAttribute("data-cw-segment", segment);
-      rootEl.querySelectorAll<HTMLElement>("[data-cw-segment-panel]").forEach(panel => {
-        panel.hidden = panel.dataset.cwSegmentPanel !== segment;
-      });
-      rootEl.querySelectorAll<HTMLButtonElement>("[data-cw-segment-select]").forEach(tab => {
-        const selected = tab.dataset.cwSegmentSelect === segment;
-        tab.setAttribute("aria-selected", selected ? "true" : "false");
-        tab.tabIndex = selected ? 0 : -1;
-      });
-      requestAnimationFrame(() => sizeCurrentWorkPopover());
-    }
-    rootEl.querySelectorAll<HTMLButtonElement>("[data-cw-segment-select]").forEach(button => {
-      button.addEventListener("click", () => {
-        const segment = button.dataset.cwSegmentSelect;
-        if (segment === "overview" || segment === "queue" || segment === "schedule") setCurrentWorkSegment(segment);
-      });
-    });
     rootEl.querySelectorAll<HTMLButtonElement>("[data-cw-select-item]").forEach(button => {
       button.addEventListener("click", () => {
         const itemId = button.dataset.cwSelectItem;
@@ -905,13 +775,6 @@ export function mountUnifiedShell(
           currentWorkOverviewExpandedRequirementItemIds.add(itemId);
         }
         refreshTopbar();
-        const shell = document.querySelector<HTMLElement>("#unified-current-work [data-current-work-shell]");
-        if (shell) {
-          shell.setAttribute("data-cw-segment", "queue");
-          shell.querySelectorAll<HTMLElement>("[data-cw-segment-panel]").forEach(panel => {
-            panel.hidden = panel.dataset.cwSegmentPanel !== "queue";
-          });
-        }
       });
     });
   }
@@ -975,6 +838,47 @@ function refreshGlobalRoleModels(): void {
       approvalPreferences = { ...approvalPreferences, known: false, pending: false, available: false, error: true, message: "请求未能发送；当前实际档位未知，切换已禁用。重新打开此分类可重试。" };
       refreshApprovalSettingsView();
       refreshTopbar();
+    }
+  }
+
+  let webSearchPreferenceTimeout: number | null = null;
+  function clearWebSearchPreferenceTimeout(): void {
+    if (webSearchPreferenceTimeout !== null) window.clearTimeout(webSearchPreferenceTimeout);
+    webSearchPreferenceTimeout = null;
+  }
+  function refreshSettingsModelsView(): void {
+    settingsRenderedModelState = "";
+    if (projectState.mainFocus === "settings" && (projectState.settingsSection || "appearance") === "models") renderSettingsStage();
+  }
+  function scheduleWebSearchPreferenceTimeout(): void {
+    clearWebSearchPreferenceTimeout();
+    webSearchPreferenceTimeout = window.setTimeout(() => {
+      webSearchPreferenceTimeout = null;
+      if (!webSearchPreferences.pending) return;
+      webSearchPreferences = { ...webSearchPreferences, known: false, pending: false, error: "网页搜索设置响应超时，请重新读取以确认当前服务。" };
+      refreshSettingsModelsView();
+    }, 15_000);
+  }
+  function refreshWebSearchPreferences(): void {
+    if (webSearchPreferences.pending) return;
+    webSearchPreferences = { ...webSearchPreferences, known: false, pending: true, error: "" };
+    refreshSettingsModelsView();
+    try { client.getWebSearchPreferences(); scheduleWebSearchPreferenceTimeout(); }
+    catch {
+      clearWebSearchPreferenceTimeout();
+      webSearchPreferences = { ...webSearchPreferences, known: false, pending: false, error: "读取网页搜索设置失败；当前服务未知，可重新读取。" };
+      refreshSettingsModelsView();
+    }
+  }
+  function setWebSearchProvider(provider: WebSearchProvider): void {
+    if (webSearchPreferences.pending || (webSearchPreferences.known && provider === webSearchPreferences.provider)) return;
+    webSearchPreferences = { ...webSearchPreferences, known: false, pending: true, error: "" };
+    refreshSettingsModelsView();
+    try { client.setWebSearchProvider(provider); scheduleWebSearchPreferenceTimeout(); }
+    catch {
+      clearWebSearchPreferenceTimeout();
+      webSearchPreferences = { ...webSearchPreferences, known: false, pending: false, error: "保存请求未能发送；当前服务未知，可重新读取。" };
+      refreshSettingsModelsView();
     }
   }
 
@@ -1113,6 +1017,7 @@ function refreshGlobalRoleModels(): void {
   };
 
   let statusText = "连接中…";
+  let activeErrorDiagnosticAction: { diagnosticId: string; action: "cancel" | "retry" | "ask" } | null = null;
   const projectWorkerProgressStatus = new ProjectWorkerProgressStatus();
   let projectWorkerProgressTimer: number | null = null;
   let projectWorkerProgressVisible = false;
@@ -1194,7 +1099,7 @@ function refreshGlobalRoleModels(): void {
         currentWorkOverviewResult = null;
         currentSessionWorkOverviewResult = null
         currentWorkOverviewOpen = false;
-        currentWorkShellSegment = "queue";
+  
         currentWorkOverviewExpandedRequirementItemIds.clear();
         currentWorkOverviewLoadingMore = false;
         currentWorkOverviewDetailLoadingCursor = null;
@@ -1299,6 +1204,14 @@ function refreshGlobalRoleModels(): void {
     },
   );
 
+  function historicalAssistantDisplayText(
+    block: Extract<ChatBlock, { kind: "assistant" | "assistant-streaming" }>,
+  ): string {
+    return block.kind === "assistant"
+      ? block.text.replace(/^(目标：[^\r\n]+)\r?\n当前状态：\s*active\r?\n\r?\n开始执行\s*$/, '$1\n\n当时的进度记录：开始执行（历史快照）')
+      : block.text;
+  }
+
   bindLazyMarkdownLookup((turnIndex) => {
     const block = chat.model.blocks.find(
       (b) =>
@@ -1306,7 +1219,7 @@ function refreshGlobalRoleModels(): void {
         && b.turnIndex === turnIndex,
     );
     if (!block || block.kind !== "assistant") return null;
-    return block.text;
+    return historicalAssistantDisplayText(block);
   });
 
   // ---- DOM layout ----
@@ -1387,7 +1300,6 @@ function refreshGlobalRoleModels(): void {
           <button type="button" class="unified-btn" id="sandbox-back-to-chat">回到普通对话</button>
         </div>
         <section class="unified-context-region hidden" id="unified-goal-card" aria-label="项目上下文"></section>
-        <div id="unified-goal-budget" class="unified-goal-budget hidden"></div>
         <div class="workbench-empty" id="workbench-empty" hidden>
           <div class="workbench-empty-card">
             <h2 class="workbench-empty-title">选择或新建项目</h2>
@@ -1416,6 +1328,8 @@ function refreshGlobalRoleModels(): void {
           </section>
         </div>
         <div class="unified-composer-dock" id="unified-composer-dock">
+          <details id="workspace-batch" hidden></details>
+          <section id="task-strip" aria-label="当前任务" hidden></section>
           <section class="unified-expand hidden" id="unified-expand"></section>
           <div class="unified-composer-meta" id="unified-composer-meta">
             <p class="unified-companion-tool-hint hidden" id="unified-companion-tool-hint" role="status" hidden></p>
@@ -1428,7 +1342,7 @@ function refreshGlobalRoleModels(): void {
               <button type="button" class="unified-mode-seg" data-mode-value="agent" aria-pressed="true">动手</button>
             </div>
             <button type="button" class="unified-btn" id="unified-stop" hidden>停止</button>
-            <textarea class="unified-input" id="unified-input" rows="1" aria-label="输入消息" placeholder="和小魔王说点什么…"></textarea>
+            <textarea class="unified-input" id="unified-input" rows="1" aria-label="输入消息" placeholder="${escapeHtml(timeOfDayPartnerPlaceholder("agent"))}"></textarea>
             <button type="button" class="unified-btn unified-btn-accent" id="unified-send" aria-label="发送消息" title="发送消息"><span aria-hidden="true">↑</span></button>
           </footer>
         </div>
@@ -1557,7 +1471,54 @@ function refreshGlobalRoleModels(): void {
   const sidebarEl = root.querySelector<HTMLElement>("#unified-sidebar")!;
   const unbindChatFontControl = bindChatFontControl(shellEl);
   const topbarEl = root.querySelector<HTMLElement>("#unified-topbar")!;
-  topbarEl.addEventListener("click", event => {
+  function dismissTopbarMenu(event: MouseEvent | KeyboardEvent): void {
+    const menu = topbarEl.querySelector<HTMLDetailsElement>('.unified-topbar-more[open]');
+    if (!menu) return;
+    if (event instanceof KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      menu.querySelector('summary')?.focus();
+    } else if (menu.querySelector('summary')?.contains(event.target as Node)) return;
+    menu.open = false;
+  }
+  document.addEventListener('click', dismissTopbarMenu);
+  document.addEventListener('keydown', dismissTopbarMenu);
+  topbarEl.addEventListener('click', event => {
+    if (!(event.target instanceof Element) || !event.target.closest('.chat-theme-switch')) return;
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    writeTheme(next);
+    const select = document.querySelector<HTMLSelectElement>('#chrome-theme');
+    if (select) select.value = next;
+  });
+  root.addEventListener("click", event => {
+    const stopAction = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-stop-control]");
+    if (stopAction) {
+      const action = stopAction.dataset.stopControl;
+      if (action === "emergency" || action === "restart") {
+        const emergency = action === "emergency";
+        const command = emergency ? window.myAgentDesktop?.emergencyStopAgent : window.myAgentDesktop?.resumeAgent;
+        if (!command || emergencyPending) return;
+        if (emergency && !window.confirm("强制终止当前桌面启动的 Agent 服务及其子进程？未保存的操作可能丢失，已发送的外部请求无法撤回。")) return;
+        emergencyPending = true;
+        emergencyMessage = emergency ? "正在核实服务是否退出…" : "正在恢复服务…";
+        refreshTopbar();
+        void command().then(result => {
+          if (result.status === "exited" || result.status === "not-running") {
+            stopControlState = null;
+            emergencyMessage = result.status === "exited" ? "宿主确认服务已退出。" : "当前没有本窗口托管的服务。";
+          } else emergencyMessage = result.status === "resumed" ? "已请求恢复，等待连接。" : result.message || "无法确认服务状态。";
+        }).catch(() => { emergencyMessage = "无法确认宿主操作结果。"; }).finally(() => {
+          emergencyPending = false;
+          refreshTopbar();
+          setStatus(emergencyMessage);
+        });
+        return;
+      }
+      if (action === "all" || action === "pause" || action === "resume" || action === "experiment" || action === "status") {
+        try { client.sendStopControl(action); }
+        catch (error) { setStatus(`停止管理请求未发送：${error instanceof Error ? error.message : String(error)}`); }
+      }
+      return;
+    }
     if ((event.target as HTMLElement).closest<HTMLElement>('[data-action="approval-unrestricted-disable"]')) setApprovalPreference("manual");
   });
   const expandEl = root.querySelector<HTMLElement>("#unified-expand")!;
@@ -1755,9 +1716,9 @@ function refreshGlobalRoleModels(): void {
     renderSelfEvolutionShell();
     selfEvolutionEl.querySelector<HTMLElement>("[data-self-evolution-detail-toggle]")?.focus({ preventScroll: true });
   });
-  bindImageLightboxClick(chatEl, "img.unified-generated-image");
+  bindImageLightboxClick(chatEl, 'img.unified-generated-image, .msg-media img[src^="data:image/"]');
+  bindMessageCopy(chatEl);
   const toolRegion = root.querySelector<HTMLElement>("#unified-tool-region")!;
-  const goalBudgetNoticeEl = root.querySelector<HTMLElement>("#unified-goal-budget")!;
   let activeGoalSessionId = "";
 
   const toolTitle = root.querySelector<HTMLElement>("#unified-tool-title")!;
@@ -1785,6 +1746,7 @@ function refreshGlobalRoleModels(): void {
   const documentEl = root.querySelector<HTMLElement>("#unified-document")!;
   const projectsEl = root.querySelector<HTMLElement>("#unified-projects")!;
   const settingsEl = root.querySelector<HTMLElement>("#unified-settings")!;
+  const unbindChatAppearance = bindChatAppearance(shellEl, settingsEl);
   const musicEl = root.querySelector<HTMLElement>("#unified-music")!;
   const shellDevEl = root.querySelector<HTMLElement>("#unified-shell-dev")!;
   const currentWorkEl = root.querySelector<HTMLElement>("#unified-current-work")!;
@@ -1793,6 +1755,13 @@ function refreshGlobalRoleModels(): void {
   let settingsRenderedName = "";
   let settingsRenderedModelState = "";
   let settingsNicknameDraft: string | null = null;
+  let settingsNicknameDraftDirty = false;
+  const userMemoryView: UserMemoryViewState = {
+    revision: 0, items: [], loading: false, autoLearn: false, autoReview: false,
+    editingId: "", forgettingId: "", adding: false, pending: false,
+  };
+  let settingsRenderedUserMemoryKey = "";
+  let partnerNameSavePending = false;
   let settingsFeedback = "";
   let settingsRenderedMcpState = "";
   const mcpSettings = new McpSettingsController(window.myAgentDesktop, () => { if (projectState.mainFocus === "settings" && (projectState.settingsSection || "appearance") === "runtime") renderSettingsStage(); });
@@ -2001,7 +1970,8 @@ function refreshGlobalRoleModels(): void {
   }
 
 function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
-    return mode === "ask" ? "和小魔王说点什么…" : "和小魔王说点什么，或一起做点什么…";
+    const partner = currentPartnerName();
+    return mode === "ask" ? `和${partner}说点什么…` : `和${partner}说点什么，或一起做点什么…`;
   }
 
   function syncFreeChatFromSession(hasProject: boolean, sessionId: string): void {
@@ -2152,10 +2122,42 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   let processJumpCursor = -1;
   let processJumpTurnIndex = -1;
 
+  const workspaceBatch = root.querySelector<HTMLDetailsElement>('#workspace-batch')!;
+  const taskStrip = mountTaskStrip(root.querySelector<HTMLElement>('#task-strip')!, () => ({
+    sessionId: chat.model.sessionId, busy: chat.isWorking(), confirming: !!chat.model.confirmPending,
+    cancelling: chat.model.cancelRequested, allowed: isWorkbenchChatAllowed(), agentMode: currentTurnMode === 'agent',
+    runId: chat.model.executionRunId,
+    hasAnsweredGoal: (title, id) => {
+      const blocks = chat.model.blocks;
+      let laterChat = false;
+      let matchingReceipt = false;
+      for (let i = blocks.length - 1; i >= 0; i--) {
+        const item = blocks[i];
+        if (item.kind !== 'user') continue;
+        const text = item.text.trim();
+        if (text === '/goal status:' + id) { matchingReceipt = true; continue; }
+        if (/^(?:查看进度|查看任务进度|\/goal status)$/.test(text)) continue;
+        const reply = blocks[i + 1];
+        if (text.startsWith('/') || reply?.kind !== 'assistant' || !reply.text.trim()) return false;
+        if (text === title.trim()) return !laterChat || matchingReceipt;
+        laterChat = true;
+      }
+      return false;
+    },
+  }), (command, sessionId, label) => {
+    try {
+      const dispatch = client.sendMessage(command, undefined, { sessionId, turnMode: 'agent' });
+      chat.pushUserMessage(label, { ...dispatch, receiptEligible: true });
+      resetUserScrollPin();
+      setStatus(label + ' · 等待确认…');
+    } catch { setStatus('任务操作未能发送，请检查连接和当前会话。'); }
+  }, sendStopRequest, escapeHtml);
+
   function syncModeToggleUi(mode?: string): void {
     if (mode === "ask" || mode === "agent") {
       currentTurnMode = mode;
     }
+    taskStrip.paint();
     modeToggleEl.dataset.mode = currentTurnMode;
     modeToggleEl.title = currentTurnMode === "ask"
       ? "当前：只聊 (Ask) — 只读探索与回答；点击切换为 动手 (Agent)"
@@ -2217,7 +2219,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     }
   }
 
-  function sendStopRequest(): void {
+  function sendStopRequest(pauseGoalId?: string): void {
     const activeTurn = chat.isWorking() || chat.model.confirmPending;
     if (activeTurn) {
       const runId = chat.model.executionRunId.trim();
@@ -2227,9 +2229,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       }
       if (!chat.requestCancel()) return;
       setComposerEnabled(false);
-      setStatus("正在停止…");
+      setStatus(pauseGoalId ? "请求暂停，等待当前操作结束…" : "正在停止…");
       try {
-        client.sendExecutionStop(runId);
+        client.sendExecutionStop(runId, pauseGoalId);
       } catch (err) {
         chat.model.cancelRequested = false;
         setComposerEnabled(!chat.model.confirmPending);
@@ -2444,14 +2446,24 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     paintStatus(text);
   }
 
+  function settleErrorDiagnosticStatus(diagnosticId: string): void {
+    if (activeErrorDiagnosticAction?.diagnosticId !== diagnosticId) return;
+    activeErrorDiagnosticAction = null;
+    if (/^正在(停止错误调查|继续调查这条错误|根据你的追问继续调查)/.test(statusText)) {
+      setStatus(chat.isWorking() ? "处理中…" : "就绪");
+    }
+  }
+
   function showProjectWorkerProgress(event: ServerEvent): void {
-    const progressText = projectWorkerProgressStatus.accept(event, {
+    const context = {
       sessionId: chat.model.sessionId,
       runId: chat.model.executionRunId,
       executionState: chat.model.executionState,
       turnActive: chat.model.turnActive,
-    });
+    };
+    const progressText = projectWorkerProgressStatus.accept(event, context);
     if (!progressText) return;
+    showWorkspaceBatch(workspaceBatch, projectWorkerProgressStatus.snapshot(context), escapeHtml);
     if (projectWorkerProgressTimer !== null) window.clearTimeout(projectWorkerProgressTimer);
     projectWorkerProgressVisible = true;
     statusEl.textContent = progressText;
@@ -2523,7 +2535,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       window.clearTimeout(cancelledStatusTimer);
       cancelledStatusTimer = null;
     }
-    const label = turnEndStatusText(finishReason);
+    const label = finishReason === "cancelled" && taskStrip.isPaused() ? "已暂停" : turnEndStatusText(finishReason);
     if (label === null) {
       setStatus("就绪");
       return;
@@ -2904,6 +2916,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
 
   function clearChatForSwitch(): void {
     clearSelfEvolutionProgress();
+    taskStrip.clear();
+    showWorkspaceBatch(workspaceBatch, null, escapeHtml);
     autoRecognition = { sessionId: "", enabled: false, pending: "", action: "", error: false };
     chat.model.blocks = [];
     chat.model.sessionId = "";
@@ -3753,6 +3767,107 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     });
   }
 
+  function repaintUserMemorySettings(): void {
+    settingsRenderedUserMemoryKey = "";
+    if (projectState.mainFocus === "settings" && (projectState.settingsSection || "appearance") === "companion") {
+      renderSettingsStage();
+    }
+  }
+
+  function requestUserMemoryList(): void {
+    userMemoryView.loading = true;
+    userMemoryView.error = "";
+    repaintUserMemorySettings();
+    try {
+      client.send({ type: "user-memory.list" });
+    } catch {
+      userMemoryView.loading = false;
+      userMemoryView.error = "长期记忆暂时无法读取，请检查连接后重试。";
+      repaintUserMemorySettings();
+    }
+  }
+
+  async function analyzeUserMemoryHistory(): Promise<void> {
+    const ok = await showWorkbenchConfirm(
+      "分析历史对话会把最近 20 条本会话用户短句发送给当前模型，并附带最多 20 条已确认记忆用于比对；可能产生模型费用。是否继续？",
+    );
+    if (!ok) return;
+    try {
+      client.send(buildUserMemoryAnalyzeRequest());
+      userMemoryView.pending = true;
+      userMemoryView.error = "";
+    } catch {
+      userMemoryView.pending = false;
+      userMemoryView.error = "历史分析请求未能发送，请检查连接后重试。";
+    }
+    repaintUserMemorySettings();
+  }
+
+  function sendUserMemoryChange(
+    action: UserMemoryAction, fields: { id?: string; text?: string; kind?: UserMemoryKind; enabled?: boolean } = {},
+  ): void {
+    try {
+      const change = buildUserMemoryChange(action, userMemoryView.revision, fields);
+      client.send(change);
+      userMemoryView.pending = true;
+      userMemoryView.error = "";
+    } catch (error) {
+      userMemoryView.pending = false;
+      userMemoryView.error = error instanceof Error ? error.message : "长期记忆请求未能发送。";
+    }
+    repaintUserMemorySettings();
+  }
+
+  settingsEl.addEventListener("click", event => {
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest<HTMLButtonElement>("[data-user-memory-action]");
+    if (!button || button.disabled) return;
+    const action = button.dataset.userMemoryAction;
+    const id = button.dataset.userMemoryId || "";
+    if (action === "refresh") requestUserMemoryList();
+    else if (action === "analyze") void analyzeUserMemoryHistory();
+    else if (action === "add") { userMemoryView.adding = true; userMemoryView.error = ""; repaintUserMemorySettings(); }
+    else if (action === "cancel-add") { userMemoryView.adding = false; repaintUserMemorySettings(); }
+    else if (action === "edit" && id) { userMemoryView.editingId = id; userMemoryView.forgettingId = ""; repaintUserMemorySettings(); }
+    else if (action === "cancel-edit") { userMemoryView.editingId = ""; repaintUserMemorySettings(); }
+    else if (action === "confirm-forget" && id) { userMemoryView.forgettingId = id; repaintUserMemorySettings(); }
+    else if (action === "cancel-forget") { userMemoryView.forgettingId = ""; repaintUserMemorySettings(); }
+    else if ((action === "accept" || action === "reject") && id) sendUserMemoryChange(action, { id });
+    else if (action === "forget" && id) sendUserMemoryChange("forget", { id });
+  });
+  settingsEl.addEventListener("change", event => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    if (target.matches("[data-user-memory-auto]")) {
+      sendUserMemoryChange("auto", { enabled: target.checked });
+    } else if (target.matches("[data-user-memory-review]")) {
+      sendUserMemoryChange("review", { enabled: target.checked });
+    }
+  });
+  settingsEl.addEventListener("submit", event => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    const editId = form.dataset.userMemoryEditForm;
+    const adding = form.hasAttribute("data-user-memory-add-form");
+    if (!editId && !adding) return;
+    event.preventDefault();
+    const text = form.querySelector<HTMLTextAreaElement>("[data-user-memory-text]")?.value ?? "";
+    try {
+      validateUserMemoryText(text);
+      if (editId) {
+        const kind = form.querySelector<HTMLSelectElement>("[data-user-memory-kind]")?.value as UserMemoryKind | undefined;
+        sendUserMemoryChange("edit", { id: editId, text, ...(kind ? { kind } : {}) });
+      } else {
+        const kind = form.querySelector<HTMLSelectElement>("[data-user-memory-kind]")?.value as UserMemoryKind | undefined;
+        if (!kind) throw new Error("请选择记忆分类");
+        sendUserMemoryChange("add", { text, kind });
+      }
+    } catch (error) {
+      userMemoryView.error = error instanceof Error ? error.message : "记忆内容无效。";
+      repaintUserMemorySettings();
+    }
+  });
+
   function setMainFocus(focus: MainFocus, options: { restoreComposerFocus?: boolean } = {}): void {
     if (focus === "projects") {
       setStatus("单对话页面不提供项目列表；请在对话中说明需要处理的工作。");
@@ -3774,7 +3889,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const previousFocus = projectState.mainFocus;
     projectState.mainFocus = focus;
     if (previousFocus === "settings" && focus !== "settings") mcpSettings.deactivate();
-    if (previousFocus !== "settings" && focus === "settings" && (projectState.settingsSection || "appearance") === "runtime") void mcpSettings.activate();
+    if (previousFocus !== "settings" && focus === "settings") {
+      if ((projectState.settingsSection || "appearance") === "runtime") void mcpSettings.activate();
+      if ((projectState.settingsSection || "appearance") === "companion") requestUserMemoryList();
+    }
     if (focus !== "chat") {
       clearExpandedSurface();
     }
@@ -3865,12 +3983,12 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     toolRegion.hidden = !toolOpen;
     runtimeTool.hidden = !runtimeToolOpen;
     toolTitle.textContent = currentWorkShellOpen
-      ? "当前工作"
+      ? `${currentPartnerName()}动态`
       : runtimeToolOpen
         ? "终端与服务"
         : ({ document: "文档", projects: "项目", settings: "设置", music: "听歌", "shell-dev": "双车道", chat: "工具" } as Partial<Record<MainFocus, string>>)[focus] ?? "工具";
     toolCloseBtn.textContent = pageToolOpen ? "回到对话" : currentWorkShellOpen ? "收起" : "关闭";
-    toolCloseBtn.title = pageToolOpen ? "离开这一页，回到对话" : currentWorkShellOpen ? "收起当前工作面板" : "关闭";
+    toolCloseBtn.title = pageToolOpen ? "离开这一页，回到对话" : currentWorkShellOpen ? "收起动态面板" : "关闭";
     // Full-page tools own the stage (完整页面). Chat stays mounted but is not left-split.
     shellEl.dataset.mainFocus = focus;
     shellEl.dataset.rail = projectState.railTab;
@@ -3909,7 +4027,11 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       renderCurrentWorkStage();
     } else if (focus === "settings") {
       renderSettingsStage();
-      if (projectState.settingsSection === "models") refreshGlobalRoleModels();
+      if (projectState.settingsSection === "models") {
+        refreshGlobalRoleModels();
+        refreshApprovalPreferences();
+        refreshWebSearchPreferences();
+      }
       resetSettingsScroll();
     }
     syncMusicViewBounds();
@@ -3917,7 +4039,15 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     updateWorkbenchEmpty();
     renderSidebar();
   }
+  function syncThemeButton(): void {
+    const button = topbarEl.querySelector<HTMLButtonElement>('.chat-theme-switch');
+    if (!button) return;
+    button.title = document.documentElement.dataset.theme === 'dark' ? '切换至亮色' : '切换至暗色';
+    button.setAttribute('aria-label', button.title);
+  }
+
   function syncSettingsTheme(): void {
+    syncThemeButton();
     const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
     settingsEl.querySelectorAll<HTMLInputElement>("[data-settings-theme]").forEach(radio => {
       radio.checked = radio.dataset.settingsTheme === theme;
@@ -3947,9 +4077,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const name = currentPartnerName();
     const counts = settingsRuntimeCounts();
     // Async sidebar/runtime events must not replace inputs or interrupt a drag.
-    const modelStateKey = section === "models" ? JSON.stringify([globalRoleModels, autoRecognition.enabled, !!autoRecognition.pending, autoRecognition.error, autoRecognition.sessionId === chat.model.sessionId, approvalPreferences]) : "";
+    const modelStateKey = section === "models" ? JSON.stringify([globalRoleModels, autoRecognition.enabled, !!autoRecognition.pending, autoRecognition.error, autoRecognition.sessionId === chat.model.sessionId, approvalPreferences, webSearchPreferences]) : "";
     const mcpStateKey = section === "runtime" ? JSON.stringify(mcpSettings.state) : "";
-    if (settingsRenderedSection !== section || settingsRenderedName !== name || (section === "models" && settingsRenderedModelState !== modelStateKey) || (section === "runtime" && settingsRenderedMcpState !== mcpStateKey)) {
+    const userMemoryKey = section === "companion" ? JSON.stringify(userMemoryView) : "";
+    if (settingsRenderedSection !== section || settingsRenderedName !== name || (section === "models" && settingsRenderedModelState !== modelStateKey) || (section === "runtime" && settingsRenderedMcpState !== mcpStateKey) || (section === "companion" && settingsRenderedUserMemoryKey !== userMemoryKey)) {
       const categoryFocus = captureVisibleSettingsCategoryControl(settingsEl, document.activeElement);
       settingsEl.innerHTML = renderSettingsSidebar(section) + renderSettingsPane({
         section, partnerName: name, nicknameDraft: settingsNicknameDraft ?? name,
@@ -3959,15 +4090,18 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         inactiveTerminals: counts.terminals, stoppedServices: counts.services,
         fontControlHtml: renderChatFontControl(), feedback: settingsFeedback,
         roleModels: globalRoleModels,
+        webSearch: webSearchPreferences,
         autoRecognition: { enabled: autoRecognition.enabled, pending: !!autoRecognition.pending, available: !!autoRecognition.sessionId && autoRecognition.sessionId === chat.model.sessionId, error: autoRecognition.error },
         approvalPolicy: approvalPreferences,
         mcpSettings: mcpSettings.state,
+        userMemory: userMemoryView,
       });
       if (settingsRenderedSection !== section) resetSettingsScroll();
       settingsRenderedSection = section;
       settingsRenderedName = name;
       settingsRenderedModelState = modelStateKey;
       settingsRenderedMcpState = mcpStateKey;
+      settingsRenderedUserMemoryKey = userMemoryKey;
       syncChatFontControl(settingsEl);
       restoreSettingsCategoryFocusAfterRebuild(settingsEl, section, categoryFocus, document.activeElement, document.body);
     }
@@ -3993,9 +4127,11 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     settingsFeedback = "";
     settingsRenderedSection = null;
     renderSidebar();
+    if (section === "companion") requestUserMemoryList();
     if (section === "models") {
       refreshGlobalRoleModels();
       refreshApprovalPreferences();
+      refreshWebSearchPreferences();
     }
     renderSettingsStage();
     settingsNotice("");
@@ -4016,6 +4152,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       case "settings-open-host-scope": document.querySelector<HTMLButtonElement>("#chrome-settings")?.click(); break;
       case "settings-open-runtime-status": selectSingleChatTool("runtime"); break;
       case "settings-mcp-reload": void mcpSettings.reload(); break;
+      case "settings-web-search-reload": refreshWebSearchPreferences(); break;
       case "settings-mcp-test": { const name = button.dataset.mcpServiceName; if (name) void mcpSettings.test(name); break; }
       case "settings-auto-recognition": setAutoRecognition(autoRecognition.enabled ? "revoke" : "enable"); break;
       case "settings-approval-reset": setApprovalPreference("manual"); break;
@@ -4032,7 +4169,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   });
   settingsEl.addEventListener("input", event => {
     const target = event.target;
-    if (target instanceof HTMLInputElement && target.id === "settings-partner-name-input") settingsNicknameDraft = target.value;
+    if (target instanceof HTMLInputElement && target.id === "settings-partner-name-input") {
+      settingsNicknameDraft = target.value;
+      settingsNicknameDraftDirty = true;
+    }
   });
   settingsEl.addEventListener("change", event => {
     const target = event.target;
@@ -4041,6 +4181,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     } else if (target instanceof HTMLSelectElement && target.matches(".settings-role-model-select")) {
       const role = target.dataset.role;
       if ((role === "main" || role === "subagent") && target.value) setGlobalRoleModel(role, target.value);
+    } else if (target instanceof HTMLSelectElement && target.matches(".settings-web-search-provider")) {
+      const provider = target.value;
+      if (provider === "deepseek" || provider === "0x567" || provider === "brave") setWebSearchProvider(provider);
     } else if (target instanceof HTMLInputElement && target.name === "settings-approval-mode") {
       const mode = target.value;
       if (mode === "manual" || mode === "auto" || mode === "full" || mode === "unrestricted") setApprovalPreference(mode);
@@ -4058,17 +4201,14 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     if (!(event.target instanceof HTMLFormElement) || !event.target.matches("[data-settings-name-form]")) return;
     event.preventDefault();
     const nextName = (settingsNicknameDraft ?? currentPartnerName()).trim() || "小魔王";
-    try { localStorage.setItem("partner_name", nextName); }
-    catch { settingsNotice("昵称未能保存，请检查本机存储是否可用。"); return; }
     settingsNicknameDraft = nextName;
-    syncCompanionToBackend();
-    const title = document.querySelector<HTMLElement>(".app-chrome-title");
-    if (title) title.textContent = `✦ ${nextName}的空间`;
-    renderedPrints = [];
-    renderedSegmentPrints = [];
-    renderChat();
-    renderSidebar();
-    settingsNotice(`昵称已保存：${nextName}`);
+    settingsNicknameDraftDirty = true;
+    if (!syncCompanionToBackend({ partnerName: nextName, saveName: true })) {
+      settingsNotice("昵称未能发送到服务端；当前昵称未改变，请检查连接后重试。");
+      return;
+    }
+    partnerNameSavePending = true;
+    settingsNotice("昵称已提交，等待服务端确认…");
     settingsEl.querySelector<HTMLInputElement>("#settings-partner-name-input")?.focus();
   });
 
@@ -4501,6 +4641,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     await openShellDevPreviewIfReady();
   }
 
+  bindMusicSuggestions(musicEl);
   musicEl.addEventListener("submit", async (event) => {
     if (!(event.target instanceof HTMLFormElement) || !event.target.matches("[data-music-search-form]")) return;
     event.preventDefault();
@@ -4517,22 +4658,38 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       if (feedback) feedback.textContent = "请在桌面客户端中使用 B 站搜索。";
       return;
     }
-    if (!slot) return;
+    if (!slot || event.target.hasAttribute('aria-busy')) return;
+    const form = event.target;
+    const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+    form.setAttribute('aria-busy', 'true');
+    if (submit) submit.disabled = true;
+    const wasOpen = hasBilibiliSearch;
     hasBilibiliSearch = true;
+    musicEl.scrollTop = 0;
     slot.hidden = false;
     if (feedback) feedback.textContent = "正在当前听歌页打开 B 站搜索…";
     musicViewResizeObserver.observe(slot);
-    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-    const bounds = currentMusicViewBounds();
-    if (!bounds) {
-      if (feedback) feedback.textContent = "滚动到播放器位置后再试一次。";
-      return;
-    }
+    let opened = false;
     try {
-      const opened = await window.myAgentDesktop.openBilibiliSearch(query, bounds);
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      const bounds = currentMusicViewBounds();
+      if (!bounds) {
+        if (feedback) feedback.textContent = "播放器暂不可见，请重新搜索。";
+        return;
+      }
+      opened = await window.myAgentDesktop.openBilibiliSearch(query, bounds);
       if (feedback) feedback.textContent = opened ? "B 站搜索结果已显示在听歌页。" : "搜索页暂时无法打开，请稍后重试。";
     } catch {
       if (feedback) feedback.textContent = "搜索页暂时无法打开，请稍后重试。";
+    } finally {
+      form.removeAttribute('aria-busy');
+      if (submit) submit.disabled = false;
+      if (!opened && !wasOpen) {
+        hasBilibiliSearch = false;
+        slot.hidden = true;
+        musicViewResizeObserver.unobserve(slot);
+      }
+      syncMusicViewBounds();
     }
   });
 
@@ -5567,7 +5724,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         : "";
       return `<article class="${cls}" data-turn-index="${block.turnIndex}">
         <div class="unified-turn-label">你</div>
-        <div class="unified-turn-body">${formatUserMessageHtml(block.text)}${persistenceHtml}</div>
+        <div class="unified-turn-body msg-parts">${userMessageParts(block.text)}${persistenceHtml}</div>
       </article>`;
     }
     if (block.kind === "work-instruction") {
@@ -5581,7 +5738,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         : "";
       return `<article class="unified-turn unified-turn-user work-instruction-message" data-work-instruction="${escapeHtml(block.requestId)}">
         <div class="unified-turn-label">你</div>
-        <div class="unified-turn-body">${formatUserMessageHtml(block.text)}${statusHtml}</div>
+        <div class="unified-turn-body msg-parts">${userMessageParts(block.text)}${statusHtml}</div>
       </article>`;
     }
     if (block.kind === "tool-prompt") {
@@ -5611,10 +5768,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         : "";
       const userHtml = `<article class="unified-turn unified-turn-user parallel-chat-user" data-chat-request="${escapeHtml(block.requestId)}">
         <div class="unified-turn-label">你${labelBit}</div>
-        <div class="unified-turn-body">${formatUserMessageHtml(block.promptText)}${footnoteHtml}</div>
+        <div class="unified-turn-body msg-parts">${userMessageParts(block.promptText)}${footnoteHtml}</div>
       </article>`;
       const responseHtml = block.responseText
-        ? renderMarkdown(block.responseText)
+        ? assistantMessageParts(renderMarkdown(block.responseText))
         : block.deliveryState === "delivered" ? "<span class=\"text-muted\">正在回复…</span>" : "";
       const interruptedLabel = block.deliveryState === "interrupted"
         ? ` <small class="unified-message-persistence" role="status">回复未完整收到</small>`
@@ -5667,8 +5824,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       const lazy = shouldLazyMarkdown(block);
       const bodyCls = `unified-turn-body unified-markdown${lazy ? " unified-markdown-lazy" : ""}`;
       const bodyAttr = lazy ? ` data-lazy-md="${block.turnIndex}"` : "";
-      const markdownHtml = lazy ? escapeHtml(block.text) : renderMarkdown(block.text);
-      const bodyHtml = !lazy && readingLayout === "reading" ? readingBodyHtml(markdownHtml) : markdownHtml;
+      const displayText = historicalAssistantDisplayText(block);
+      const markdownHtml = lazy ? escapeHtml(displayText) : renderMarkdown(displayText);
+      const bodyHtml = !lazy && readingLayout ? assistantMessageParts(markdownHtml) : markdownHtml;
       return `<article class="${cls}" data-turn-index="${block.turnIndex}">
         <div class="unified-turn-label">助手${block.kind === "assistant" ? renderHistoricalGoalPauseMarker(block.text) : ""}</div>
         <div class="${bodyCls}"${bodyAttr}>${bodyHtml}</div>
@@ -5710,6 +5868,57 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         return `<p class="unified-sys-line">${escapeHtml(block.text)}</p>`;
       }
       return `<p class="unified-sys-line text-muted">${escapeHtml(block.text)}</p>`;
+    }
+    if (block.kind === "error-diagnostic") {
+      const diagnostic = block.diagnostic;
+      const statusLabels: Record<string, string> = {
+        running: "正在调查", completed: "调查完成", failed: "调查未完成",
+        interrupted: "调查中断", cancelled: "调查已停止",
+      };
+      const status = statusLabels[diagnostic.status] ?? diagnostic.status;
+      const occurrenceLabel = Number.isInteger(diagnostic.occurrences) && (diagnostic.occurrences ?? 1) > 1
+        ? ` · 同类错误累计 ${diagnostic.occurrences} 次` : "";
+      const timeline = Array.isArray(diagnostic.timeline) ? diagnostic.timeline.slice(-40) : [];
+      const timelineHtml = timeline.map((item) => {
+        const text = typeof item?.text === "string" ? item.text : "调查步骤已记录";
+        const evidence = item?.evidence === undefined ? "" : (() => {
+          let serialized = "";
+          try { serialized = JSON.stringify(item.evidence, null, 2); } catch { serialized = "无法显示此证据"; }
+          return `<details class="error-diagnostic-evidence"><summary>查看证据</summary><pre>${escapeHtml(serialized.slice(0, 24000))}</pre></details>`;
+        })();
+        return `<li>${escapeHtml(text)}${evidence}</li>`;
+      }).join("");
+      let rawEvidence = "";
+      try { rawEvidence = JSON.stringify(diagnostic.evidence ?? {}, null, 2); } catch { rawEvidence = "无法显示原始现场"; }
+      const running = diagnostic.status === "running";
+      const failureHtml = diagnostic.diagnosis_failure
+        ? `<p class="error-diagnostic-failure" role="status">${escapeHtml(diagnostic.diagnosis_failure)}</p>` : "";
+      const reportHtml = diagnostic.report
+        ? `<div class="unified-markdown error-diagnostic-report">${renderMarkdown(diagnostic.report)}</div>`
+        : "";
+      const controls = running
+        ? `<button type="button" class="unified-btn unified-btn-ghost" data-error-diagnostic-cancel="${escapeHtml(diagnostic.diagnostic_id)}">停止调查</button>`
+        : `<button type="button" class="unified-btn unified-btn-ghost" data-error-diagnostic-retry="${escapeHtml(diagnostic.diagnostic_id)}">继续调查</button>`;
+      const card = `<section class="error-diagnostic-card" data-error-diagnostic="${escapeHtml(diagnostic.diagnostic_id)}" aria-label="错误调查">
+        <header class="error-diagnostic-header"><strong>${escapeHtml(diagnostic.title || "错误调查")}</strong><span role="status">${escapeHtml(status + occurrenceLabel)}</span></header>
+        <p class="error-diagnostic-summary">${escapeHtml(diagnostic.summary)}</p>
+        ${reportHtml}${failureHtml}
+        ${running ? `<p class="error-diagnostic-running" aria-live="polite">调查 Agent 正在按现场检查会话、日志和相关源码。你可以展开查看它已完成的步骤。</p>` : ""}
+        <div class="error-diagnostic-actions">${controls}</div>
+        <form class="error-diagnostic-follow-up" data-error-diagnostic-form="${escapeHtml(diagnostic.diagnostic_id)}">
+          <textarea rows="2" maxlength="3000" aria-label="继续询问错误原因" placeholder="继续追问，或让它核对某个具体状态…" data-error-diagnostic-question="${escapeHtml(diagnostic.diagnostic_id)}"></textarea>
+          <button type="submit" class="unified-btn unified-btn-accent" data-error-diagnostic-ask="${escapeHtml(diagnostic.diagnostic_id)}" ${running ? "disabled" : ""}>继续问</button>
+        </form>
+        <details class="error-diagnostic-details"><summary>调查过程与原始现场</summary>
+          ${timelineHtml ? `<ol>${timelineHtml}</ol>` : "<p>尚无调查步骤。</p>"}
+          <pre>${escapeHtml(rawEvidence.slice(0, 30000))}</pre>
+        </details>
+      </section>`;
+      if (diagnostic.status !== 'cancelled') return card;
+      const dismissKey = ['dismissed-investigation', diagnostic.session_id, diagnostic.diagnostic_id,
+        diagnostic.updated_at, diagnostic.occurrences].join(':');
+      try { if (localStorage.getItem(dismissKey) === '1') return ''; } catch { /* storage unavailable */ }
+      return `<div class="stopped-investigation"><details class="error-diagnostic-stopped"><summary>${escapeHtml(diagnostic.title || '错误调查')} · 调查已停止 · 查看详情</summary>${card}</details><button type="button" class="unified-btn unified-btn-ghost" data-dismiss-investigation="${escapeHtml(dismissKey)}" aria-label="从对话隐藏这条已停止的调查" title="从对话隐藏">×</button></div>`;
     }
     // night perspective: skip process and confirm blocks (use overlay instead)
     if (block.kind === "process") return "";
@@ -5822,6 +6031,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       }
       case "notice":
         return `N:${block.text.length}`;
+      case "error-diagnostic":
+        return `ED:${block.diagnostic.diagnostic_id}:${block.diagnostic.status}:${block.diagnostic.report.length}:${block.diagnostic.timeline.length}`;
       case "generated-image":
         return `GI${block.turnIndex}:${block.agentPath}`;
       case "generated-video":
@@ -6216,7 +6427,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     syncLiveThinkingDom();
     void hydrateGeneratedImages(chatEl);
     void hydrateMermaid(chatEl);
-    observeLazyMarkdown(chatEl, prepareLazyReadingBody);
+    observeLazyMarkdown(chatEl, prepareMessageParts);
     scrollStreamingThinkingBodies();
     syncToolElapsedTimer();
     if (renderThrottleTimer !== null) return;
@@ -6229,7 +6440,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       syncLiveThinkingDom();
       void hydrateGeneratedImages(chatEl);
       void hydrateMermaid(chatEl);
-      observeLazyMarkdown(chatEl, prepareLazyReadingBody);
+      observeLazyMarkdown(chatEl, prepareMessageParts);
       scrollStreamingThinkingBodies();
       syncToolElapsedTimer();
     }, RENDER_THROTTLE_MS);
@@ -6309,15 +6520,69 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     return lines[pokeCount % lines.length];
   }
 
-  function syncCompanionToBackend(): void {
+  function syncCompanionToBackend(options: { partnerName?: string; saveName?: boolean } = {}): boolean {
     try {
-      client.send(buildCompanionSyncPayload());
+      client.send(buildCompanionSyncPayload(Date.now(), options));
+      return true;
     } catch {
-      // ignore if ws not yet connected
+      return false;
     }
   }
 
+  function applyAuthoritativePartnerName(
+    value: unknown, options: { receipt?: boolean; saved?: boolean } = {},
+  ): void {
+    const { receipt = false, saved } = options;
+    const name = applyPartnerNameFromServer(value);
+    if (!name) return;
+    if (receipt && partnerNameSavePending) {
+      partnerNameSavePending = false;
+      settingsNicknameDraftDirty = false;
+      settingsNicknameDraft = name;
+      settingsNotice(saved === true ? "昵称已由服务端保存。" : "服务端未保存昵称；已显示服务端当前昵称。");
+    } else if (!settingsNicknameDraftDirty) {
+      settingsNicknameDraft = name;
+    }
+    const title = document.querySelector<HTMLElement>(".app-chrome-title");
+    if (title) title.textContent = `✦ ${name}的空间`;
+    const chatTitle = topbarEl.querySelector('.chat-space-name');
+    if (chatTitle) chatTitle.textContent = `✦ ${name}的空间`;
+    renderedPrints = [];
+    renderedSegmentPrints = [];
+    renderChat();
+    renderSidebar();
+    updatePlaceholder();
+    if (projectState.mainFocus === "settings") renderSettingsStage();
+  }
+
   chatEl.addEventListener("click", (ev) => {
+    const dismiss = (ev.target as HTMLElement).closest<HTMLButtonElement>('button[data-dismiss-investigation]');
+    if (dismiss?.dataset.dismissInvestigation?.startsWith('dismissed-investigation:')) {
+      try { localStorage.setItem(dismiss.dataset.dismissInvestigation, '1'); } catch { /* only this view */ }
+      dismiss.closest('.stopped-investigation')?.remove();
+      return;
+    }
+    const diagnosticRetry = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-error-diagnostic-retry]");
+    const diagnosticCancel = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-error-diagnostic-cancel]");
+    const diagnosticAction = diagnosticRetry || diagnosticCancel;
+    if (diagnosticAction) {
+      const diagnosticId = diagnosticRetry?.dataset.errorDiagnosticRetry
+        || diagnosticCancel?.dataset.errorDiagnosticCancel || "";
+      if (!diagnosticId || !chat.model.sessionId) return;
+      try {
+        activeErrorDiagnosticAction = { diagnosticId, action: diagnosticRetry ? "retry" : "cancel" };
+        client.send({
+          type: diagnosticRetry ? "error-diagnostic.retry" : "error-diagnostic.cancel",
+          request_id: crypto.randomUUID(), diagnostic_id: diagnosticId,
+          session_id: chat.model.sessionId,
+        });
+        setStatus(diagnosticRetry ? "正在继续调查这条错误…" : "正在停止错误调查…");
+      } catch (error) {
+        activeErrorDiagnosticAction = null;
+        setStatus(`错误调查请求未发送：${error instanceof Error ? error.message : String(error)}`);
+      }
+      return;
+    }
     const parallelChatCancel = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-parallel-chat-cancel]");
     if (parallelChatCancel?.dataset.parallelChatCancel) {
       const requestId = parallelChatCancel.dataset.parallelChatCancel;
@@ -6400,6 +6665,28 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     if (docLink?.dataset.docPath) {
       ev.preventDefault();
       handleAgentDocPathOpen(docLink.dataset.docPath);
+    }
+  });
+
+  chatEl.addEventListener("submit", (ev) => {
+    const form = (ev.target as HTMLElement | null)?.closest<HTMLFormElement>("[data-error-diagnostic-form]");
+    if (!form) return;
+    ev.preventDefault();
+    const diagnosticId = form.dataset.errorDiagnosticForm || "";
+    const question = form.querySelector<HTMLTextAreaElement>(`[data-error-diagnostic-question="${CSS.escape(diagnosticId)}"]`)?.value.trim() ?? "";
+    if (!diagnosticId || !question || !chat.model.sessionId) return;
+    try {
+      activeErrorDiagnosticAction = { diagnosticId, action: "ask" };
+      client.send({
+        type: "error-diagnostic.ask", request_id: crypto.randomUUID(),
+        diagnostic_id: diagnosticId, session_id: chat.model.sessionId, question,
+      });
+      const textarea = form.querySelector<HTMLTextAreaElement>("textarea");
+      if (textarea) textarea.value = "";
+      setStatus("正在根据你的追问继续调查…");
+    } catch (error) {
+      activeErrorDiagnosticAction = null;
+      setStatus(`继续调查请求未发送：${error instanceof Error ? error.message : String(error)}`);
     }
   });
 
@@ -7756,6 +8043,18 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       return;
     }
     switch (event.type) {
+      case "error-diagnostic.update":
+        if (!chat.handleEvent(event)) break;
+        if (["completed", "failed", "interrupted", "cancelled"].includes(event.diagnostic.status)) {
+          settleErrorDiagnosticStatus(event.diagnostic.diagnostic_id);
+        }
+        break;
+      case "error-diagnostic.command.result":
+        if (!chat.handleEvent(event)) break;
+        if (event.state !== "running" && event.state !== "cancel_requested") {
+          settleErrorDiagnosticStatus(event.diagnostic_id);
+        }
+        break;
       case "incident.detected":
         if (incidentRepair.acceptDetected(event)) renderWorkActivity();
         break;
@@ -7805,16 +8104,30 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           selfEvolutionRecovery.disconnected();
         }
         break;
+      case "control.stop.state":
+        if (typeof event.paused === "boolean" && typeof event.stopping === "boolean" && [event.foreground, event.background, event.experiments, event.parallel].every(value => Number.isInteger(value) && value >= 0)) {
+          stopControlState = event;
+          refreshTopbar();
+        }
+        break;
       case "client.connection.opened":
+        emergencyMessage = "";
+        client.sendStopControl("status");
         approvalPreferences = { ...approvalPreferences, known: false, pending: false, available: false, error: false, message: "" };
         refreshApprovalPreferences();
+        if (projectState.mainFocus === "settings" && (projectState.settingsSection || "appearance") === "models") refreshWebSearchPreferences();
         break;
       case "client.connection.closed":
+        taskStrip.clear();
+        showWorkspaceBatch(workspaceBatch, null, escapeHtml);
+        stopControlState = null;
+        refreshTopbar();
         // Keep the same-session projection and opaque recovery hint through transient reconnects.
         selfEvolutionRecovery.disconnected();
         pendingSelfEvolutionSnapshotTasks.clear();
         pendingSelfEvolutionSnapshotRequests.clear();
         clearApprovalPreferenceTimeout();
+        clearWebSearchPreferenceTimeout();
         selfEvolutionDiffReview.clear();
         selfEvolutionApply.clear();
         selfEvolutionApplyRequest = null;
@@ -7829,9 +8142,23 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         chat.handleEvent(event);
         autoRecognition = { sessionId: "", enabled: false, pending: "", action: "", error: false };
         approvalPreferences = { ...approvalPreferences, known: false, pending: false, available: false, error: true, message: "连接已关闭，无法确认当前实际审批档位；切换已禁用。" };
+        webSearchPreferences = { ...webSearchPreferences, known: false, pending: false, error: "连接已断开，重连后将重新读取网页搜索服务。" };
         refreshApprovalSettingsView();
+        refreshSettingsModelsView();
         refreshTopbar();
         break;
+      case "web_search_preferences.state":
+      case "web_search_preferences.done": {
+        clearWebSearchPreferenceTimeout();
+        const stateKnown = event.state_known === true;
+        webSearchPreferences = {
+          provider: stateKnown ? event.provider : webSearchPreferences.provider,
+          known: stateKnown, pending: false,
+          error: event.status !== "ok" || !stateKnown ? (event.message || "无法确认当前网页搜索服务，请重新读取或再次选择。") : (event.message || ""),
+        };
+        refreshSettingsModelsView();
+        break;
+      }
       case "user.message.persisted":
         chat.handleEvent(event);
         break;
@@ -7888,14 +8215,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         if (event.session_id && event.session_id !== chat.model.sessionId) break;
         if (activeGoalSessionId && event.session_id && event.session_id !== activeGoalSessionId) break;
         if (event.session_id) activeGoalSessionId = event.session_id;
-        const goalNotice = renderGoalBudgetNotice(event);
-        if (goalNotice) {
-          goalBudgetNoticeEl.innerHTML = goalNotice;
-          goalBudgetNoticeEl.classList.remove("hidden");
-        } else {
-          goalBudgetNoticeEl.replaceChildren();
-          goalBudgetNoticeEl.classList.add("hidden");
-        }
+        taskStrip.accept(event);
         break;
       case "external_handoff.review.pending": {
         const staleListResponse = Boolean(event.request_id && externalHandoffListRequestIds.has(event.request_id)
@@ -7933,6 +8253,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         }
         break;
       }
+      case "companion.profile":
+        applyAuthoritativePartnerName(event.partner_name, { receipt: true, saved: event.saved });
+        break;
       case "session.banner":
         if (event.session_id !== chat.model.sessionId) {
           currentWorkRecoveryNotice = null;
@@ -7950,8 +8273,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         if (!shouldApplyProjectEvent(projectState, event.project_id)) break;
         if (event.session_id !== activeGoalSessionId) {
           activeGoalSessionId = event.session_id;
-          goalBudgetNoticeEl.replaceChildren();
-          goalBudgetNoticeEl.classList.add("hidden");
+          taskStrip.clear();
+          showWorkspaceBatch(workspaceBatch, null, escapeHtml);
         }
         // Session list in 当下 follows every new/opened session (debounced via threads timer).
         window.setTimeout(() => refreshSidebarSessions(), 0);
@@ -7973,6 +8296,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           projectState.turnEvidenceExpanded = false;
         }
         chat.handleEvent(event);
+        if (typeof event.partner_name === "string") applyAuthoritativePartnerName(event.partner_name);
         requestExternalHandoffPending(event.session_id);
         requestRememberedSelfEvolutionTask(event.session_id);
         projectState.currentSessionId = event.session_id;
@@ -8023,6 +8347,28 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       case "session.memory":
         updateTokenBar(event.token_usage, event.token_limit);
         break;
+
+      case "user-memory.state": {
+        userMemoryView.revision = event.revision;
+        userMemoryView.items = event.items;
+        if (stopControlState && !event.error) {
+          stopControlState.pendingMemories = event.items.filter(item => item.status === 'pending').length;
+          refreshTopbar();
+        }
+        if (typeof event.autoLearn === "boolean") userMemoryView.autoLearn = event.autoLearn;
+        if (typeof event.autoReview === "boolean") userMemoryView.autoReview = event.autoReview;
+        userMemoryView.error = event.error || "";
+        userMemoryView.message = event.message || "";
+        userMemoryView.loading = false;
+        userMemoryView.pending = false;
+        if (!event.error) {
+          userMemoryView.editingId = "";
+          userMemoryView.forgettingId = "";
+          userMemoryView.adding = false;
+        }
+        repaintUserMemorySettings();
+        break;
+      }
 
       case "llm.usage":
         recordLlmUsage(event.prompt_tokens, event.cached_tokens, event.cache_ratio);
@@ -8506,11 +8852,6 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         currentWorkOverviewUnavailable = false;
         if (event.state === "no_records" || event.state === "collapsed" || (event.state === "visible" && event.visibility_counts.visible_groups === 0)) clearCurrentWorkVisibilityRecheck();
         else scheduleCurrentWorkVisibilityRecheck(currentWorkOverviewResult, event.session_id);
-        if (!buildCurrentWorkOverviewPanel(currentWorkOverviewResult, {
-          open: currentWorkOverviewOpen,
-          liveSession: currentWorkLiveSessionInput(),
-          mappedMultiProjectSchedule: mappedMultiProjectScheduleAvailable(),
-        }).visible) currentWorkOverviewOpen = false;
         refreshTopbar();
         flushQueuedCurrentWorkOverviewRefresh();
         break;
@@ -9162,7 +9503,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           setComposerEnabled(!chat.model.confirmPending);
           if (!chat.model.confirmPending && event.finish_reason) setTurnEndStatus(chat.model.executionFinishReason || event.finish_reason);
         }
-        if (event.state !== "running") clearProjectWorkerProgressStatus();
+        if (event.state !== "running" || projectState.turnEvidenceRunId !== event.run_id) {
+          clearProjectWorkerProgressStatus();
+          showWorkspaceBatch(workspaceBatch, null, escapeHtml);
+        }
         if (event.run_id) {
           const previousOverviewState = currentWorkOverviewExecutionStates.get(event.run_id);
           currentWorkOverviewExecutionStates.set(event.run_id, event.state);
@@ -9291,6 +9635,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         if (!chat.handleEvent(event)) break;
         scheduleExternalHandoffPendingRefresh(chat.model.sessionId);
         clearProjectWorkerProgressStatus();
+        showWorkspaceBatch(workspaceBatch, null, escapeHtml);
         scheduleCurrentWorkOverviewRefresh();
         const finishReason = chat.model.executionFinishReason || event.finish_reason;
         projectState.lastTurnFinishReason = finishReason || "";
@@ -9448,6 +9793,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
 
   return () => {
     destroyed = true;
+    unbindChatAppearance();
     clearProjectWorkerProgressStatus();
     if (cancelledStatusTimer !== null) window.clearTimeout(cancelledStatusTimer);
     if (toolElapsedTimer !== null) window.clearInterval(toolElapsedTimer);
@@ -9460,6 +9806,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     renderedSegmentPrints = [];
     focusObserver?.disconnect();
     unbindChatFontControl();
+    document.removeEventListener('click', dismissTopbarMenu);
+    document.removeEventListener('keydown', dismissTopbarMenu);
     settingsThemeObserver.disconnect();
     currentWorkResizeObserver.disconnect();
     window.removeEventListener("resize", onWorkActivityResize);

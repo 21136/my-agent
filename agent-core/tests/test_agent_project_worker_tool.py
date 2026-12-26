@@ -653,6 +653,8 @@ def test_two_batches_same_run_emit_increasing_sequence_and_reject_stale_callback
         class TwoBatches(_ParentModel):
             def chat(self, messages, **kwargs):
                 if self.calls == 1:
+                    # Exercise a distinct follow-up batch. Exact retries are deduplicated.
+                    self.workers = [{**workers[0], "task": "Add a usage example to the updated project file."}]
                     self.calls = 0
                     result = super().chat(messages, **kwargs)
                     self.calls = 2
@@ -729,6 +731,8 @@ def test_two_batches_same_run_emit_increasing_sequence_and_reject_stale_callback
 
         asyncio.run(run_and_choose_unlinked())
         progress = [event for event in events if event.get("activity_source") == "project_workers"]
+        from tests.chat_contract_checks import assert_chat_events
+        assert "activity.update" in assert_chat_events(events)
         assert [(e["batch_seq"], e["phase"], e["started"], e["returned"]) for e in progress] == [
             (1, "started", 1, 0), (1, "returned", 1, 1),
             (2, "started", 1, 0), (2, "returned", 1, 1),

@@ -111,6 +111,8 @@ def test_main_session_feedback_reaches_only_the_selected_worker_even_when_queued
 
         queued = [event for event in events if event.get("type") == "project.worker.feedback.state"
                   and event.get("request_id") == message["request_id"]]
+        from tests.chat_contract_checks import assert_chat_events
+        assert "project.worker.feedback.state" in assert_chat_events(events)
         assert queued, events
         assert queued[-1]["project_id"] == "feedback-queued"
         assert queued[-1]["state"] == "queued"
@@ -140,6 +142,8 @@ def test_main_session_feedback_host_failure_is_reported_undelivered(monkeypatch)
 
         feedback_states = [event for event in events if event.get("type") == "project.worker.feedback.state"
                            and event.get("request_id") == message["request_id"]]
+        from tests.chat_contract_checks import assert_chat_events
+        assert "project.worker.feedback.state" in assert_chat_events(events)
         assert feedback_states, events
         assert feedback_states[-1]["state"] == "undelivered"
         assert feedback_states[-1]["reason"] == "host_unavailable"

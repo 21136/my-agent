@@ -64,6 +64,7 @@ class AgentToolLoopCacheTests(unittest.TestCase):
                 messages=[],
                 paths=paths,
             )
+            (paths.agent_root / "docs").mkdir(exist_ok=True)
             session.save()
             session.turn_intent = "qa"
 
@@ -113,6 +114,29 @@ class AgentToolLoopCacheTests(unittest.TestCase):
             self.assertEqual(first_static["role"], "system")
             self.assertIsInstance(first_static.get("content"), str)
             self.assertEqual(result.tool_rounds, 1)
+
+    def test_question_with_tool_call_expands_next_round_only(self) -> None:
+        from tests.test_agent_semantic_intent_routes import _new_session, _ScriptedMainModel, _response
+
+        with temporary_agent_paths() as paths:
+            session = _new_session(paths, "qa-expansion", mode="agent")
+            (paths.agent_root / "docs").mkdir(exist_ok=True)
+            session.meta.llm_model = "0x567-pro"
+            model = _ScriptedMainModel([
+                _response(tool="list_dir", arguments={"path": "docs"}),
+                _response(text="目录为空。"), _response(text="我是你的搭档。"),
+            ])
+            agent = Agent.create(session, llm=model)
+            agent.run_turn("这里有什么？", spawn_explore=False)
+            agent.run_turn("你是谁", spawn_explore=False)
+            self.assertEqual(len(model.calls), 3)
+            first, second, third = model.calls
+            self.assertTrue(any(t["function"]["name"] == "list_dir" for t in first["tools"]))
+            self.assertEqual(first["messages"][0], second["messages"][0])
+            for call, expanded in zip(model.calls, (False, True, False)):
+                system = "\n".join(m["content"] for m in call["messages"] if m["role"] == "system")
+                self.assertEqual("| Need | Tool |" in system, expanded)
+                self.assertIn("应用生成的元数据", system)
 
     def test_emits_llm_usage_event_after_chat(self) -> None:
         with temporary_agent_paths() as paths:

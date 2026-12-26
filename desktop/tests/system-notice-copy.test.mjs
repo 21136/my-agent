@@ -67,6 +67,9 @@ test("stripCompanionAssistantStatusPreamble removes glued English status", () =>
 test("stripCompanionAssistantStatusPreamble leaves English-only replies", () => {
   const english = "Here is the API overview you asked for.";
   assert.equal(copy.stripCompanionAssistantStatusPreamble(english), english);
+  const answer = "It describes remembering earlier information.";
+  assert.equal(copy.stripCompanionAssistantStatusPreamble(answer), answer);
+  assert.equal(copy.isEnglishStatusStreamBuffer(answer), false);
 });
 
 test("stripCompanionAssistantStatusPreamble hides English-only status stream buffer", () => {

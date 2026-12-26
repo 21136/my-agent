@@ -247,3 +247,12 @@ test("formatDualLaneStrip keeps git details collapsed until user expands", () =>
   assert.equal(strip.openDetails, false);
   assert.match(strip.hint, /刷实验/);
 });
+
+test("matching revisions do not hide uncommitted stable files", () => {
+  const strip = ui.formatDualLaneStrip({
+    stableHead: "abcdef0", sandboxHead: "abcdef0", stableAheadOfSandbox: 0, commitsAhead: 0,
+    stableDirtyProduct: [" M desktop/main.ts"], sandboxDirtyProduct: [], syncBlockers: [], fatalBlockers: [],
+  });
+  assert.match(strip.stableStatus, /未提交/);
+  assert.doesNotMatch(strip.sandboxStatus + strip.hint, /已对齐/);
+});

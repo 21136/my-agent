@@ -284,6 +284,18 @@ def resolve_model_entry(model: str) -> ModelEntry | None:
     return get_registry().resolve(model)
 
 
+def resolve_vision_model_entry(*, paths: AgentPaths | None = None) -> ModelEntry | None:
+    """Select a configured, credentialed image-input model for transient vision calls.
+
+    This choice is intentionally separate from session/main-turn routing. The
+    0x567 flash profile wins when usable; other registered vision profiles remain
+    valid fallbacks in deterministic registry-id order.
+    """
+    registry = get_registry(paths) if paths is not None else get_registry()
+    from vision_model_selection import select_vision_model
+    return select_vision_model("", paths=paths, registry=registry).model_entry
+
+
 # OpenAI-compatible prefix cache (DeepSeek / 0x567 / Sophnet): no cache_control
 # markers. Splitting static then dynamic keeps the cached prefix stable.
 _PREFIX_CACHE_VENDORS = frozenset({"deepseek", "0x567", "sophnet", "openai"})
@@ -560,7 +572,7 @@ class LLMClient:
                     self._active_client = client
                 try:
                     with trace_model_submission(client, entry, check_cancel=self._raise_if_cancelled,
-                                                payload=payload) as observe_response:
+                                                payload=payload, paths=self.paths) as observe_response:
                         if stream is None:
                             response = client.post(url, headers=headers, json=payload)
                             observe_response(response)

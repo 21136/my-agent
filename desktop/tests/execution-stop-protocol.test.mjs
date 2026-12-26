@@ -113,3 +113,14 @@ test("work instruction sends the three routing identities", async () => {
   assert.deepEqual(client.ws.sent, [{ type: "work.instruction", request_id: "12345678-1234-4234-8234-123456789abc", session_id: "session-a", run_id: "run-a", text: "检查生成文件" }]);
   client.destroy();
 });
+
+test('checkpoint pause carries both identities and never degrades to unscoped stop', async () => {
+  const AgentWsClient = loadClient(Socket);
+  const client = new AgentWsClient('127.0.0.1', 8765);
+  await client.connect();
+  client.ws.sent = [];
+  assert.throws(() => client.sendExecutionStop('run-1', ''), /goal id/);
+  client.sendExecutionStop('run-1', 'goal-1');
+  assert.deepEqual(client.ws.sent, [{type:'execution.stop',run_id:'run-1',pause_goal_id:'goal-1'}]);
+  client.destroy();
+});

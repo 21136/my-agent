@@ -31,6 +31,35 @@ class SystemPromptCacheSplitTests(unittest.TestCase):
         self.assertFalse(is_dynamic_system_section("safety"))
         self.assertFalse(is_dynamic_system_section("topic_prompt:coding"))
 
+    def test_desktop_chat_keeps_identity_boundaries_and_expands_on_work(self) -> None:
+        with temporary_agent_paths() as paths:
+            session = Session(
+                conversation_id="conversation", session_dir=paths.data / "sessions" / "conversation",
+                goal="", meta=SessionMeta(topics=[], llm_model="mock", updated_at=utc_now_iso(),
+                                          phase="S4", turn_mode="agent", harness="desktop"),
+                messages=[], paths=paths,
+            )
+            sync_companion_profile_to_evolve(paths.evolve, partner_name="忆梦")
+            session.turn_intent = "qa"
+            chat = build_system_prompt(session)
+            work = build_system_prompt(session, execution_context=True)
+            self.assertEqual(chat.static_prompt, work.static_prompt)
+            self.assertLess(len(chat.prompt), len(work.prompt))
+            self.assertNotIn("小魔王", chat.static_prompt.split(SECTION_SEPARATOR)[0])
+            for prompt in (chat, work):
+                self.assertIn("safety", prompt.section_names)
+                self.assertIn("run_project_workers", prompt.prompt)
+                self.assertIn("Forbidden:", prompt.prompt)
+                self.assertIn('当前搭档昵称是 "忆梦"', prompt.prompt)
+            for key in ("tool_reference", "builtin_summary", "tool_workshop", "evolved_catalog"):
+                self.assertNotIn(key, chat.section_names)
+                self.assertIn(key, work.section_names)
+            session._turn_evolution_overlay = "实验区执行"
+            self.assertIn("tool_workshop", build_system_prompt(session).section_names)
+            session._turn_evolution_overlay = ""
+            session.meta.project_id = "demo"
+            self.assertIn("builtin_summary", build_system_prompt(session).section_names)
+
     def test_static_excludes_turn_intent(self) -> None:
         with temporary_agent_paths() as paths:
             session = Session(
@@ -135,9 +164,10 @@ class SystemPromptCacheSplitTests(unittest.TestCase):
                 messages=[],
                 paths=paths,
             )
-            sync_companion_profile_to_evolve(paths.evolve, days_together=77, care_count=3)
+            (paths.evolve / "persona.md").write_text("默认称呼小魔王", encoding="utf-8")
+            sync_companion_profile_to_evolve(paths.evolve, partner_name="忆梦", days_together=77, care_count=3)
             first = build_system_prompt(session, paths=paths)
-            sync_companion_profile_to_evolve(paths.evolve, days_together=78, care_count=4)
+            sync_companion_profile_to_evolve(paths.evolve, partner_name="星月", days_together=78, care_count=4)
             second = build_system_prompt(session, paths=paths)
 
             self.assertEqual(first.static_prompt, second.static_prompt)
@@ -145,6 +175,11 @@ class SystemPromptCacheSplitTests(unittest.TestCase):
             self.assertNotIn("已相伴第", second.static_prompt)
             self.assertIn("已相伴第 78 天", second.dynamic_prompt)
             self.assertIn("companion_sync", second.dynamic_section_names)
+            self.assertEqual(first.dynamic_section_names[-1], "companion_identity")
+            self.assertIn('当前搭档昵称是 "忆梦"', first.prompt)
+            self.assertIn('当前搭档昵称是 "星月"', second.dynamic_prompt)
+            self.assertNotIn("忆梦", second.prompt)
+            self.assertIn("默认称呼小魔王", second.static_prompt)
 
             all_static = build_system_prompt(session, paths=paths, include_overlay=False)
             self.assertIn("已相伴第 78 天", all_static.static_prompt)

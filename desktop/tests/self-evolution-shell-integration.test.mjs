@@ -177,7 +177,7 @@ test("mounted shell correlates out-of-order snapshots and reconnects with storag
       }});
       window.myAgentDesktop = {setBilibiliViewState:async()=>{},setShellDevViewState:async()=>{}};
       window.requests = [];
-      const client = new Proxy({onEvent: fn => {window.deliver = fn; return ()=>{};}, listSessionsMerged:async()=>[],
+      const client = new Proxy({connect:async()=>{},onEvent: fn => {window.deliver = fn; return ()=>{};}, listSessionsMerged:async()=>[],
         requestSelfEvolutionSnapshot: id => {const rid = `request-${window.requests.length+1}`; window.requests.push({id,rid}); return rid;}},
         {get:(o,k)=>k in o ? o[k] : (...args)=>String(k).startsWith("on") ? ()=>{} : undefined});
       window.disposeUnified = UnifiedUnderTest.mountUnifiedShell(document.querySelector("#root"), client);

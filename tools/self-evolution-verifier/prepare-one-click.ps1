@@ -59,6 +59,16 @@ function Resolve-OneClickPaths([string] $StableRoot) {
     }
 }
 
+function Get-ExperimentScope([ValidateSet('Lifecycle','MultiModule')][string] $Name) {
+    $editable = @('agent-core/execution_lifecycle.py')
+    $tests = @('agent-core/tests/test_execution_lifecycle.py')
+    if ($Name -eq 'MultiModule') {
+        $editable += @('agent-core/tool_display.py','agent-core/worker_outcome_user_copy.py','agent-core/project_worker_feedback.py')
+        $tests += @('agent-core/tests/test_tool_display.py','agent-core/tests/test_worker_outcome_user_copy.py')
+    }
+    return [pscustomobject]@{ Editable=$editable; Tests=$tests; Verification=($editable + $tests) }
+}
+
 function Test-OneClickPolicyContent([string] $Content, [string] $ExpectedTarget, [string] $ExpectedImage) {
     if ([string]::IsNullOrWhiteSpace($Content) -or $Content.Length -gt 32768) { throw '启动策略为空或超过大小限制。' }
     try { $policy = ConvertFrom-Json -InputObject $Content -ErrorAction Stop }
@@ -74,10 +84,18 @@ function Test-OneClickPolicyContent([string] $Content, [string] $ExpectedTarget,
     if ([IO.Path]::GetFullPath([string]$policy.target_root) -cne $ExpectedTarget -or $ExpectedImage -notmatch '^sha256:[0-9a-f]{64}$') {
         throw '已有启动策略包含非规范目标路径或无效镜像 ID。'
     }
-    if ($policy.max_attempts -ne 3 -or $policy.test_timeout_sec -ne 90 -or
-        (@($policy.editable_files) -join '|') -cne 'agent-core/execution_lifecycle.py' -or
-        (@($policy.tests) -join '|') -cne 'agent-core/tests/test_execution_lifecycle.py' -or
-        (@($policy.verification_files) -join '|') -cne 'agent-core/execution_lifecycle.py|agent-core/tests/test_execution_lifecycle.py') {
+    $profiles = @('Lifecycle', 'MultiModule')
+    $matched = $false
+    foreach ($profileName in $profiles) {
+        $scope = Get-ExperimentScope $profileName
+        if (($policy.editable_files -is [array]) -and ($policy.tests -is [array]) -and ($policy.verification_files -is [array]) -and
+            (@($policy.editable_files) -join '|') -ceq ($scope.Editable -join '|') -and
+            (@($policy.tests) -join '|') -ceq ($scope.Tests -join '|') -and
+            (@($policy.verification_files) -join '|') -ceq ($scope.Verification -join '|')) {
+            $matched = $true
+        }
+    }
+    if ($policy.max_attempts -ne 3 -or $policy.test_timeout_sec -ne 90 -or !$matched) {
         throw '已有启动策略的授权文件或测试范围不是可信默认档案；请人工核对，不会覆盖。'
     }
     return [pscustomobject]@{ ModelId = $policy.model_id; TargetRoot = $policy.target_root; TestImage = $policy.test_image }

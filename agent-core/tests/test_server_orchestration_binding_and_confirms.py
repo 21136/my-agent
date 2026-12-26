@@ -72,7 +72,7 @@ def test_project_open_register_only_during_turn_skips_session_binding_lock(monke
         assert any(event.get("type") == "notice" for event in events)
 
 
-def test_task_authorization_confirm_emits_parent_chat_notice():
+def test_task_authorization_confirm_is_bound_to_parent_composer():
     with temporary_agent_paths() as paths:
         session = _session(paths, "20261106-orch-confirm")
         events: list[dict] = []
@@ -101,7 +101,9 @@ def test_task_authorization_confirm_emits_parent_chat_notice():
             time.sleep(0.01)
         assert request is not None
         assert request["session_id"] == session.conversation_id
-        assert any(
+        assert request["run_id"] == bridge.lifecycle.snapshot().run_id
+        assert request["allow_approve_all"] is False
+        assert not any(
             event.get("type") == "turn.notice"
             and "小魔王空间" in (event.get("text") or "")
             for event in events

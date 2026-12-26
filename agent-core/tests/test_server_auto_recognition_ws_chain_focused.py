@@ -9,6 +9,12 @@ from tests.test_server_post_turn_freeze_focused import make_fixture
 from work_records import WorkRecordStore
 from llm_models import ModelEntry
 
+@pytest.fixture(autouse=True)
+def disable_network_diagnostics_for_recognition_cases(monkeypatch):
+    # These cases exercise recognition/commit behavior; diagnosis has its own
+    # mocked model-loop coverage in test_error_diagnostics.py.
+    monkeypatch.setattr(server.WsBridge, 'schedule_diagnostic', lambda *_a, **_k: False)
+
 SYNTHETIC_ENTRY = ModelEntry(id='0x567-flash', name='synthetic', vendor='0x567',
     base_url='https://api-cdn.0x567.com', provider_model='gpt-6-luna')
 
@@ -17,9 +23,12 @@ def fake_confirmed(provider):
         paths = None
         def set_cancel_event(self, event):
             self.cancel_event = event
-        def chat_confirmed_json(self, messages, *, model_id, session_id, expected_preview_json, confirm_fn):
+        def chat_confirmed_json(self, messages, *, model_id, session_id, expected_preview_json,
+                                confirm_fn, before_send_fn=None):
             if confirm_fn(expected_preview_json, False) != 'y':
                 raise RuntimeError('permission denied')
+            if before_send_fn is not None and before_send_fn() is not True:
+                raise RuntimeError('final send guard rejected request')
             return provider.chat(messages, model=model_id, tools=[], temperature=0.0, response_format={'type':'json_object'})
     return Client()
 
@@ -293,6 +302,15 @@ def test_failure_and_overflow_emit_existing_ui_compatible_session_notice(tmp_pat
         ws,task=await begin();rid=await message(ws,'synthetic request')
         event=await wait(ws,lambda e:e.get('type')=='work-record.post-turn.result' and e.get('request_id')==rid)
         assert event['session_id']==session.conversation_id and event['outcome']=='uncertain'
+        assert event['status']=='uncertain' and event['failure_stage']=='recognition_preparation_exception'
+        from error_diagnostics import DiagnosticStore
+        diagnostic=DiagnosticStore(session).read(event['diagnostic_id'])
+        assert diagnostic['event']['request_id']==rid
+        assert diagnostic['event']['status']=='uncertain'
+        assert diagnostic['event']['failure_stage']=='recognition_preparation_exception'
+        assert diagnostic['exception']['type']=='RuntimeError'
+        assert 'private details' in diagnostic['exception']['message']
+        assert diagnostic['exception']['traceback']
         assert 'private details' not in json.dumps(event,ensure_ascii=False)
         await finish(ws,task)
     asyncio.run(run())

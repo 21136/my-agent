@@ -6,15 +6,18 @@ const topbarPath = new URL("../src/shells/unified/topbar.ts", import.meta.url);
 const topbar = readFileSync(topbarPath, "utf8");
 const index = readFileSync(new URL("../src/shells/unified/index.ts", import.meta.url), "utf8");
 
-test("topbar exposes exactly the four requested direct destinations without an overflow menu", () => {
+test("topbar keeps four direct destinations, an accessible settings gear, and a more menu for daily restart", () => {
   const destinations = topbar.match(/const DESTINATIONS = \[([\s\S]*?)\] as const/)?.[1] ?? "";
   for (const [id, label] of [["docs", "文档"], ["music", "听歌"], ["shell-dev", "双车道"], ["settings", "设置"]]) {
     assert.ok(destinations.includes(`["${id}", "${label}"]`));
   }
   assert.equal((destinations.match(/\["/g) ?? []).length, 4);
-  assert.doesNotMatch(topbar, /<details class="unified-topbar-menu"/);
-  assert.doesNotMatch(topbar, /aria-label="更多操作"/);
-  assert.match(topbar, /unified-topbar-shortcut/);
+  assert.match(topbar, /unified-topbar-shortcut-label/);
+  assert.match(topbar, /unified-topbar-settings-icon/);
+  assert.match(topbar, /id="unified-tool-\$\{id\}"[\s\S]*?aria-label="\$\{label\}"/);
+  assert.match(topbar, /class="unified-topbar-more"/);
+  assert.match(topbar, /aria-label="更多操作"/);
+  assert.match(topbar, /item\.action === "restart_today"/);
   assert.match(index, /selectSingleChatTool/);
 });
 

@@ -127,6 +127,16 @@ from sidecar_logging import SIDECAR_LOGGER_NAME, configure_sidecar_logging, log_
 from host_scope import load_host_scope
 from runtime_guards import TurnWatchdog, stall_watchdog_sec, turn_wall_sec
 from incident_repair import STARTUP_VERSION as INCIDENT_RUNTIME_VERSION
+from ws_inbox import receive_messages
+from ws_chat_contract import WorkInstructionState
+from ws_api_handlers import WsApiHandlers
+from ws_routes import (
+    _WORK_CARD_MESSAGE_TYPES, _WORK_RECORDS_OVERVIEW_QUERY,
+    _FIXED_HOST_E0_DISABLED_MESSAGES, dispatch_protocol,
+)
+from stop_control import routing_scope, track_router, routing_cancelled, interrupt_routes
+from background_tasks import BackgroundTasks
+from diagnostic_runtime import DiagnosticRuntime, dispatch_diagnostic_command
 from session import Session, SessionError, ExploreResultWriteConflict, HarnessMismatchError, create_new, create_sandbox_evolution_session, emit_corruption_notices, list_session_summaries, load_session_for_harness, normalize_turn_mode, resume_desktop_or_create, session_banner_event, session_history_event, turn_mode_label, user_facing_session_error_message
 from tools.executor import build_confirm_preview
 from llm_incomplete_stream import host_internal_diag
@@ -135,7 +145,8 @@ from request_timing import is_valid_user_request_id, log_main_request_timing
 
 try:
     from websockets.asyncio.server import ServerConnection, serve
-    from websockets.exceptions import ConnectionClosed, NegotiationError
+    from websockets.exceptions import NegotiationError
+    from ws_outbox import send_outbox
 except ImportError as exc:  # pragma: no cover
     raise SystemExit(
         "websockets package required for server.py; pip install websockets>=12"
@@ -144,15 +155,9 @@ except ImportError as exc:  # pragma: no cover
 EmitFn = Callable[[dict[str, Any]], None]
 _DUPLICATE_CAPTURE_RUN = object()
 _UNCONFIRMED_CAPTURE_RUN = object()
-_WORK_RECORDS_OVERVIEW_QUERY = "work-records.overview.query"
 _WORK_RECORD_RECOVERY_PROCESS_ID = str(uuid.uuid4())
 _WORK_RECORDS_OVERVIEW_RESPONSE = "work-records.overview.result"
 _SCOPED_COMMIT_CACHE_INIT_LOCK = threading.Lock()
-_WORK_CARD_MESSAGE_TYPES = frozenset({
-    "work-card.create", "work-card.get", "work-card.seen", "work-card.list",
-    "work-card.trash", "work-card.restore", "work-card.purge",
-    "work-card.result.view", "work-card.snapshot.view", "work-card.received", "work-card.receipt.continue",
-})
 PROJECT_WORK_CARD_MERGE_SECONDS = 30.0
 WORK_CARD_RECEIPT_RETRY_BATCH = 20
 _CAPTURE_RECONCILIATION_MESSAGES = {
@@ -1292,7 +1297,7 @@ def _self_evolution_identity_key(identity: Any) -> tuple[str, str, str, str, int
             identity.run_id, identity.turn_epoch)
 
 @dataclass
-class WsBridge:
+class WsBridge(DiagnosticRuntime):
     """Thread-safe bridge between WebSocket events and ConversationRepl I/O."""
 
     _RUN_SCOPED_EVENT_TYPES = frozenset(
@@ -1304,6 +1309,7 @@ class WsBridge:
             "assistant.delta",
             "assistant.done",
             "reasoning.delta",
+            "goal.state",
             "activity.update",
             "confirm.request",
             "confirm.done",
@@ -1327,6 +1333,7 @@ class WsBridge:
     confirm_timeout: float = field(default_factory=confirm_timeout_sec)
     batch_confirm_timeout: float = field(default_factory=work_card_batch_confirm_timeout_sec)
     task_authorization_confirm_timeout: float = field(default_factory=task_authorization_confirm_timeout_sec)
+    _active_goal_provider: Callable[[], Any] | None = field(default=None, init=False, repr=False)
     _session_provider: Callable[[], Any] | None = field(default=None, init=False, repr=False)
     self_evolution_chat: SelfEvolutionChatIntegration | None = field(default=None, init=False, repr=False)
     _connection_closed: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
@@ -1391,14 +1398,20 @@ class WsBridge:
     _active_message_request_order: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     _active_message_request_sequence: int = field(default=0, init=False, repr=False)
     _active_work_route_condition: threading.Condition = field(default_factory=threading.Condition, init=False, repr=False)
+    _routing_requests: dict = field(default_factory=dict, init=False, repr=False)
     _active_work_routes: dict[tuple[str, str], int] = field(default_factory=dict, init=False, repr=False)
     _active_work_followup_batches: dict[tuple[str, str], dict[str, dict[str, Any]]] = field(default_factory=dict, init=False, repr=False)
     _active_work_followup_coordinators: dict[tuple[str, str], asyncio.Task[Any]] = field(default_factory=dict, init=False, repr=False)
     _project_doc_view_store: Any = field(default=None, init=False, repr=False)
+    _event_loop: asyncio.AbstractEventLoop | None = field(default=None, init=False, repr=False)
+    review_sample: object | None = field(default=None, init=False, repr=False)
+    memory_batch: list = field(default_factory=list, init=False, repr=False)
+    background_tasks: BackgroundTasks = field(default_factory=BackgroundTasks, init=False, repr=False)
 
     def __post_init__(self) -> None:
         from project_doc_view import ProjectDocumentViewStore
         self._project_doc_view_store = ProjectDocumentViewStore(self.paths)
+        self.install_diagnostic_events(log_sidecar_exception)
         self.turn_watchdog = TurnWatchdog(
             cancel_event=self.cancel_event,
             cancel_lock=self._result_view_write_lock,
@@ -1409,6 +1422,7 @@ class WsBridge:
 
     def _on_auto_timeout(self, message: str) -> None:
         self.invalidate_post_turn()
+        self._interrupt_auto()
         self.emit({"type": "notice", "text": message})
         if self._cancel_turn is not None:
             self._cancel_turn()
@@ -1718,17 +1732,9 @@ class WsBridge:
             return True
 
     def _cancel_auto_recognition_work_locked(self) -> None:
-        """Report and release waiting content; an already-started send cannot be recalled."""
-        active = self._auto_recognition_active
-        if active is not None:
-            active['cancel_event'].set()
-        if active is not None and not active['reported']:
-            active['reported'] = True
-            _emit_auto_recognition_result(self, active['candidate'], 'cancelled')
-        for candidate in self._auto_recognition_pending.values():
-            _emit_auto_recognition_result(self, candidate, 'cancelled')
-        self._auto_recognition_pending.clear()
-        self._invalidate_auto_record_confirmations()
+        """Delegate auto-recognition cancellation to its isolated runtime."""
+        from auto_recognition_runtime import _cancel_auto_recognition_work_locked
+        _cancel_auto_recognition_work_locked(self)
 
     def _revoke_auto_recognition_locked(self) -> None:
         """Invalidate this connection's permission and pending candidate confirmations."""
@@ -2135,7 +2141,9 @@ class WsBridge:
             return False
 
     def mark_connection_closed(self) -> None:
+        interrupt_routes(self)
         self._cancel_parallel_chats()
+        self.background_tasks.close()
         with self._result_view_write_lock:
             self._post_turn_generation += 1
             self._revoke_auto_recognition_locked()
@@ -2151,6 +2159,7 @@ class WsBridge:
             if self._project_doc_view_store is not None:
                 self._project_doc_view_store.revoke_all()
             self.cancel_event.set()
+            self._interrupt_auto()
             self._post_turn_approved_digest = None
             if self._post_turn_send_gate is not None:
                 self._post_turn_send_gate.disconnect()
@@ -2221,7 +2230,14 @@ class WsBridge:
                 payload.setdefault("session_id", session.conversation_id)
         self.emit(payload)
 
+    def _interrupt_auto(self) -> None:
+        callback = getattr(self, '_auto_interrupt', None)
+        self._auto_interrupt = None
+        if callback:
+            threading.Thread(target=callback, daemon=True).start()
+
     def end_turn(self) -> None:
+        self._auto_interrupt = None
         if self.turn_watchdog is not None:
             self.turn_watchdog.end()
 
@@ -2948,6 +2964,12 @@ class WsBridge:
             return True
 
     def begin_session_binding_change(self) -> None:
+        provider = self._session_provider
+        old_session = provider() if callable(provider) else None
+        self.review_sample = None
+        self.memory_batch.clear()
+        if isinstance(old_session, Session):
+            self.background_tasks.cancel_session(old_session.conversation_id)
         with self._result_view_write_lock:
             self._post_turn_generation += 1
             self._revoke_auto_recognition_locked()
@@ -3028,7 +3050,7 @@ class WsBridge:
 
     @staticmethod
     def _work_instruction_event(instruction: _WorkInstruction, state: str, *, reason: str | None = None) -> dict[str, Any]:
-        event: dict[str, Any] = {
+        event: WorkInstructionState = {
             "type": "work.instruction.state",
             "request_id": instruction.request_id,
             "run_id": instruction.run_id,
@@ -3039,7 +3061,7 @@ class WsBridge:
             event["reason"] = reason or instruction.reason
         if state == "delivered":
             event["delivery_stage"] = "next_model_request_context"
-        return event
+        return dict(event)
 
     def _emit_work_instruction_state(self, instruction: _WorkInstruction, state: str, *, reason: str | None = None) -> None:
         try:
@@ -3279,23 +3301,34 @@ class WsBridge:
                 self._emit_work_instruction_state(instruction, "undelivered")
             return len(pending)
 
-    def request_execution_stop(self, run_id: Any) -> bool:
+    def request_execution_stop(self, run_id: Any, *, pause_goal_id: str | None = None) -> bool:
         """Stop exactly one active execution; stale/missing IDs are inert."""
         if type(run_id) is not str or not run_id.strip():
             return False
         with self._result_view_write_lock:
+            runtime = None
+            if pause_goal_id is not None:
+                runtime = self._active_goal_provider() if self._active_goal_provider else None
+                if (not runtime or not runtime.state or runtime.state.goal_id != pause_goal_id
+                        or runtime.state.status != "active" or runtime.state.stop_requested):
+                    return False
             snapshot, changed = self.lifecycle.request_stop(
-                "user", expected_run_id=run_id,
+                "user_pause" if runtime else "user", expected_run_id=run_id,
             )
             if not changed or snapshot is None:
                 return False
+            # The executing thread alone persists the pause after tool cleanup.
+            if runtime is not None:
+                runtime.pause_on_cancel = True
             self.emit(snapshot.to_event())
             self._accepted_user_stop = (run_id, uuid.uuid4().hex)
+            interrupt_routes(self, run_id)
             with self._active_work_route_condition:
                 self._active_work_route_condition.notify_all()
             if self.turn_watchdog is not None and self._turn_busy.is_set():
                 self.turn_watchdog.request_user_cancel()
             self.cancel_event.set()
+            self._interrupt_auto()
             log_model_stop_requested(snapshot.run_id)
             if self._turn_busy.is_set() and self._awaiting_input.is_set():
                 self._input_queue.put("")
@@ -3329,6 +3362,7 @@ class WsBridge:
             if self.turn_watchdog is not None and turn_busy:
                 self.turn_watchdog.request_user_cancel()
             self.cancel_event.set()
+            self._interrupt_auto()
             if changed and snapshot is not None:
                 log_model_stop_requested(snapshot.run_id)
             if turn_busy and self._awaiting_input.is_set():
@@ -3405,6 +3439,7 @@ class WsBridge:
         self.sync_auto_recognition_session(session)
         # History before heavy project.state so chat hydrates first (UI-5972).
         self.emit(session_history_event(session))
+        self.emit_diagnostic_history(session)
         self.emit(
             session_memory_event(session, quick=quick_memory)
         )
@@ -4572,6 +4607,7 @@ def _patch_repl(
     evolution_client: Any | None = None,
 ) -> None:
     bridge._session_provider = lambda: repl.session
+    bridge._active_goal_provider = lambda: repl.agent._active_goal_runtime
     if bridge.self_evolution_chat is not None:
         repl.agent.self_evolution_chat = bridge.self_evolution_chat
     bridge.init_post_turn_send_gate(repl.session)
@@ -4823,11 +4859,6 @@ def _line_may_rebind_session(line: Any) -> bool:
     return parsed is not None and parsed.kind in {"new", "open", "switch", "new_thread"}
 
 
-def _refresh_repl_project_binding(repl: ConversationRepl) -> None:
-    """Keep the long-lived executor in sync with project controls changed by the UI."""
-    repl.agent.executor.session.refresh_bound_project_meta()
-
-
 def _record_project_switch_boundary(
     *,
     session: Session,
@@ -5038,348 +5069,69 @@ def _auto_record_fallback_reason(*, dispatch_status: str, terminal_snapshot: Any
     return "unknown"
 
 
-def _emit_auto_recognition_result(bridge: WsBridge, candidate: Any, status: str) -> None:
-    with bridge._result_view_write_lock:
-        if (bridge._connection_closed.is_set() or bridge._session_binding_transitions
-                or not callable(bridge._session_provider) or bridge._session_provider() is not candidate.session):
-            return
-        try:
-            bridge.emit({'type': 'work-record.auto-recognition.result',
-                         'session_id': candidate.session.conversation_id,
-                         'request_id': candidate.request_id, 'status': status})
-            # Existing desktop understands this session-scoped result protocol.
-            # Ordinary no-candidate chat is deliberately quiet in the UI.
-            if status in {'not_recorded', 'skipped_explicit', 'no_candidate', 'skipped'}:
-                return
-            messages = {
-                'recorded': '工作记录已保存并关联原回合；事项仍为未知、未经验证。',
-                'already_recorded': '本条消息此前已记录，本次未重复写入。',
-                'append_not_allowed': '候选需要追加已有事项；当前仅允许新建，未写入。',
-                'queue_full': '识别队列已满，本条消息未识别；普通工作不会重做。',
-                'capacity_exhausted': '本连接的识别请求保护已达上限，本条消息未识别；普通对话仍会继续。',
-                'no_terminal': '缺少可核验的回合终态或请求编号；工作记录结果未知，请核对；聊天消息是否保存请以消息保存回执为准。',
-                'unknown': '工作记录结果未知，无法确认是否识别或写入；请核对记录，不要重做原工作。',
-                'attachment_excluded': '当前策略不对带附件的消息进行自动工作记录识别；附件仍按原聊天流程处理，不代表回合缺少终态。',
-                'cancelled': '本条识别已取消或会话已变；已启动的外发无法撤回，不会重做原工作。',
-                'storage_not_authorized': '本条候选未获保存授权，未写入。',
-                'not_authorized': '本次授权未通过；工作记录未写入。',
-                'stale_context': '本条候选的会话或记录快照已变化，未写入。',
-                'uncertain': '识别或保存结果无法确认，请核对记录，不要重做原工作。',
-                'storage_uncertain': '保存结果无法确认，请核对记录，不要重做原工作。',
-            }
-            outcome = (status if status in {'recorded', 'already_recorded', 'append_not_allowed'} else
-                       'uncertain' if status in {'uncertain', 'storage_uncertain', 'no_terminal', 'unknown'} else 'not_recorded')
-            text = messages.get(status, '本条识别未完成或未保存；不会重做原工作。')
-            if candidate.request_id:
-                bridge.emit({'type': 'work-record.post-turn.result',
-                             'session_id': candidate.session.conversation_id,
-                             'request_id': candidate.request_id, 'outcome': outcome,
-                             'message': text})
-            elif (callable(bridge._session_provider) and bridge._session_provider() is candidate.session):
-                bridge.emit({'type': 'notice', 'text': text})
-        except Exception:
-            pass
+def _skip_work_record_for_chat(text: Any) -> bool:
+    from loader import is_companion_name_question
+    return _is_goal_status_or_abandon_control(text) or is_companion_name_question(text)
 
 
-def _auto_recognition_binding(bridge: WsBridge, candidate: Any) -> bool:
-    """Caller holds the same short lock as session change and revoke."""
-    try:
-        return (not bridge._connection_closed.is_set() and not bridge._session_binding_transitions
-                and bridge._auto_recognition_session is candidate.session
-                and callable(bridge._session_provider) and bridge._session_provider() is candidate.session
-                and bridge._auto_recognition_preference_enabled_locked()
-                and candidate.cancel_generation == bridge._post_turn_generation)
-    except Exception:
-        bridge._auto_recognition_preference_failed = True
-        bridge._auto_recognition_opt_out = True
-        try:
-            bridge._revoke_auto_recognition_locked()
-        except Exception:
-            bridge._auto_recognition_session = None
+def _is_goal_status_or_abandon_control(text: Any) -> bool:
+    """Goal inspection/abandon commands are controls, not work-record candidates."""
+    if type(text) is not str:
         return False
+    command = text.strip()
+    return (command.casefold() in {"/goal status", "查看任务进度"}
+            or re.fullmatch(r"/goal\s+(?:status|abandon):[A-Za-z0-9_-]+", command,
+                            flags=re.IGNORECASE) is not None)
 
 
-def _auto_recognition_target(paths: AgentPaths) -> tuple[Any, str]:
-    """Resolve only the designated HTTPS provider, not an arbitrary model alias."""
-    from llm_models import ModelEntry, ModelRegistry
-    from llm_client import _confirmed_endpoint
-    entry = ModelRegistry.load(paths).resolve('0x567-flash')
-    if (type(entry) is not ModelEntry or entry.id != '0x567-flash'
-            or entry.vendor != '0x567' or entry.provider_model != 'gpt-6-luna'):
-        raise ValueError('recognition model is not the authorized provider')
-    endpoint, url = _confirmed_endpoint(entry)
-    if (url.port not in (None, 443) or
-            not (url.host == '0x567.com' or url.host.endswith('.0x567.com'))):
-        raise ValueError('recognition endpoint is not the authorized provider')
-    return entry, endpoint
+from auto_recognition_runtime import (
+    RuntimeDependencies as _AutoRecognitionRuntimeDependencies,
+    _AutoRecognitionClient as _AutoRecognitionClientRuntime,
+    _emit_auto_recognition_result, _auto_recognition_binding,
+    _auto_recognition_target, _auto_recognition_prepare as _auto_recognition_prepare_runtime,
+    _auto_recognition_commit as _auto_recognition_commit_runtime,
+    _auto_recognition_drain as _auto_recognition_drain_runtime,
+    _auto_recognition_drain_impl as _auto_recognition_drain_impl_runtime,
+    _enqueue_auto_recognition as _enqueue_auto_recognition_runtime,
+)
 
 
-class _AutoRecognitionClient:
-    """One outbound request; current user text and sanitized same-session view only."""
-    def __init__(self, client: Any, bridge: WsBridge, candidate: Any):
-        self._client, self._bridge, self._candidate = client, bridge, candidate
-        self.paths = getattr(client, 'paths', None)
-        self._started = False
-        self.failed = False
-
-    def chat(self, messages: list[dict[str, Any]], **kwargs: Any) -> Any:
-        from work_records_luna_intent import MODEL_ID, _SYSTEM
-        if (kwargs != {'model': MODEL_ID, 'tools': [], 'temperature': 0.0,
-                       'response_format': {'type': 'json_object'}}
-                or type(messages) is not list or len(messages) != 2
-                or messages[0] != {'role': 'system', 'content': _SYSTEM}
-                or type(messages[1]) is not dict or set(messages[1]) != {'role', 'content'}
-                or messages[1]['role'] != 'user'):
-            raise ValueError('unexpected recognition provider payload')
-        payload = json.loads(messages[1]['content'])
-        if (type(payload) is not dict or set(payload) != {'text', 'recognition_view', 'current_project_available'}
-                or payload['text'] != self._candidate.text or type(payload['current_project_available']) is not bool
-                or type(payload['recognition_view']) is not list):
-            raise ValueError('unexpected recognition content')
-        for item in payload['recognition_view']:
-            if (type(item) is not dict or set(item) != {'item_id', 'title', 'scope'}
-                    or type(item['item_id']) is not str or type(item['title']) is not str
-                    or item['scope'] not in ({'kind': 'independent'}, {'kind': 'project'})):
-                raise ValueError('unexpected recognition view')
-        # The service's project-availability flag is deliberately omitted: the
-        # user's authorization covers only current text and the item view.
-        safe_messages = [messages[0], {'role': 'user', 'content': json.dumps(
-            {'text': payload['text'], 'recognition_view': payload['recognition_view']},
-            ensure_ascii=False, separators=(',', ':'))}]
-        entry, endpoint = _auto_recognition_target(self._bridge.paths)
-        frozen_payload = {'model': entry.provider_model, 'messages': safe_messages, 'temperature': 0.0,
-                          'stream': False, 'response_format': {'type': 'json_object'}}
-        preview = json.dumps({'model_id': entry.id, 'vendor': entry.vendor, 'endpoint': endpoint,
-                              'session_id': self._candidate.session.conversation_id,
-                              'provider_payload': frozen_payload}, ensure_ascii=False, sort_keys=True,
-                             separators=(',', ':'), allow_nan=False)
-        def permit(shown: str, allow_approve_all: bool) -> str:
-            with self._bridge._result_view_write_lock:
-                if (shown != preview or allow_approve_all is not False or self._started
-                        or not _auto_recognition_binding(self._bridge, self._candidate)):
-                    return 'n'
-                self._started = True  # authorization linearizes; network I/O holds no lock
-                return 'y'
-        def before_send() -> bool:
-            # Re-read durable preference after request/client setup, at the last safe gate.
-            with self._bridge._result_view_write_lock:
-                return _auto_recognition_binding(self._bridge, self._candidate)
-        try:
-            response = self._client.chat_confirmed_json(safe_messages, model_id=MODEL_ID,
-                session_id=self._candidate.session.conversation_id,
-                expected_preview_json=preview, confirm_fn=permit, before_send_fn=before_send)
-            content = response if isinstance(response, str) else getattr(response, 'content', None)
-            if (not isinstance(content, str) or (not isinstance(response, str) and getattr(response, 'tool_calls', None))):
-                self.failed = True
-            else:
-                from work_records_luna_intent import _unique_object
-                parsed = json.loads(content, object_pairs_hook=_unique_object)
-                if type(parsed) is not dict or set(parsed) not in (
-                    {'action', 'kind', 'title', 'requirement', 'scope'},
-                    {'action', 'kind', 'title', 'requirement', 'scope', 'item_id'},
-                ):
-                    self.failed = True
-            return response
-        except Exception:
-            self.failed = True
-            raise
+class _AutoRecognitionClient(_AutoRecognitionClientRuntime):
+    """Compatibility constructor honoring server-level target monkeypatches."""
+    def __init__(self, client: Any, bridge: WsBridge, candidate: Any,
+                 target_resolver: Any | None = None):
+        super().__init__(client, bridge, candidate,
+                         target_resolver=target_resolver or _auto_recognition_target)
 
 
-def _auto_recognition_prepare(candidate: Any, bridge: WsBridge, state: dict[str, Any]) -> tuple[Any, Any]:
-    from llm_client import LLMClient
-    from work_records_service import WorkRecordCaptureService
-    from work_record_recognition_queue import QueueStatus
-    raw_client = LLMClient(paths=bridge.paths)
-    # Each claim owns this event; a later ordinary turn never clears it.
-    raw_client.set_cancel_event(state['cancel_event'])
-    client = _AutoRecognitionClient(raw_client, bridge, candidate)
-    def valid() -> bool:
-        with bridge._result_view_write_lock:
-            if not _auto_recognition_binding(bridge, candidate):
-                return False
-            ticket = state.get('ticket')
-            return ticket is None or bridge._auto_recognition_queue.ticket_status(ticket, bridge, candidate.session) is QueueStatus.CANDIDATE_READY
-    def confirm(preview: str) -> tuple[str, str]:
-        if preview.startswith('工作记录单次外发确认\n'):
-            return ('y', str(uuid.uuid4())) if valid() else ('n', '')
-        if preview.startswith('工作记录本地落盘确认\n'):
-            fields = state.get('candidate_fields')
-            if type(fields) is not dict or type(state.get('expected_write_json')) is not str:
-                return 'n', ''
-            exact = json.dumps(fields, ensure_ascii=False, sort_keys=True, indent=2)
-            return bridge.confirm_auto_record_candidate(
-                preview + '\n本次实际拟存字段和关联的宿主事实：\n' + exact
-                + '\n原始宿主 run_id：' + candidate.run_id
-                + '\n结果仍为未知、未经验证（not_verified）；工具回执和助理摘录不保存（not_stored）。',
-                session=candidate.session, binding_is_valid=valid, work_record_candidate=fields)
-        return 'n', ''
-    service = WorkRecordCaptureService(session=candidate.session, client=client, confirm=confirm,
-                 host_binding_is_valid=valid, commit_critical_section=lambda: bridge._result_view_write_lock,
-                 write_policy='create_or_append')
-    with model_request_scope("work_record", candidate.request_id, run_id=candidate.run_id, cancel_event=state['cancel_event']):
-        result = service.recognize_candidate(candidate.text, request_id=candidate.request_id,
-                                             track_run=True, defer_commit_until_terminal=True)
-    return service, result, client.failed or (result.status == 'not_recorded' and not client._started)
+def _auto_recognition_runtime_dependencies() -> _AutoRecognitionRuntimeDependencies:
+    return _AutoRecognitionRuntimeDependencies(
+        target_resolver=_auto_recognition_target,
+        model_request_scope=model_request_scope,
+        atomic_store_guard=_guard_auto_record_atomic_store,
+        client_adapter_factory=lambda client, bridge, candidate: _AutoRecognitionClient(
+            client, bridge, candidate, target_resolver=_auto_recognition_target),
+    )
 
 
-def _auto_recognition_commit(candidate: Any, bridge: WsBridge, state: dict[str, Any], service: Any, proposal: Any) -> str:
-    from work_records_service import WorkRecordTerminalRunReceipt
-    ticket = state['ticket']
-    try:
-        from evolution.context import normalize_host_run_id
-        # Use the service-owned immutable recognition snapshot, not mutable model or UI fields.
-        with service._candidate_lock:
-            values = service._recognition_candidates.get(proposal)
-        if not isinstance(values, tuple) or len(values) != 10:
-            return 'invalid_candidate'
-        (session, request_id, key, snapshot_json, title, requirement, scope_json,
-         target, track_run, defer_commit) = values
-        scope = json.loads(scope_json)
-        snapshot = json.loads(snapshot_json)
-        run_id = normalize_host_run_id(candidate.run_id)
-        if (session is not candidate.session or request_id != candidate.request_id
-                or (target is not None and (type(target) is not str or not target))
-                or track_run is not True or defer_commit is not True
-                or type(title) is not str or not title or title != title.strip()
-                or type(requirement) is not str or not requirement or requirement != requirement.strip()
-                or type(snapshot) is not dict or not run_id):
-            return 'invalid_candidate'
-        if scope == {'kind': 'independent'}:
-            stored_scope = {'kind': 'independent', 'object_ref': None}
-        elif (type(scope) is dict and set(scope) == {'kind', 'project_id'}
-              and scope['kind'] == 'project' and type(scope['project_id']) is str
-              and scope['project_id'] and scope['project_id'] == scope['project_id'].strip()):
-            stored_scope = dict(scope)
-        else:
-            return 'invalid_candidate'
-        target_rows = [row for row in snapshot.get('items', [])
-                       if type(row) is dict and row.get('item_id') == target] if target is not None else []
-        if target is not None:
-            if (len(target_rows) != 1 or target_rows[0].get('scope') != stored_scope
-                    or type(target_rows[0].get('title')) is not str or not target_rows[0]['title']):
-                return 'invalid_candidate'
-            display_title = target_rows[0]['title']
-        else:
-            display_title = title
-        state['candidate_fields'] = {
-            'title': display_title, 'requirement': requirement, 'scope': stored_scope,
-            'session_id': session.conversation_id, 'request_id': request_id, 'run_id': run_id,
-            'sequence': candidate.sequence, 'terminal_state': 'settled', 'finish_reason': candidate.finish_reason,
-        }
-        terminal = {'run_id': run_id, 'sequence': candidate.sequence,
-                    'terminal_state': 'settled', 'finish_reason': candidate.finish_reason}
-        if target is None:
-            expected_method = 'create_item_with_requirement'
-            expected_write = {
-                'title': title, 'scope': scope, 'requirement': requirement, 'event_id': request_id,
-                'idempotency_key': key, 'expected_snapshot': snapshot, 'return_commit_status': True,
-                'terminal_run': terminal, 'result_evidence': None,
-            }
-        else:
-            state['candidate_fields'].update(operation='append_requirement', item_id=target)
-            expected_method = 'add_requirement'
-            expected_write = {
-                'item_id': target, 'text': requirement, 'event_id': request_id,
-                'idempotency_key': key, 'expected_snapshot': snapshot, 'return_commit_status': True,
-                'terminal_run': terminal, 'expected_scope': stored_scope,
-            }
-        state['expected_write_json'] = json.dumps(expected_write, ensure_ascii=False, sort_keys=True,
-                                                  separators=(',', ':'), allow_nan=False)
-        prepared = service.confirm_candidate(proposal)
-        if prepared.status != 'awaiting_host_run' or prepared.prepared_capture is None:
-            return prepared.status
-        service._store = _guard_auto_record_atomic_store(service._store, bridge._auto_recognition_queue,
-                     bridge, candidate.session, ticket, expected_write_json=state['expected_write_json'],
-                     expected_session_id=state['candidate_fields']['session_id'], expected_write_method=expected_method)
-        receipt = WorkRecordTerminalRunReceipt(candidate.session.conversation_id, candidate.request_id,
-                    candidate.run_id, 'settled', candidate.sequence, candidate.finish_reason)
-        return service.commit_prepared_capture(prepared.prepared_capture, receipt=receipt).status
-    except Exception:
-        return 'uncertain'
-    finally:
-        bridge._auto_recognition_queue.discard_candidate(ticket, bridge, candidate.session)
+def _auto_recognition_prepare(candidate: Any, bridge: WsBridge, state: dict[str, Any]):
+    return _auto_recognition_prepare_runtime(candidate, bridge, state, _auto_recognition_runtime_dependencies())
+
+
+def _auto_recognition_commit(candidate: Any, bridge: WsBridge, state: dict[str, Any], service: Any, proposal: Any):
+    return _auto_recognition_commit_runtime(candidate, bridge, state, service, proposal,
+                                            _auto_recognition_runtime_dependencies())
 
 
 async def _auto_recognition_drain(bridge: WsBridge) -> None:
-    try:
-        await _auto_recognition_drain_impl(bridge)
-    except Exception:
-        # Never leave a failed pump silently blocking this connection's queue.
-        with bridge._result_view_write_lock:
-            active = bridge._auto_recognition_active
-            if active is not None and not active['reported']:
-                active['reported'] = True
-                _emit_auto_recognition_result(bridge, active['candidate'], 'uncertain')
-            for candidate in bridge._auto_recognition_pending.values():
-                _emit_auto_recognition_result(bridge, candidate, 'uncertain')
-            bridge._auto_recognition_pending.clear()
-            try:
-                bridge._revoke_auto_recognition_locked()
-            finally:
-                bridge._auto_recognition_active = None
-                bridge._auto_recognition_worker = None
+    await _auto_recognition_drain_runtime(bridge, _auto_recognition_runtime_dependencies())
 
 
 async def _auto_recognition_drain_impl(bridge: WsBridge) -> None:
-    from work_record_recognition_queue import QueueStatus
-    while True:
-        with bridge._result_view_write_lock:
-            queue_ = bridge._auto_recognition_queue
-            lease = queue_.claim_next() if queue_ is not None else None
-            if lease is None:
-                bridge._auto_recognition_worker = None
-                return
-            candidate = bridge._auto_recognition_pending.pop(lease.request_token, None)
-            if candidate is None:
-                queue_.finish_recognition(lease, bridge, bridge._auto_recognition_session, candidate=False)
-                continue
-            active = {'candidate': candidate, 'reported': False, 'cancel_event': threading.Event()}
-            bridge._auto_recognition_active = active
-        state: dict[str, Any] = {'ticket': None, 'cancel_event': active['cancel_event']}
-        try:
-            service, result, provider_failed = await asyncio.to_thread(_auto_recognition_prepare, candidate, bridge, state)
-            has_candidate = result.status == 'candidate' and result.candidate is not None and not provider_failed
-        except Exception:
-            service, result, has_candidate, provider_failed = None, None, False, True
-        with bridge._result_view_write_lock:
-            still_bound = _auto_recognition_binding(bridge, candidate)
-            completion = queue_.finish_recognition(lease, bridge, candidate.session,
-                                                  candidate=has_candidate and still_bound)
-            if bridge._auto_recognition_active is active:
-                bridge._auto_recognition_active = None
-            if completion.status is QueueStatus.CANDIDATE_READY:
-                state['ticket'] = completion.ticket
-        if completion.status is QueueStatus.CANDIDATE_READY:
-            async def confirm_and_commit(candidate=candidate, service=service, result=result, state=state):
-                try:
-                    status = await asyncio.to_thread(_auto_recognition_commit, candidate, bridge, state, service, result.candidate)
-                except Exception:
-                    status = 'uncertain'
-                _emit_auto_recognition_result(bridge, candidate, status)
-            task = asyncio.create_task(confirm_and_commit())
-            bridge._post_turn_tasks.add(task)
-            task.add_done_callback(bridge._post_turn_tasks.discard)
-        elif not active['reported']:
-            status = ('cancelled' if not still_bound or completion.status is QueueStatus.REVOKED else
-                      'uncertain' if provider_failed else getattr(result, 'status', 'uncertain'))
-            _emit_auto_recognition_result(bridge, candidate, status)
-
+    await _auto_recognition_drain_impl_runtime(bridge, _auto_recognition_runtime_dependencies())
 
 def _enqueue_auto_recognition(bridge: WsBridge, candidate: Any) -> None:
-    from work_record_recognition_queue import QueueStatus
-    with bridge._result_view_write_lock:
-        if not _auto_recognition_binding(bridge, candidate):
-            _emit_auto_recognition_result(bridge, candidate, 'cancelled')
-            return
-        admission = bridge._auto_recognition_queue.enqueue(bridge, candidate.session)
-        if admission.status is not QueueStatus.ENQUEUED:
-            _emit_auto_recognition_result(bridge, candidate, 'queue_full' if admission.status is QueueStatus.FULL else 'cancelled')
-            return
-        bridge._auto_recognition_pending[admission.request_token] = candidate
-        if bridge._auto_recognition_worker is None:
-            bridge._auto_recognition_worker = asyncio.create_task(_auto_recognition_drain(bridge))
-            bridge._post_turn_tasks.add(bridge._auto_recognition_worker)
-            bridge._auto_recognition_worker.add_done_callback(bridge._post_turn_tasks.discard)
+    _enqueue_auto_recognition_runtime(bridge, candidate, _auto_recognition_runtime_dependencies())
 
 
 class _PostTurnApprovedClient:
@@ -6307,6 +6059,16 @@ async def _run_line(
                 )
                 bridge.incident_repair_offer = (evidence.incident_id, bound_session.conversation_id)
                 bridge.emit(evidence.event(available=available(paths)))
+                try:
+                    from self_evolution_incident_proposals import generate_incident_proposals
+                    proposals = await asyncio.to_thread(generate_incident_proposals, paths, IncidentStore(paths.data / "incidents"),
+                                                            conversation_id=bound_session.conversation_id)
+                    for proposal in proposals:
+                        if proposal.status == "created":
+                            bridge.emit({"type": "turn.notice", "level": "info",
+                                         "text": f"已生成重复故障改进提案 {proposal.proposal_id}，待审阅。"})
+                except Exception:
+                    pass
                 message = "探索工具已返回，但结果未写入会话；不会自动重跑。诊断记录见「工作动态」。"
             except (OSError, ValueError, RuntimeError):
                 # Failure to report diagnostics must not alter the original turn outcome.
@@ -6314,7 +6076,7 @@ async def _run_line(
         else:
             log_sidecar_exception(f"_run_line failed line={line!r}", exc)
         try:
-            emit_error(bridge, message)
+            emit_error(bridge, message, exception=exc, origin="agent_turn")
         except Exception as notify_exc:
             _log_notification_failure("turn error notification failed", notify_exc)
     except Exception as exc:  # pragma: no cover
@@ -6322,7 +6084,7 @@ async def _run_line(
         finish_reason = "error"
         log_sidecar_exception(f"_run_line failed line={line!r}", exc)
         try:
-            emit_error(bridge, str(exc))
+            emit_error(bridge, str(exc), exception=exc, origin="agent_turn")
         except Exception as notify_exc:
             _log_notification_failure("turn error notification failed", notify_exc)
     finally:
@@ -7959,7 +7721,11 @@ def _is_explicit_self_evolution_cancel(text: str) -> bool:
     return any(re.fullmatch(pattern, text, flags=re.IGNORECASE) is not None for pattern in patterns)
 
 
-class WsSessionHandler:
+class WsSessionHandler(WsApiHandlers):
+    @staticmethod
+    def _emit_ws_error(bridge: WsBridge, message: str, **kwargs: Any) -> None:
+        emit_error(bridge, message, **kwargs)
+
     # Fail closed until the store accepts the lifecycle's exact host run ID and
     # the full synthetic WebSocket acceptance gate has passed.
     _post_turn_commit_ready = False
@@ -7994,6 +7760,8 @@ class WsSessionHandler:
         self_evolution_auto_stable_launcher: bool = False,
     ) -> None:
         self.paths = paths
+        from stop_control import StopControl
+        self.stop_control = StopControl(paths, self_evolution_auto_stable_launcher)
         self.evolution_client = evolution_client
         self.evolution_scope_id = evolution_scope_id
         self.evolution_owned_paths = tuple(evolution_owned_paths)
@@ -8611,6 +8379,7 @@ class WsSessionHandler:
             loop.call_soon_threadsafe(outbox.put_nowait, event)
 
         bridge = WsBridge(emit=emit, paths=self.paths)
+        bridge.bind_event_loop(loop)
         try:
             bridge.client_origin = websocket.request.headers.get("Origin")
         except Exception:
@@ -8656,6 +8425,7 @@ class WsSessionHandler:
                 with self._bind_self_evolution_read_context(repl, bridge):
                     await asyncio.to_thread(integration.poll_updates)
 
+        self.stop_control.bind(bridge)
         self_evolution_poll_task = asyncio.create_task(poll_self_evolution_events())
         bridge.emit_session_state(repl.session)
         if not recovery_verified:
@@ -8663,23 +8433,19 @@ class WsSessionHandler:
                          "text": "无法核对已保存事项的执行状态；概况可能显示状态待确认，未自动恢复或重新执行。"})
         emit_corruption_notices(bridge.emit, repl.session)
         _emit_pending_work_card_references(repl, bridge)
+        if (self._uses_dedicated_evolution_chat() and recovery_verified
+                and repl.session.meta.turn_mode == "agent"):
+            from experiment_learning import start_one
+            start_one(self, bridge, repl.session)
 
         try:
-            async for raw in websocket:
-                try:
-                    message = json.loads(raw)
-                except json.JSONDecodeError:
-                    emit_error(bridge, "invalid JSON")
-                    continue
-                if not isinstance(message, dict):
-                    emit_error(bridge, "message must be a JSON object")
-                    continue
-                # Do not await natural-language routing here: sibling tasks must deliver
-                # prompt.response, confirm.response, and run-bound stop immediately.
-                # Active natural messages serialize themselves through the bridge FIFO lock.
-                asyncio.create_task(self._handle_incoming(message, repl, bridge))
+            await receive_messages(
+                websocket, lambda message: self._handle_incoming(message, repl, bridge),
+                lambda detail: emit_error(bridge, detail),
+            )
         finally:
             bridge.mark_connection_closed()
+            self.stop_control.release(bridge)
             self_evolution_poll_task.cancel()
             await asyncio.gather(self_evolution_poll_task, return_exceptions=True)
             bridge.cancel_overview_query()
@@ -9347,6 +9113,17 @@ class WsSessionHandler:
         """Process one client frame without blocking the websocket read loop."""
         if is_valid_user_request_id(message.get("type"), message.get("request_id")):
             log_main_request_timing("message_handler_entered", message.get("request_id"), 0)
+        control = getattr(self, 'stop_control', None)
+        epoch = control.epoch if control else 0
+        if control and control.stopping and message.get('type') not in (
+                'control.stop', 'execution.stop', 'turn.cancel', 'chat.cancel', 'error-diagnostic.cancel'):
+            bridge.emit({'type':'notice','text':'全局停止尚未完成，本次请求未执行。'})
+            return
+        if message.get("type") in {
+            "error-diagnostic.retry", "error-diagnostic.ask", "error-diagnostic.cancel",
+        }:
+            self._dispatch_error_diagnostic_command(message, repl, bridge)
+            return
         if self._dispatch_inline(message, bridge):
             return
 
@@ -9354,6 +9131,7 @@ class WsSessionHandler:
         if msg_type == "external_handoff.review.resume":
             await self._dispatch_external_review_resume(message, repl, bridge)
             return
+
         if msg_type == "incident.repair":
             await self._dispatch_incident_repair(message, repl, bridge)
             return
@@ -9503,6 +9281,8 @@ class WsSessionHandler:
             text = message.get("text")
             if text in (self.PROJECT_JOURNAL_ENABLE_PHRASE, self.PROJECT_JOURNAL_DISABLE_PHRASE):
                 async with TURN_LOCK:
+                    if control and epoch != control.epoch:
+                        return
                     await self._handle_project_journal_command(text, bridge, repl.session.conversation_id)
                 return
 
@@ -9515,6 +9295,8 @@ class WsSessionHandler:
 
         if msg_type == "evolution.scripted":
             async with TURN_LOCK:
+                if control and epoch != control.epoch:
+                    return
                 try:
                     await self._dispatch(message, repl, bridge)
                 except Exception as exc:  # pragma: no cover
@@ -9541,7 +9323,8 @@ class WsSessionHandler:
             with bridge._result_view_write_lock:
                 auto_session = getattr(repl, 'session', None)
                 auto_enabled = (msg_type == 'user.message' and bridge._auto_recognition_session is auto_session
-                                and auto_session is not None and not bridge._connection_closed.is_set())
+                                and auto_session is not None and not bridge._connection_closed.is_set()
+                                and (bool(message.get("attachments")) or not _skip_work_record_for_chat(message.get("text"))))
                 self_evolution_auto_enabled = (
                     msg_type == 'user.message'
                     and (self.self_evolution_auto_policy is not None or self.self_evolution_auto is not None)
@@ -9550,6 +9333,9 @@ class WsSessionHandler:
                 auto_generation = bridge._post_turn_generation if auto_enabled else None
             candidate = None
             async with TURN_LOCK:
+                if control and (control.stopping or epoch != control.epoch):
+                    bridge.emit({'type':'notice','text':'已取消停止前排队的请求。'})
+                    return
                 if is_valid_user_request_id(msg_type, message.get("request_id")):
                     log_main_request_timing(
                         "turn_lock_acquired", message.get("request_id"),
@@ -9638,13 +9424,15 @@ class WsSessionHandler:
                 _emit_auto_recognition_result(bridge, _AutoRecognitionResultIdentity(auto_session, safe_request), reason)
             if type(candidate) is _FrozenExplicitRunExcerpt and getattr(self, '_explicit_run_excerpt_ready', False):
                 async def run_explicit_excerpt() -> None:
+                    diagnostic_exception: BaseException | None = None
                     try:
                         result = await asyncio.to_thread(_execute_explicit_run_excerpt_candidate, candidate, bridge)
                         status, reason = getattr(result, 'status', ''), getattr(result, 'reason', '')
                         outcome = ('recorded' if status == 'recorded' else
                                    'uncertain' if reason in {'assistant_excerpt_storage_failed', 'excerpt_outcome_uncertain'} else
                                    'not_recorded')
-                    except Exception:
+                    except Exception as exc:
+                        diagnostic_exception = exc
                         outcome = 'uncertain'
                     messages = {
                         'recorded': '回复摘录已追加；原工作记录仍为未知、未经验证。',
@@ -9652,23 +9440,41 @@ class WsSessionHandler:
                         'uncertain': '回复摘录是否追加无法确认；原工作记录此前已保存，请核对，勿重新执行原工作。',
                     }
                     if not bridge._connection_closed.is_set():
-                        bridge.emit({'type': 'work-record.post-turn.result',
-                                     'session_id': candidate.session.conversation_id,
-                                     'request_id': candidate.request_id, 'outcome': outcome,
-                                     'message': messages[outcome]})
+                        event = {'type': 'work-record.post-turn.result',
+                                 'session_id': candidate.session.conversation_id,
+                                 'work_run_id': candidate.run_id,
+                                 'request_id': candidate.request_id, 'outcome': outcome,
+                                 'message': messages[outcome]}
+                        if diagnostic_exception is not None:
+                            bridge.emit_diagnostic_event(
+                                event, exception=diagnostic_exception,
+                                origin="explicit_work_record_excerpt",
+                            )
+                        else:
+                            bridge.emit(event)
                 task = asyncio.create_task(run_explicit_excerpt())
                 bridge._post_turn_tasks.add(task)
                 task.add_done_callback(bridge._post_turn_tasks.discard)
             if type(candidate) is _FrozenPostTurnCandidate and getattr(self, '_post_turn_commit_ready', False) and not auto_enabled:
                 async def run_post_turn() -> None:
+                    diagnostic_exception: BaseException | None = None
+                    failure_stage: str | None = None
                     try:
                         from llm_client import LLMClient
                         client = LLMClient(paths=self.paths)
                         result = await asyncio.to_thread(_execute_post_turn_candidate, candidate, bridge, client)
                         status = getattr(result, "status", "uncertain")
-                    except Exception:
+                        raw_stage = getattr(result, "failure_stage", None)
+                        if type(raw_stage) is str:
+                            failure_stage = raw_stage
+                        raw_error = getattr(result, "diagnostic_error", None)
+                        if isinstance(raw_error, BaseException):
+                            diagnostic_exception = raw_error
+                    except Exception as exc:
                         # Never restart the ordinary work or claim a write succeeded.
                         status = "uncertain"
+                        diagnostic_exception = exc
+                        failure_stage = "post_turn_candidate_exception"
                     known_outcomes = {
                         "recorded", "already_recorded", "append_not_allowed", "not_recorded",
                         "not_authorized", "storage_not_authorized", "stale_context",
@@ -9676,6 +9482,20 @@ class WsSessionHandler:
                         "uncertain", "storage_uncertain",
                     }
                     safe_status = status if type(status) is str and status in known_outcomes else "uncertain"
+                    known_stages = {
+                        "recognition_or_session_validation", "recognition_output_validation",
+                        "storage_identity_verification", "storage_commit_unconfirmed",
+                        "terminal_commit_identity_verification", "terminal_atomic_commit_unconfirmed",
+                        "recognition_provider_exception", "recognition_preparation_exception",
+                        "recognition_queue_pump", "post_turn_commit_exception",
+                        "post_turn_candidate_exception", "terminal_evidence_missing",
+                        "result_status_unknown", "unclassified_exception",
+                    }
+                    if failure_stage not in known_stages:
+                        failure_stage = {
+                            "storage_uncertain": "storage_commit_unconfirmed",
+                            "uncertain": "result_status_unknown",
+                        }.get(safe_status)
                     if safe_status in {"recorded", "already_recorded", "append_not_allowed"}:
                         outcome = safe_status
                     elif safe_status in {"not_recorded", "not_authorized", "storage_not_authorized",
@@ -9699,10 +9519,20 @@ class WsSessionHandler:
                         "storage_uncertain": "记录保存结果无法确认；请核对工作记录，不要重做原工作。",
                     }
                     if not bridge._connection_closed.is_set():
-                        bridge.emit({"type": "work-record.post-turn.result",
-                                     "session_id": candidate.session.conversation_id,
-                                     "request_id": candidate.request_id, "outcome": outcome,
-                                     "status": safe_status, "message": messages[safe_status]})
+                        event = {"type": "work-record.post-turn.result",
+                                 "session_id": candidate.session.conversation_id,
+                                 "work_run_id": candidate.run_id,
+                                 "request_id": candidate.request_id, "outcome": outcome,
+                                 "status": safe_status, "message": messages[safe_status]}
+                        if failure_stage:
+                            event["failure_stage"] = failure_stage
+                        if diagnostic_exception is not None:
+                            bridge.emit_diagnostic_event(
+                                event, exception=diagnostic_exception,
+                                origin="work_record_post_turn_commit",
+                            )
+                        else:
+                            bridge.emit(event)
                 task = asyncio.create_task(run_post_turn())
                 bridge._post_turn_tasks.add(task)
                 task.add_done_callback(bridge._post_turn_tasks.discard)
@@ -9719,7 +9549,7 @@ class WsSessionHandler:
             try:
                 await self._dispatch(message, repl, bridge)
             except Exception as exc:  # pragma: no cover
-                emit_error(bridge, str(exc))
+                emit_error(bridge, str(exc), exception=exc, origin="websocket_dispatch")
             finally:
                 TURN_LOCK.release()
             return
@@ -9743,9 +9573,12 @@ class WsSessionHandler:
                     emit_error(bridge, _user_facing_binding_busy_message(str(msg_type)))
                     return
                 try:
+                    if control and epoch != control.epoch:
+                        bridge.emit({'type':'notice','text':'已取消停止前排队的请求。'})
+                        return
                     await self._dispatch(message, repl, bridge)
                 except Exception as exc:  # pragma: no cover
-                    emit_error(bridge, str(exc))
+                    emit_error(bridge, str(exc), exception=exc, origin="websocket_dispatch")
                 finally:
                     TURN_LOCK.release()
             finally:
@@ -9755,7 +9588,12 @@ class WsSessionHandler:
         try:
             await self._dispatch(message, repl, bridge)
         except Exception as exc:  # pragma: no cover
-            emit_error(bridge, str(exc))
+            emit_error(bridge, str(exc), exception=exc, origin="websocket_dispatch")
+
+    def _dispatch_error_diagnostic_command(
+        self, message: dict[str, Any], repl: ConversationRepl, bridge: WsBridge,
+    ) -> None:
+        dispatch_diagnostic_command(message, repl, bridge, _canonical_user_message_request_id)
 
     def _mark_work_card_transport_offer(self, event: dict[str, Any]) -> None:
         """Count a successful websocket.send without claiming renderer receipt."""
@@ -9787,28 +9625,7 @@ class WsSessionHandler:
         outbox: asyncio.Queue[dict[str, Any] | None],
         bridge: WsBridge | None = None,
     ) -> None:
-        while True:
-            event = await outbox.get()
-            if event is None:
-                break
-            if type(event) is dict and event.get("type") == "work-card.present" and bridge is not None:
-                # Keep an ACK racing the in-flight send behind the successful send
-                # marker. A failed send leaves no offer evidence to ACK.
-                async with bridge._work_card_receipt_lock:
-                    try:
-                        await websocket.send(json.dumps(event, ensure_ascii=False))
-                    except ConnectionClosed:
-                        if bridge is not None:
-                            bridge.mark_connection_closed()
-                        break
-                    self._mark_work_card_transport_offer(event)
-                continue
-            try:
-                await websocket.send(json.dumps(event, ensure_ascii=False))
-            except ConnectionClosed:
-                if bridge is not None:
-                    bridge.mark_connection_closed()
-                break
+        await send_outbox(websocket, outbox, bridge, self._mark_work_card_transport_offer)
 
     @staticmethod
     def _active_work_run_for_session(bridge: WsBridge, session: Any) -> Any | None:
@@ -9835,13 +9652,16 @@ class WsSessionHandler:
                     and type(row.get("content")) is str
                 ]
             client = LLMClient(paths=self.paths)
+            track_router(client)
             model = load_role_model_preferences(self.paths)["main"]
             router_prompt = (
                 "ACTIVE_WORK_MESSAGE_ROUTER v1. Classify the newest user message using the supplied same-session history. "
-                "Return ONLY JSON: {\"route\":\"chat|work_instruction|multi_project_work_instruction|stop|clarify\",\"confidence\":\"high|low\"}. "
+                "Return ONLY JSON: {\"route\":\"chat|work_instruction|workspace_task|multi_project_work_instruction|stop|clarify\",\"confidence\":\"high|low\"}. "
                 "chat means answer/discuss in the shared conversation without changing the work. "
                 "work_instruction means the user clearly and directly asks to add/change the active work; this is routing only, "
                 "not permission to bypass tool, confirmation, path, or external-side-effect safety checks. "
+                "workspace_task means the user assigns a new task to one identifiable registered workspace, "
+                "even if a different worker is running. Route this to the parent for run_project_workers, never as feedback. "
                 "multi_project_work_instruction means the user clearly asks to do work across at least two distinct projects "
                 "as part of this active work; require meaning, not keyword matches, and never infer it from negation, quotation, "
                 "examples, or discussion. It is routing only and grants no project, write, or worker authorization. "
@@ -9862,7 +9682,7 @@ class WsSessionHandler:
             if response.tool_calls or type(response.content) is not str:
                 return "clarify", "router_invalid_response"
             decision = json.loads(response.content)
-            allowed_routes = {"chat", "work_instruction", "multi_project_work_instruction", "stop", "clarify"}
+            allowed_routes = {"chat", "work_instruction", "workspace_task", "multi_project_work_instruction", "stop", "clarify"}
             if (type(decision) is not dict or decision.get("route") not in allowed_routes
                     or decision.get("confidence") != "high"):
                 return "clarify", "router_uncertain"
@@ -9895,11 +9715,13 @@ class WsSessionHandler:
                 "{\"route\":\"feedback|not_feedback|clarify\",\"confidence\":\"high|low\",\"project_id\":\"exact candidate ID|ambiguous|none\"}. "
                 "feedback means a clear, direct, single-project opinion or instruction intended for that project's running worker, "
                 "not a request to the main Agent. Use exact candidate ID. Match project names/aliases from context, not ID text alone. "
-                "If multiple projects, an unmapped project, quoted/negated discussion, uncertain intent, or unclear target, choose clarify. "
+                "A new assignment to another workspace or a new multi-project task is not_feedback, even when its target "
+                "is absent from the running candidates. For ambiguous feedback or unclear feedback targets choose clarify. "
                 "Ordinary chat and additional instructions to the main Agent are not feedback. Never use keyword rules; do not infer from "
                 "mere project mention. Do not answer or call tools."
             )
             client = LLMClient(paths=self.paths)
+            track_router(client)
             model = load_role_model_preferences(self.paths)["main"]
             with model_request_scope("project_worker_feedback_router"):
                 response = await asyncio.to_thread(
@@ -10085,6 +9907,8 @@ class WsSessionHandler:
         if coordinator_exists:
             return True
 
+        stop_control = getattr(self, 'stop_control', None)
+        admission_epoch = stop_control.epoch if stop_control else 0
         async def dispatch_batch() -> None:
             acquired = False
             processed: set[str] = set()
@@ -10154,6 +9978,7 @@ class WsSessionHandler:
                         and accepted[0] == now.run_id
                     )
                     if (bridge._connection_closed.is_set() or repl.session is not session
+                            or (stop_control and stop_control.epoch != admission_epoch)
                             or stopped_new_run or now is None
                             or now.state not in {"settled", "failed"}
                             or now.finish_reason not in {"completed", "stop", "timeout"}):
@@ -10268,7 +10093,8 @@ class WsSessionHandler:
                                  "message": "\u5de5\u4f5c run \u5df2\u7ed3\u675f\u6216\u6b63\u5728\u505c\u6b62\uff1b\u672c\u6761\u672a\u56de\u590d\u6216\u6295\u9012\u3002"})
                     return
                 current = work_snapshot
-            await self._route_active_work_message_locked(message, repl, bridge, current)
+            with routing_scope(bridge, work_snapshot.run_id):
+                await self._route_active_work_message_locked(message, repl, bridge, current)
         finally:
             if acquired:
                 bridge._active_message_route_lock.release()
@@ -10320,6 +10146,8 @@ class WsSessionHandler:
             feedback_route, feedback_reason, feedback_project_id = await self._classify_project_worker_feedback(
                 text, session, feedback_candidates,
             )
+            if routing_cancelled():
+                return
             if feedback_route == "clarify":
                 await self._dispatch_parallel_chat(
                     message, repl, bridge, work_snapshot,
@@ -10379,10 +10207,15 @@ class WsSessionHandler:
                 return
         with model_request_scope("active_work_router", request_id, run_id=work_snapshot.run_id):
             route, reason = await self._classify_active_work_message(text, session)
+        if routing_cancelled():
+            bridge.emit({'type': 'chat.error', 'request_id': request_id, 'work_run_id': work_snapshot.run_id,
+                         'session_id': session.conversation_id, 'code': 'run_ended_during_routing',
+                         'message': '任务已停止，消息未投递。'})
+            return
         current = self._active_work_run_for_session(bridge, session)
         if (current is None or current.run_id != work_snapshot.run_id or current.state != "running"
                 or current.cancel_requested):
-            if (route in {"work_instruction", "multi_project_work_instruction", "chat", "clarify"}
+            if (route in {"work_instruction", "workspace_task", "multi_project_work_instruction", "chat", "clarify"}
                     and self._handoff_active_work_message_after_end(
                         message, repl, bridge, session, work_snapshot.run_id,
                         route=route, reason=reason,
@@ -10400,14 +10233,15 @@ class WsSessionHandler:
                          "run_id": work_snapshot.run_id, "request_id": request_id,
                          "source": "user.message"})
             return
-        if route == "multi_project_work_instruction":
+        if route in {"workspace_task", "multi_project_work_instruction"}:
             from active_work_multi_project import build_companion_orchestration_instruction
 
             state = bridge.enqueue_work_instruction(
                 request_id=request_id,
                 run_id=work_snapshot.run_id,
                 session=session,
-                text=build_companion_orchestration_instruction(text),
+                text=(build_companion_orchestration_instruction(text) if route == "multi_project_work_instruction"
+                      else "请在主聊天内使用 run_project_workers 派发下列工作区任务，保持当前会话，不切换项目。用户原话：\n" + text),
                 surface_text=text,
                 companion_orchestration=True,
             )
@@ -10627,8 +10461,10 @@ class WsSessionHandler:
                          "status": action_status, "message": reply})
             return
         _session, store = scope
+        control = getattr(self, 'stop_control', None)
+        epoch = control.epoch if control else 0
         async with TURN_LOCK:
-            if (repl.session is not session or bridge._connection_closed.is_set()
+            if ((control and epoch != control.epoch) or repl.session is not session or bridge._connection_closed.is_set()
                     or bridge._turn_busy.is_set()):
                 reply = "当前仍有活动回合；本次 resume 未启动，请稍后重试。"
             else:
@@ -10777,9 +10613,17 @@ class WsSessionHandler:
             bridge.deliver_confirm(request_id, normalized)
             return True
 
+        if msg_type == 'control.stop':
+            self.stop_control.command(bridge, message)
+            return True
+
         if msg_type == "execution.stop":
             run_id = message.get("run_id")
-            accepted = bridge.request_execution_stop(run_id)
+            if "pause_goal_id" in message:
+                target = message["pause_goal_id"]
+                accepted = bool(isinstance(target, str) and target and bridge.request_execution_stop(run_id, pause_goal_id=target))
+            else:
+                accepted = bridge.request_execution_stop(run_id)
             if accepted:
                 bridge.invalidate_post_turn()
             response: dict[str, Any] = {"type": "execution.stop.result", "accepted": accepted}
@@ -12300,7 +12144,7 @@ class WsSessionHandler:
             return False
         return True
 
-    def _new_self_evolution_auto(self, bridge: WsBridge, *, session_id: str = "") -> Any | None:
+    def _new_self_evolution_auto(self, bridge: WsBridge, *, session_id: str = "", background=None) -> Any | None:
         if self.self_evolution_auto is not None:
             return self.self_evolution_auto
         policy = self.self_evolution_auto_policy
@@ -12316,7 +12160,14 @@ class WsSessionHandler:
                 or not entry.resolve_api_key(self.paths)):
             raise ValueError("the policy model is not a configured registry entry")
         client = LLMClient(paths=self.paths)
-        client.set_cancel_event(bridge.cancel_event)
+        signal = background.cancel_event if background is not None else bridge.cancel_event
+        client.set_cancel_event(signal)
+        interrupt = getattr(client, 'cancel_current_request', None)
+        if callable(interrupt):
+            if background is not None:
+                background.on_cancel(interrupt)
+            else:
+                bridge._auto_interrupt = interrupt
 
         def configured_model(selected_model: str):
             configured_entry = registry.resolve(selected_model)
@@ -12329,8 +12180,14 @@ class WsSessionHandler:
         def complete(messages: list[dict[str, str]], selected_model: str) -> str:
             configured_entry = configured_model(selected_model)
             response = client.chat(messages, model=configured_entry.id, tools=[], temperature=0.0)
+            usage = getattr(response, 'usage', None)
+            if isinstance(usage, dict) and type(usage.get('prompt_tokens')) is int:
+                complete.tokens += usage['prompt_tokens']
+                if type(usage.get('completion_tokens')) is int:
+                    complete.tokens += usage['completion_tokens']
             return response.content or ""
 
+        complete.tokens = 0
         selected_sync = stable_baseline = stable_promoter = native_complete_tools = None
         configured_sync = os.environ.get("MY_AGENT_SELECTED_SYNC_POLICY", "").strip()
         if (_valid_self_evolution_auto_token(self.self_evolution_auto_token)
@@ -12351,7 +12208,7 @@ class WsSessionHandler:
                 stable_root = _AGENT_CORE.parent.resolve(strict=True)
 
                 def resolve_conflict(path: str, draft: bytes) -> bytes | None:
-                    return resolve_scoped_overlap(path, draft, native_complete, cancelled=bridge.cancel_event.is_set)
+                    return resolve_scoped_overlap(path, draft, native_complete, cancelled=signal.is_set)
 
                 stable_baseline = StableBaseline(stable_root, policy, resolve=resolve_conflict)
                 stable_promoter = StablePromoter(stable_root, policy, resolve=resolve_conflict)
@@ -13072,7 +12929,13 @@ class WsSessionHandler:
             auto = self._new_self_evolution_auto(bridge, session_id=repl.session.conversation_id)
             if auto is None:
                 raise RuntimeError("auto evolution is not configured")
-            classification = await asyncio.to_thread(auto.classify, text, cancelled=cancelled)
+            from self_evolution_incident_proposals import experiment_request
+            experiment = experiment_request(self.paths, text)
+            if experiment:
+                text = experiment
+                classification = "evolve"
+            else:
+                classification = await asyncio.to_thread(auto.classify, text, cancelled=cancelled)
             if classification not in {"chat", "evolve", "stable", "sync", "sync_unavailable",
                                        "promote", "evolve_and_promote", "clarify"}:
                 raise RuntimeError("classifier returned an unsupported route")
@@ -13098,7 +12961,17 @@ class WsSessionHandler:
                 elif classification == "evolve_and_promote":
                     result = await asyncio.to_thread(auto.run_and_promote, text, cancelled=cancelled)
                 else:
-                    result = await asyncio.to_thread(auto.run, text, cancelled=cancelled)
+                    execute = auto.run_experiment if experiment else auto.run
+                    options = {}
+                    if experiment:
+                        from self_evolution_auto import AutoEvolution
+                        if isinstance(auto, AutoEvolution):
+                            from experiment_review import Review
+                            from experiment_learning import _read
+                            key = re.search(r'prop-\d{8}-\d{3,}', experiment).group()
+                            evidence = _read(self.paths).get(key, {}).get('evidence', {})
+                            options['review'] = Review(self.paths, key, evidence)
+                    result = await asyncio.to_thread(execute, text, cancelled=cancelled, **options)
                 status = str(getattr(result, "status", "unknown"))
                 detail = str(getattr(result, "detail", "自主演进未返回说明。"))
                 commit = getattr(result, "commit", None)
@@ -13203,7 +13076,7 @@ class WsSessionHandler:
         bridge: WsBridge,
         *,
         result_view_lease: object | None = None,
-    ) -> None:
+    ) -> object | None:
         msg_type = message.get("type")
         if not isinstance(msg_type, str):
             emit_error(bridge, "missing type")
@@ -13219,466 +13092,571 @@ class WsSessionHandler:
             emit_error(bridge, "fixed Host E0 does not support chat or evolve mutations")
             return
 
-        if msg_type in {"evolution.begin", "evolution.inspect", "evolution.stop"}:
-            await self._dispatch_evolution(message, repl, bridge)
-            return
-        if msg_type == "evolution.scripted":
-            await self._dispatch_scripted_evolution(message, repl, bridge)
-            return
-        if msg_type == "work-record.capture":
-            await self._dispatch_work_record_capture(message, repl, bridge)
-            return
-        if msg_type == "work-records.schedule.dispatch":
-            await self._dispatch_work_records_schedule(message, repl, bridge)
-            return
-        if msg_type == "work-record.control":
-            await self._dispatch_work_record_control(message, repl, bridge)
-            return
-
-        if msg_type == _WORK_RECORDS_OVERVIEW_QUERY:
-            await self._dispatch_work_records_overview(message, repl, bridge)
-            return
-
-        if msg_type == "work-card.receipt.continue":
-            await self._dispatch_work_card_receipt_continue(message, repl, bridge)
-            return
-
-        if msg_type in _WORK_CARD_MESSAGE_TYPES:
-            await self._dispatch_work_card_protocol(
-                message, repl, bridge, result_view_lease=result_view_lease,
-            )
+        if await dispatch_protocol(self, msg_type, message, repl, bridge, result_view_lease=result_view_lease):
             return
 
         if msg_type == "user.message":
-            text = message.get("text")
-            if not isinstance(text, str):
-                emit_error(bridge, "user.message requires text")
+            return await self._dispatch_user_message(message, repl, bridge)
+        if msg_type == "command":
+            return await self._dispatch_command(message, repl, bridge)
+        emit_error(bridge, f"unknown type: {msg_type}")
+
+    async def _dispatch_user_message(self, message: dict[str, Any], repl: ConversationRepl, bridge: WsBridge) -> object | None:
+        text = message.get("text")
+        if not isinstance(text, str):
+            emit_error(bridge, "user.message requires text")
+            return
+        raw_attachments = message.get("attachments")
+        attachment_ids: list[str] = []
+        if raw_attachments is not None:
+            if not isinstance(raw_attachments, list) or not all(
+                isinstance(item, str) and item.strip() for item in raw_attachments
+            ):
+                emit_error(bridge, "user.message attachments must be string ids")
                 return
-            raw_attachments = message.get("attachments")
-            attachment_ids: list[str] = []
-            if raw_attachments is not None:
-                if not isinstance(raw_attachments, list) or not all(
-                    isinstance(item, str) and item.strip() for item in raw_attachments
-                ):
-                    emit_error(bridge, "user.message attachments must be string ids")
-                    return
-                attachment_ids = [item.strip() for item in raw_attachments]
-            if not text.strip() and not attachment_ids:
-                emit_error(bridge, "user.message requires text or attachments")
-                return
-            dedicated_evolution_chat = self._uses_dedicated_evolution_chat()
-            if not dedicated_evolution_chat and not attachment_ids and _is_day_journal_summary_request(text):
-                await self._handle_day_journal_summary(
-                    text, repl, bridge, request_id=message.get("request_id"),
+            attachment_ids = [item.strip() for item in raw_attachments]
+        if not text.strip() and not attachment_ids:
+            emit_error(bridge, "user.message requires text or attachments")
+            return
+        dedicated_evolution_chat = self._uses_dedicated_evolution_chat()
+        if not dedicated_evolution_chat and not attachment_ids and _is_day_journal_summary_request(text):
+            await self._handle_day_journal_summary(
+                text, repl, bridge, request_id=message.get("request_id"),
+            )
+            return _DispatchDisposition.EXPLICIT_SHORT_CIRCUIT
+        from file_stage import compose_user_message
+
+        attachment_session = repl.session
+        attachments = self._file_stage.take(attachment_session.conversation_id, attachment_ids)
+        if attachment_ids and len(attachments) != len(attachment_ids):
+            emit_error(bridge, "unknown or expired attachment id")
+            return
+
+        from chat_workspace import resolve_turn_files, save_receipts
+
+        image_host_config = load_host_scope(self.paths)
+        image_path_result, workspace_note = await asyncio.to_thread(resolve_turn_files,
+            text,
+            paths=self.paths,
+            session=attachment_session,
+            shell=(attachment_session.meta.active_shell or "grow"),
+            existing_items=attachments,
+            config=image_host_config,
+        )
+        select_images = bool(image_path_result.selection and image_path_result.directory_root)
+        batch_request = image_path_result.all_requested or select_images
+        attachments.extend(image_path_result.items)
+        line = compose_user_message(text=text, attachments=attachments)
+        if workspace_note:
+            line += f"\n[本机工作区信息：{workspace_note}]"
+        if image_path_result is not None and (
+            (image_path_result.choices and not select_images) or image_path_result.failed
+            or (image_path_result.restricted and not select_images) or image_path_result.oversized
+            or image_path_result.paths_truncated or image_path_result.limit_exceeded
+            or image_path_result.directory_scan_limited
+        ):
+            notices: list[str] = []
+            if image_path_result.choices and not select_images:
+                options = "、".join(image_path_result.choices)
+                suffix = "（仅展示前 20 项）" if image_path_result.choices_truncated else ""
+                notices.append(
+                    f"指定目录内有多张图片，未读取或发送其中任何图片。候选文件：{options}{suffix}。请让用户明确选择具体文件路径。"
+                )
+            if image_path_result.paths_truncated:
+                notices.append(
+                    "\u660e\u786e\u8bf7\u6c42\u7684\u76ee\u5f55\u56fe\u7247\u89e6\u53ca\u5355\u56fe\u5927\u5c0f/\u76ee\u5f55\u603b\u91cf\u5b89\u5168\u4e0a\u9650\uff1b\u672a\u5904\u7406\u7684\u56fe\u7247\u4e0d\u4f1a\u88ab\u89c6\u4e3a\u5df2\u67e5\u770b\u3002"
+                    if image_path_result.all_requested else
+                    "\u672c\u8f6e\u603b\u9644\u4ef6\u4e0a\u9650\u4e3a 20 \u4e2a\uff1b\u53d7\u9650\u7684\u56fe\u7247\u8def\u5f84\u672a\u8bfb\u53d6\u6216\u53d1\u9001\uff0c\u8bf7\u5206\u6279\u6307\u5b9a\u3002"
+                )
+            if image_path_result.directory_scan_limited and not image_path_result.all_requested:
+                notices.append(
+                    "目录扫描达到安全条目上限；未继续检查剩余内容，不能声称目录已全部查看。"
+                )
+            if image_path_result.restricted and not select_images:
+                notices.append(
+                    f"\u6709 {image_path_result.restricted} \u4e2a\u76ee\u5f55\u6761\u76ee\u56e0\u4e3b\u673a\u8bfb\u53d6\u6743\u9650\u6216\u62d2\u7edd\u89c4\u5219\u88ab\u8df3\u8fc7\uff1b"
+                    "\u53d7\u9650\u6587\u4ef6\u540d\u4e0d\u4f1a\u62ab\u9732\uff0c\u4e5f\u4e0d\u4f1a\u5c06\u90e8\u5206\u7ed3\u679c\u79f0\u4e3a\u5168\u90e8\u770b\u5b8c\u3002"
+                )
+            if image_path_result.oversized:
+                notices.append("图片超过 8 MB 视觉输入上限，未读取或发送图片内容；请告知用户缩小图片后重试，不得声称已经看过。")
+            if image_path_result.failed:
+                notices.extend(sorted(image_path_result.issues) or ["部分路径无法解析或读取，已跳过对应文件。"])
+            if image_path_result.limit_exceeded and not image_path_result.all_requested:
+                notices.append("候选图片达到数量或大小上限，只能在已列出的范围内选择。")
+            detail = "\n".join(notices)
+            bridge.emit({"type": "turn.notice", "level": "warn", "text": detail})
+            line = f"{line}\n\n[本机图片输入状态：{detail}]"
+        prestarted_run_id: str | None = None
+        work_record_binding: tuple[Any, Any] | None = None
+        post_turn_candidate: _FrozenPostTurnCandidate | None = None
+        run_terminal_evidence = _RunTerminalEvidence()
+        explicit_record_requested = False
+        if not dedicated_evolution_chat and not attachments and _looks_like_unsupported_day_journal_query(text):
+            day = _parse_day_journal_request(text)
+            if day is not None:
+                await self._handle_day_journal_recall(
+                    text, day, repl, bridge, request_id=message.get("request_id"),
                 )
                 return _DispatchDisposition.EXPLICIT_SHORT_CIRCUIT
-            from file_stage import compose_user_message
+            intent = await self._classify_day_journal_intent(text, repl, bridge)
+            if intent.get("action") == "recall":
+                await self._handle_day_journal_recall(
+                    text, None, repl, bridge,
+                    start_date=intent.get("start_date"), end_date=intent.get("end_date"),
+                    request_id=message.get("request_id"),
+                )
+                return _DispatchDisposition.EXPLICIT_SHORT_CIRCUIT
+            if intent.get("action") == "uncertain":
+                await self._handle_day_journal_recall(
+                    text, None, repl, bridge, request_id=message.get("request_id"),
+                )
+                return _DispatchDisposition.EXPLICIT_SHORT_CIRCUIT
+            # A confidently non-journal utterance continues through ordinary chat.
+        # Only a clear local one-shot recording phrase starts the separate
+        # record-classification consent flow. Normal chat and recall stay quiet.
+        if not dedicated_evolution_chat and not attachments:
+            try:
+                from work_records_service import (
+                    is_explicit_record_request,
+                    is_explicit_worker_batch_record_request,
+                    WorkRecordCaptureService,
+                )
+                if (is_explicit_record_request(text)
+                        and not is_explicit_worker_batch_record_request(text)):
+                    explicit_record_requested = True
+                    # Begin this message's run before consent: this clears a
+                    # stale cancel_event from an older run and makes a new
+                    # turn.cancel stop both capture and the follow-up _run_line.
+                    capture_session = repl.session
+                    prestarted_run_id = _begin_work_record_capture_turn(repl, bridge)
+                    if prestarted_run_id is None:
+                        return _DispatchResult(disposition="skipped_explicit")
+                    from llm_client import LLMClient
+                    client = LLMClient(paths=self.paths)
+                    client.set_cancel_event(bridge.cancel_event)
+                    service = WorkRecordCaptureService(
+                        session=repl.session,
+                        client=client,
+                        confirm=lambda preview: bridge.confirm_with_receipt(preview, False),
+                    )
+                    cancelled_capture: list[Any] = []
 
-            attachment_session = repl.session
-            attachments = self._file_stage.take(attachment_session.conversation_id, attachment_ids)
-            if attachment_ids and len(attachments) != len(attachment_ids):
-                emit_error(bridge, "unknown or expired attachment id")
-                return
+                    def report_cancelled_capture(outcome: Any | None, error: BaseException | None) -> None:
+                        if outcome is not None:
+                            cancelled_capture.append(outcome)
+                            if not _emit_capture_reconciliation_notice(bridge, outcome):
+                                emit_work_record_outcome_notice(bridge.emit, outcome)
+                        else:
+                            bridge.emit({
+                                "type": "turn.notice", "level": "warn",
+                                "text": "记录确认期间收到取消；已等待本地处理结束，但实际写入结果可能不确定，请核对记录。",
+                            })
 
-            from chat_image_input import resolve_chat_image_paths
-
-            image_host_config = load_host_scope(self.paths)
-            image_path_result = resolve_chat_image_paths(
-                text,
-                paths=self.paths,
-                session=attachment_session,
-                shell=(attachment_session.meta.active_shell or "grow"),
-                existing_items=attachments,
-                config=image_host_config,
-            )
-            attachments.extend(image_path_result.items)
-            line = compose_user_message(text=text, attachments=attachments)
-            if image_path_result is not None and (
-                image_path_result.choices or image_path_result.failed
-                or image_path_result.restricted or image_path_result.oversized
-                or image_path_result.paths_truncated or image_path_result.limit_exceeded
-                or image_path_result.directory_scan_limited
-            ):
-                notices: list[str] = []
-                if image_path_result.choices:
-                    options = "、".join(image_path_result.choices)
-                    suffix = "（仅展示前 20 项）" if image_path_result.choices_truncated else ""
-                    notices.append(
-                        f"指定目录内有多张图片，未读取或发送其中任何图片。候选文件：{options}{suffix}。请让用户明确选择具体文件路径。"
+                    outcome = await _capture_work_record_until_thread_stops(
+                        service, text, request_id=message.get("request_id"),
+                        bridge=bridge, on_cancelled=report_cancelled_capture,
+                        track_run=True,
                     )
-                if image_path_result.paths_truncated:
-                    notices.append(
-                        "\u660e\u786e\u8bf7\u6c42\u7684\u76ee\u5f55\u56fe\u7247\u89e6\u53ca\u5355\u56fe\u5927\u5c0f/\u76ee\u5f55\u603b\u91cf\u5b89\u5168\u4e0a\u9650\uff1b\u672a\u5904\u7406\u7684\u56fe\u7247\u4e0d\u4f1a\u88ab\u89c6\u4e3a\u5df2\u67e5\u770b\u3002"
-                        if image_path_result.all_requested else
-                        "\u672c\u8f6e\u603b\u9644\u4ef6\u4e0a\u9650\u4e3a 20 \u4e2a\uff1b\u53d7\u9650\u7684\u56fe\u7247\u8def\u5f84\u672a\u8bfb\u53d6\u6216\u53d1\u9001\uff0c\u8bf7\u5206\u6279\u6307\u5b9a\u3002"
-                    )
-                if image_path_result.directory_scan_limited and not image_path_result.all_requested:
-                    notices.append(
-                        "目录扫描达到安全条目上限；未继续检查剩余内容，不能声称目录已全部查看。"
-                    )
-                if image_path_result.restricted:
-                    notices.append(
-                        f"\u6709 {image_path_result.restricted} \u4e2a\u76ee\u5f55\u6761\u76ee\u56e0\u4e3b\u673a\u8bfb\u53d6\u6743\u9650\u6216\u62d2\u7edd\u89c4\u5219\u88ab\u8df3\u8fc7\uff1b"
-                        "\u53d7\u9650\u6587\u4ef6\u540d\u4e0d\u4f1a\u62ab\u9732\uff0c\u4e5f\u4e0d\u4f1a\u5c06\u90e8\u5206\u7ed3\u679c\u79f0\u4e3a\u5168\u90e8\u770b\u5b8c\u3002"
-                    )
-                if image_path_result.oversized:
-                    notices.append("图片超过 8 MB 视觉输入上限，未读取或发送图片内容；请告知用户缩小图片后重试，不得声称已经看过。")
-                if image_path_result.failed:
-                    notices.append("有本地图片路径无法在当前授权范围内安全打开，未读取或发送图片内容；请明确告知用户，不得猜测图片内容。")
-                detail = "\n".join(notices)
-                bridge.emit({"type": "turn.notice", "level": "warn", "text": detail})
-                line = f"{line}\n\n[本机图片输入状态：{detail}]"
-            prestarted_run_id: str | None = None
-            work_record_binding: tuple[Any, Any] | None = None
-            post_turn_candidate: _FrozenPostTurnCandidate | None = None
-            run_terminal_evidence = _RunTerminalEvidence()
-            explicit_record_requested = False
-            if not dedicated_evolution_chat and not attachments and _looks_like_unsupported_day_journal_query(text):
-                day = _parse_day_journal_request(text)
-                if day is not None:
-                    await self._handle_day_journal_recall(
-                        text, day, repl, bridge, request_id=message.get("request_id"),
-                    )
-                    return _DispatchDisposition.EXPLICIT_SHORT_CIRCUIT
-                intent = await self._classify_day_journal_intent(text, repl, bridge)
-                if intent.get("action") == "recall":
-                    await self._handle_day_journal_recall(
-                        text, None, repl, bridge,
-                        start_date=intent.get("start_date"), end_date=intent.get("end_date"),
-                        request_id=message.get("request_id"),
-                    )
-                    return _DispatchDisposition.EXPLICIT_SHORT_CIRCUIT
-                if intent.get("action") == "uncertain":
-                    await self._handle_day_journal_recall(
-                        text, None, repl, bridge, request_id=message.get("request_id"),
-                    )
-                    return _DispatchDisposition.EXPLICIT_SHORT_CIRCUIT
-                # A confidently non-journal utterance continues through ordinary chat.
-            # Only a clear local one-shot recording phrase starts the separate
-            # record-classification consent flow. Normal chat and recall stay quiet.
-            if not dedicated_evolution_chat and not attachments:
-                try:
-                    from work_records_service import (
-                        is_explicit_record_request,
-                        is_explicit_worker_batch_record_request,
-                        WorkRecordCaptureService,
-                    )
-                    if (is_explicit_record_request(text)
-                            and not is_explicit_worker_batch_record_request(text)):
-                        explicit_record_requested = True
-                        # Begin this message's run before consent: this clears a
-                        # stale cancel_event from an older run and makes a new
-                        # turn.cancel stop both capture and the follow-up _run_line.
-                        capture_session = repl.session
-                        prestarted_run_id = _begin_work_record_capture_turn(repl, bridge)
-                        if prestarted_run_id is None:
-                            return _DispatchResult(disposition="skipped_explicit")
-                        from llm_client import LLMClient
-                        client = LLMClient(paths=self.paths)
-                        client.set_cancel_event(bridge.cancel_event)
-                        service = WorkRecordCaptureService(
-                            session=repl.session,
-                            client=client,
-                            confirm=lambda preview: bridge.confirm_with_receipt(preview, False),
-                        )
-                        cancelled_capture: list[Any] = []
-
-                        def report_cancelled_capture(outcome: Any | None, error: BaseException | None) -> None:
-                            if outcome is not None:
-                                cancelled_capture.append(outcome)
-                                if not _emit_capture_reconciliation_notice(bridge, outcome):
-                                    emit_work_record_outcome_notice(bridge.emit, outcome)
-                            else:
-                                bridge.emit({
-                                    "type": "turn.notice", "level": "warn",
-                                    "text": "记录确认期间收到取消；已等待本地处理结束，但实际写入结果可能不确定，请核对记录。",
-                                })
-
-                        outcome = await _capture_work_record_until_thread_stops(
-                            service, text, request_id=message.get("request_id"),
-                            bridge=bridge, on_cancelled=report_cancelled_capture,
-                            track_run=True,
-                        )
-                        if _emit_capture_reconciliation_notice(bridge, outcome):
-                            _finish_work_record_capture_turn(
-                                bridge, prestarted_run_id, finish_reason="error", repl=repl,
-                            )
-                            prestarted_run_id = None
-                            return _DispatchResult(disposition="skipped_explicit")
-                        if getattr(outcome, "status", None) == "not_authorized":
-                            notice = (
-                                "本次未获分类外发授权，本回合已安全停止："
-                                "未进入普通 Agent、未执行工具、未写入工作记录。"
-                            )
-                            # Preserve the original user's attribution only in the
-                            # still-bound session; a real cancellation wins the race.
-                            with bridge._result_view_write_lock:
-                                if (not bridge.cancel_event.is_set()
-                                        and not bridge._connection_closed.is_set()
-                                        and repl.session is capture_session):
-                                    history_notice = (
-                                        notice + "原文按用户消息保存在当前对话中，后续对话可能发送。"
-                                    )
-                                    try:
-                                        capture_session.append_message({"role": "user", "content": text})
-                                        capture_session.append_message({"role": "assistant", "content": history_notice})
-                                    except Exception:
-                                        notice += "对话历史保存未能确认，请核对。"
-                                    else:
-                                        notice = history_notice
-                            _emit_safely(
-                                bridge.emit_turn_event,
-                                {"type": "turn.notice", "level": "warn", "text": notice},
-                                "work-record refusal notice failed",
-                            )
-                            _finish_work_record_capture_turn(
-                                bridge, prestarted_run_id, finish_reason="stopped", repl=repl,
-                            )
-                            prestarted_run_id = None
-                            return _DispatchResult(disposition="skipped_explicit")
-                        emit_work_record_outcome_notice(bridge.emit, outcome)
-                        if getattr(outcome, "status", None) == "recorded":
-                            work_record_binding = _begin_work_record_run_binding(
-                                session=capture_session, capture=outcome,
-                                run_id=prestarted_run_id, current_session=repl.session,
-                                bridge=bridge, emit=bridge.emit_turn_event,
-                                request_id=message.get("request_id"),
-                            )
-                            if work_record_binding is _DUPLICATE_CAPTURE_RUN or work_record_binding is _UNCONFIRMED_CAPTURE_RUN:
-                                _finish_work_record_capture_turn(
-                                    bridge, prestarted_run_id, finish_reason="error", repl=repl,
-                                )
-                                prestarted_run_id = None
-                                return _DispatchResult(disposition="skipped_explicit")
-                except asyncio.CancelledError:
-                    if prestarted_run_id is not None:
-                        if cancelled_capture and not _capture_requires_reconciliation(cancelled_capture[-1]):
-                            work_record_binding = _begin_work_record_run_binding(
-                                session=capture_session, capture=cancelled_capture[-1],
-                                run_id=prestarted_run_id, current_session=repl.session,
-                                bridge=bridge, emit=bridge.emit_turn_event,
-                                request_id=message.get("request_id"),
-                            )
-                            if work_record_binding is _DUPLICATE_CAPTURE_RUN or work_record_binding is _UNCONFIRMED_CAPTURE_RUN:
-                                work_record_binding = None
-                        _finish_work_record_capture_turn(
-                            bridge, prestarted_run_id, finish_reason="cancelled",
-                            work_record_binding=work_record_binding,
-                            current_session=repl.session, repl=repl,
-                        )
-                        prestarted_run_id = None
-                    raise
-                except Exception:
-                    # Before a run starts, import/local-gate failures retain ordinary-chat fallback.
-                    # After prestart, an exception may follow a committed side effect, so block.
-                    if prestarted_run_id is not None:
-                        bridge.emit_turn_event({
-                            "type": "turn.notice", "level": "warn",
-                            "text": "工作记录捕获在本轮启动后异常，无法确认是否已有提交；为防重复副作用，本轮不自动继续，请核对当前记录与运行状态。",
-                        })
+                    if _emit_capture_reconciliation_notice(bridge, outcome):
                         _finish_work_record_capture_turn(
                             bridge, prestarted_run_id, finish_reason="error", repl=repl,
                         )
                         prestarted_run_id = None
                         return _DispatchResult(disposition="skipped_explicit")
-                    # No lifecycle run began; keep the existing fallback and avoid
-                    # exposing source text, provider diagnostics, paths, or credentials.
-                    bridge.emit({
-                        "type": "turn.notice", "level": "warn",
-                        "text": "工作记录本地预检查不可用；普通对话仍会继续。",
-                    })
-            try:
-                if any(item.vision_input for item in attachments):
-                    model_entry = resolve_model_entry(repl.session.meta.llm_model)
-                    if model_entry is None or not model_entry.supports_image_input:
-                        bridge.emit(
-                            {
-                                "type": "turn.notice",
-                                "level": "warn",
-                                "text": "当前模型不支持识图，请切换到支持视觉的模型。",
-                            }
+                    if getattr(outcome, "status", None) == "not_authorized":
+                        notice = (
+                            "本次未获分类外发授权，本回合已安全停止："
+                            "未进入普通 Agent、未执行工具、未写入工作记录。"
                         )
-                active_doc = message.get("active_doc")
-                repl.session._turn_active_doc = (
-                    active_doc.strip() if isinstance(active_doc, str) else ""
-                )
-                active_sel = message.get("active_doc_selection")
-                repl.session._turn_active_doc_selection = (
-                    active_sel if isinstance(active_sel, str) else ""
-                )
-                self_evolution_mode_at_ingress = repl.session.meta.turn_mode
-                turn_mode_raw = message.get("turn_mode")
-                if isinstance(turn_mode_raw, str) and turn_mode_raw.strip():
-                    try:
-                        repl.session.set_turn_mode(normalize_turn_mode(turn_mode_raw.strip()))
-                        repl.agent.executor.session.turn_mode = repl.session.meta.turn_mode
-                    except SessionError as exc:
-                        emit_error(bridge, str(exc))
-                        return (_DispatchResult(disposition="skipped_explicit")
-                                if explicit_record_requested else None)
-                from companion_world_context import (
-                    format_companion_world_context,
-                    is_companion_world_context_allowed,
-                )
-                from session import is_terminal_harness
-
-                world_context = None
-                if is_companion_world_context_allowed(
-                    active_shell=repl.session.meta.active_shell,
-                    project_root=repl.session.meta.project_root,
-                    terminal=is_terminal_harness(repl.session.meta),
-                ):
-                    world_context = format_companion_world_context(
-                        message.get("companion_world_context")
-                    )
-                repl.session._turn_companion_world_context = world_context
-                if not dedicated_evolution_chat and not attachments:
-                    from active_work_multi_project import (
-                        is_companion_multi_project_orchestration_request,
-                        mark_session_companion_multi_project_orchestration,
-                    )
-
-                    if is_companion_multi_project_orchestration_request(text):
-                        mark_session_companion_multi_project_orchestration(
-                            repl.session,
-                            active=True,
-                            executor=getattr(getattr(repl, "agent", None), "executor", None),
-                        )
-                # Directory-wide image requests use transient bounded vision calls.
-                # Their paths/payloads are never appended as session attachments.
-                image_batch_agent = getattr(repl, "agent", None)
-                previous_image_request = getattr(image_batch_agent, "_pending_chat_image_batch_request", None)
-                if image_path_result.all_requested and image_batch_agent is None:
-                    unavailable = "\u65e0\u6cd5\u5b89\u5168\u542f\u52a8\u76ee\u5f55\u56fe\u7247\u6279\u5904\u7406\uff1b\u56fe\u7247\u672a\u8bfb\u53d6\uff0c\u4e0d\u80fd\u58f0\u79f0\u5df2\u770b\u5b8c\u3002"
-                    bridge.emit({"type": "turn.notice", "level": "warn", "text": unavailable})
-                    line = f"{line}\n\n[{unavailable}]"
-                elif image_path_result.all_requested:
-                    image_batch_agent._pending_chat_image_batch_request = {
-                        "batches": image_path_result.vision_batches,
-                        "paths": self.paths,
-                        "config": image_host_config,
-                        "directory_root": image_path_result.directory_root,
-                        "user_request": text,
-                        "restricted": image_path_result.restricted,
-                        "oversized": image_path_result.oversized,
-                        "unprocessed_images": image_path_result.unprocessed_images,
-                        "unscanned_entries_unknown": image_path_result.unscanned_entries_unknown,
-                        "limit_exceeded": image_path_result.limit_exceeded,
-                        "resolution_failures": image_path_result.image_resolution_failures,
-                    }
-                auto_prestarted_run_id = None
-                chat_factory = None
-                if dedicated_evolution_chat:
-                    allow_native_tools = (
-                        _canonical_user_message_request_id(message.get("request_id"))
-                        and message.get("session_id", repl.session.conversation_id) == repl.session.conversation_id
-                        and not attachment_ids and not image_path_result.all_requested
-                        and self._self_evolution_auto_eligible(
-                            text, attachments, repl.session._turn_active_doc,
-                            repl, repl.session._turn_active_doc_selection,
-                        )
-                    )
-                    def chat_factory(session):
-                        return self._make_self_evolution_chat_turn(
-                            bridge, session, text,
-                            allow_tools=bool(allow_native_tools and session is attachment_session),
-                            request_id=(_canonical_user_message_request_id(message.get("request_id"))
-                                        if session is attachment_session else None),
-                        )
-                elif self.self_evolution_auto_policy is not None or self.self_evolution_auto is not None:
-                    if self._self_evolution_auto_eligible(
-                        text, attachments, repl.session._turn_active_doc,
-                        repl, repl.session._turn_active_doc_selection,
-                    ):
-                        intercepted, auto_prestarted_run_id = await self._run_self_evolution_auto_chat(
-                            text, message, repl, bridge,
-                        )
-                        if intercepted:
-                            return None
-                auto_chat_message_start = len(repl.session.messages) if auto_prestarted_run_id else None
-                # TURN_LOCK is held by _handle_incoming for user.message / command.
-                try:
-                    post_turn_candidate = await _run_line(
-                        repl, bridge, line, self.paths, lock_held=True,
-                        prestarted_run_id=prestarted_run_id or auto_prestarted_run_id,
-                        work_record_binding=work_record_binding,
-                        post_turn_request_id=(message.get("request_id")
-                            if (getattr(self, '_post_turn_commit_ready', False)
-                                or (bridge._auto_recognition_session is repl.session
-                                    and bridge._auto_recognition_turn_generation is not None
-                                    and bridge._auto_recognition_turn_generation == bridge._post_turn_generation))
-                            and not attachments and prestarted_run_id is None else None),
-                        post_turn_source_text=(text if not attachments else None),
-                        explicit_result_capture=(getattr(self, '_explicit_run_excerpt_ready', False)
-                            and work_record_binding is not None),
-                        main_request_id=message.get("request_id"),
-                        terminal_evidence=run_terminal_evidence,
-                        self_evolution_chat_factory=chat_factory,
-                        self_evolution_dispatch_factory=(
-                            lambda session, agent, run: (
-                                self._make_self_evolution_start_tool_binding(
-                                    repl, bridge, session, agent, run, text, message.get("request_id"),
-                                    message.get("session_id"), self_evolution_mode_at_ingress,
-                                ) if self.self_evolution_tool_dispatch_enabled else
-                                self._make_self_evolution_turn_dispatch(
-                                    repl, bridge, session, agent, run, text, message.get("request_id"),
-                                    message.get("session_id"), self_evolution_mode_at_ingress,
+                        # Preserve the original user's attribution only in the
+                        # still-bound session; a real cancellation wins the race.
+                        with bridge._result_view_write_lock:
+                            if (not bridge.cancel_event.is_set()
+                                    and not bridge._connection_closed.is_set()
+                                    and repl.session is capture_session):
+                                history_notice = (
+                                    notice + "原文按用户消息保存在当前对话中，后续对话可能发送。"
                                 )
+                                try:
+                                    capture_session.append_message({"role": "user", "content": text})
+                                    capture_session.append_message({"role": "assistant", "content": history_notice})
+                                except Exception:
+                                    notice += "对话历史保存未能确认，请核对。"
+                                else:
+                                    notice = history_notice
+                        _emit_safely(
+                            bridge.emit_turn_event,
+                            {"type": "turn.notice", "level": "warn", "text": notice},
+                            "work-record refusal notice failed",
+                        )
+                        _finish_work_record_capture_turn(
+                            bridge, prestarted_run_id, finish_reason="stopped", repl=repl,
+                        )
+                        prestarted_run_id = None
+                        return _DispatchResult(disposition="skipped_explicit")
+                    emit_work_record_outcome_notice(bridge.emit, outcome)
+                    if getattr(outcome, "status", None) == "recorded":
+                        work_record_binding = _begin_work_record_run_binding(
+                            session=capture_session, capture=outcome,
+                            run_id=prestarted_run_id, current_session=repl.session,
+                            bridge=bridge, emit=bridge.emit_turn_event,
+                            request_id=message.get("request_id"),
+                        )
+                        if work_record_binding is _DUPLICATE_CAPTURE_RUN or work_record_binding is _UNCONFIRMED_CAPTURE_RUN:
+                            _finish_work_record_capture_turn(
+                                bridge, prestarted_run_id, finish_reason="error", repl=repl,
                             )
-                        ) if not dedicated_evolution_chat and not attachments and not attachment_ids else None,
-                        external_user_message_request_id=_external_user_message_receipt_request_id(
-                            message.get("request_id"),
-                            prestarted_run_id=prestarted_run_id,
-                            attachments=attachments,
-                            attachment_ids=attachment_ids,
-                            current_session=repl.session,
-                            attachment_session=attachment_session,
-                        ),
-                        external_user_message_attachment_session_id=(
-                            attachment_session.conversation_id
-                            if not dedicated_evolution_chat and attachment_ids and len(attachments) == len(attachment_ids)
-                            else None
-                        ),
-                    )
-                    if (auto_prestarted_run_id is not None
-                            and auto_chat_message_start is not None
-                            and repl.session is attachment_session
-                            and _canonical_user_message_request_id(message.get("request_id"))
-                            and any(type(row) is dict and row.get("role") == "user" and row.get("content") == text
-                                    for row in repl.session.messages[auto_chat_message_start:])):
-                        bridge.emit({"type": "user.message.persisted", "session_id": repl.session.conversation_id,
-                                     "request_id": message["request_id"]})
-
-                finally:
-                    if image_batch_agent is not None:
-                        image_batch_agent._pending_chat_image_batch_request = previous_image_request
-                    repl.session._turn_companion_world_context = None
-                repl.session._turn_active_doc = ""
-                repl.session._turn_active_doc_selection = ""
-                if _repl_refreshes_session_state(line):
-                    bridge.emit_session_state(repl.session)
-                    _emit_session_list(bridge, self.paths)
-            finally:
+                            prestarted_run_id = None
+                            return _DispatchResult(disposition="skipped_explicit")
+            except asyncio.CancelledError:
                 if prestarted_run_id is not None:
+                    if cancelled_capture and not _capture_requires_reconciliation(cancelled_capture[-1]):
+                        work_record_binding = _begin_work_record_run_binding(
+                            session=capture_session, capture=cancelled_capture[-1],
+                            run_id=prestarted_run_id, current_session=repl.session,
+                            bridge=bridge, emit=bridge.emit_turn_event,
+                            request_id=message.get("request_id"),
+                        )
+                        if work_record_binding is _DUPLICATE_CAPTURE_RUN or work_record_binding is _UNCONFIRMED_CAPTURE_RUN:
+                            work_record_binding = None
                     _finish_work_record_capture_turn(
-                        bridge, prestarted_run_id, finish_reason="error",
+                        bridge, prestarted_run_id, finish_reason="cancelled",
                         work_record_binding=work_record_binding,
                         current_session=repl.session, repl=repl,
                     )
-            if attachments and bridge._auto_recognition_turn_generation is not None:
-                # _file_stage.take above resolved every submitted id against this
-                # session. This private return is scoped to this invocation only.
-                return _DispatchResult(
-                    candidate=None, disposition="attachment_excluded",
-                    terminal_snapshot=run_terminal_evidence.snapshot,
+                    prestarted_run_id = None
+                raise
+            except Exception:
+                # Before a run starts, import/local-gate failures retain ordinary-chat fallback.
+                # After prestart, an exception may follow a committed side effect, so block.
+                if prestarted_run_id is not None:
+                    bridge.emit_turn_event({
+                        "type": "turn.notice", "level": "warn",
+                        "text": "工作记录捕获在本轮启动后异常，无法确认是否已有提交；为防重复副作用，本轮不自动继续，请核对当前记录与运行状态。",
+                    })
+                    _finish_work_record_capture_turn(
+                        bridge, prestarted_run_id, finish_reason="error", repl=repl,
+                    )
+                    prestarted_run_id = None
+                    return _DispatchResult(disposition="skipped_explicit")
+                # No lifecycle run began; keep the existing fallback and avoid
+                # exposing source text, provider diagnostics, paths, or credentials.
+                bridge.emit({
+                    "type": "turn.notice", "level": "warn",
+                    "text": "工作记录本地预检查不可用；普通对话仍会继续。",
+                })
+        try:
+            fallback_refs = []
+            native_refs = []
+            if any(item.vision_input for item in attachments):
+                model_entry = resolve_model_entry(repl.session.meta.llm_model)
+                if model_entry and model_entry.supports_image_input:
+                    native_refs = [item.ref for item in attachments if item.image_input]
+                else:
+                    from llm_client import resolve_vision_model_entry
+                    fallback = resolve_vision_model_entry(paths=self.paths)
+                    if fallback:
+                        fallback_refs = [item.ref for item in attachments if item.image_input]
+                    if fallback_refs:
+                        batch_request = True
+                        bridge.emit({"type": "turn.notice", "level": "info",
+                                     "text": f"图片交由 {fallback.id} 分析，主对话模型保持不变。"})
+                    if not fallback_refs or any(item.vision_input and not item.image_input for item in attachments):
+                        bridge.emit({"type": "turn.notice", "level": "warn",
+                                     "text": "当前模型不支持识图，部分附件没有可用的视觉处理方式。"})
+            active_doc = message.get("active_doc")
+            repl.session._turn_active_doc = (
+                active_doc.strip() if isinstance(active_doc, str) else ""
+            )
+            active_sel = message.get("active_doc_selection")
+            repl.session._turn_active_doc_selection = (
+                active_sel if isinstance(active_sel, str) else ""
+            )
+            self_evolution_mode_at_ingress = repl.session.meta.turn_mode
+            turn_mode_raw = message.get("turn_mode")
+            if isinstance(turn_mode_raw, str) and turn_mode_raw.strip():
+                try:
+                    repl.session.set_turn_mode(normalize_turn_mode(turn_mode_raw.strip()))
+                    repl.agent.executor.session.turn_mode = repl.session.meta.turn_mode
+                except SessionError as exc:
+                    emit_error(bridge, str(exc))
+                    return (_DispatchResult(disposition="skipped_explicit")
+                            if explicit_record_requested else None)
+            from companion_world_context import (
+                format_companion_world_context,
+                is_companion_world_context_allowed,
+            )
+            from session import is_terminal_harness
+
+            world_context = None
+            if is_companion_world_context_allowed(
+                active_shell=repl.session.meta.active_shell,
+                project_root=repl.session.meta.project_root,
+                terminal=is_terminal_harness(repl.session.meta),
+            ):
+                world_context = format_companion_world_context(
+                    message.get("companion_world_context")
                 )
-            disposition = ("skipped_explicit" if explicit_record_requested
-                           and type(post_turn_candidate) is not _FrozenPostTurnCandidate else "completed")
+            repl.session._turn_companion_world_context = world_context
+            if not dedicated_evolution_chat and not attachments:
+                from active_work_multi_project import (
+                    is_companion_multi_project_orchestration_request,
+                    mark_session_companion_multi_project_orchestration,
+                )
+
+                if is_companion_multi_project_orchestration_request(text):
+                    mark_session_companion_multi_project_orchestration(
+                        repl.session,
+                        active=True,
+                        executor=getattr(getattr(repl, "agent", None), "executor", None),
+                    )
+            # Directory-wide image requests use transient bounded vision calls.
+            # Their paths/payloads are never appended as session attachments.
+            image_batch_agent = getattr(repl, "agent", None)
+            previous_image_request = getattr(image_batch_agent, "_pending_chat_image_batch_request", None)
+            if batch_request and image_batch_agent is None:
+                unavailable = "\u65e0\u6cd5\u5b89\u5168\u542f\u52a8\u76ee\u5f55\u56fe\u7247\u6279\u5904\u7406\uff1b\u56fe\u7247\u672a\u8bfb\u53d6\uff0c\u4e0d\u80fd\u58f0\u79f0\u5df2\u770b\u5b8c\u3002"
+                bridge.emit({"type": "turn.notice", "level": "warn", "text": unavailable})
+                line = f"{line}\n\n[{unavailable}]"
+            elif (batch_request or native_refs) and image_batch_agent is not None:
+                image_batch_agent._pending_chat_image_batch_request = {
+                    "native_refs": native_refs,
+                    "processed": not batch_request,
+                    "attachment_refs": fallback_refs,
+                    "selection": image_path_result.selection,
+                    "batches": image_path_result.vision_batches,
+                    "paths": self.paths,
+                    "config": image_host_config,
+                    "directory_root": image_path_result.directory_root,
+                    "user_request": text,
+                    "restricted": image_path_result.restricted,
+                    "oversized": image_path_result.oversized,
+                    "unprocessed_images": image_path_result.unprocessed_images,
+                    "unscanned_entries_unknown": image_path_result.unscanned_entries_unknown,
+                    "limit_exceeded": image_path_result.limit_exceeded,
+                    "resolution_failures": image_path_result.image_resolution_failures,
+                    "requested_model": repl.session.meta.llm_model,
+                }
+            auto_prestarted_run_id = None
+            chat_factory = None
+            if dedicated_evolution_chat:
+                from self_evolution_incident_proposals import experiment_request
+                try:
+                    experiment = experiment_request(self.paths, text)
+                except (OSError, ValueError):
+                    experiment = None
+                allow_native_tools = (
+                    _canonical_user_message_request_id(message.get("request_id"))
+                    and message.get("session_id", repl.session.conversation_id) == repl.session.conversation_id
+                    and not attachment_ids and not batch_request
+                    and self._self_evolution_auto_eligible(
+                        text, attachments, repl.session._turn_active_doc,
+                        repl, repl.session._turn_active_doc_selection,
+                    )
+                )
+                def chat_factory(session):
+                    return self._make_self_evolution_chat_turn(
+                        bridge, session, experiment or text,
+                        allow_tools=bool(allow_native_tools and session is attachment_session),
+                        request_id=(_canonical_user_message_request_id(message.get("request_id"))
+                                    if session is attachment_session else None),
+                    )
+            elif self.self_evolution_auto_policy is not None or self.self_evolution_auto is not None:
+                if self._self_evolution_auto_eligible(
+                    text, attachments, repl.session._turn_active_doc,
+                    repl, repl.session._turn_active_doc_selection,
+                ):
+                    intercepted, auto_prestarted_run_id = await self._run_self_evolution_auto_chat(
+                        text, message, repl, bridge,
+                    )
+                    if intercepted:
+                        return None
+            auto_chat_message_start = len(repl.session.messages) if auto_prestarted_run_id else None
+            from experiment_learning import TurnObservation, collect, start_one
+            observation = None
+            prior_assistant = False
+            if (not dedicated_evolution_chat and image_batch_agent is not None
+                    and getattr(attachment_session.meta, "turn_mode", "") == "agent"
+                    and self.paths._managed_readonly_context is None):
+                observation = TurnObservation()
+                image_batch_agent._turn_observation = observation
+                prior_assistant = any(row.get("role") == "assistant" for row in attachment_session.messages[-6:])
+            previous_review, bridge.review_sample = bridge.review_sample, None
+            memory_start = len(attachment_session.messages)
+            # TURN_LOCK is held by _handle_incoming for user.message / command.
+            try:
+                post_turn_candidate = await _run_line(
+                    repl, bridge, line, self.paths, lock_held=True,
+                    prestarted_run_id=prestarted_run_id or auto_prestarted_run_id,
+                    work_record_binding=work_record_binding,
+                    post_turn_request_id=(message.get("request_id")
+                        if (getattr(self, '_post_turn_commit_ready', False)
+                            or (bridge._auto_recognition_session is repl.session
+                                and bridge._auto_recognition_turn_generation is not None
+                                and bridge._auto_recognition_turn_generation == bridge._post_turn_generation))
+                        and not _skip_work_record_for_chat(text)
+                        and not attachments and prestarted_run_id is None else None),
+                    post_turn_source_text=(text if not attachments else None),
+                    explicit_result_capture=(getattr(self, '_explicit_run_excerpt_ready', False)
+                        and work_record_binding is not None),
+                    main_request_id=message.get("request_id"),
+                    terminal_evidence=run_terminal_evidence,
+                    self_evolution_chat_factory=chat_factory,
+                    self_evolution_dispatch_factory=(
+                        lambda session, agent, run: (
+                            self._make_self_evolution_start_tool_binding(
+                                repl, bridge, session, agent, run, text, message.get("request_id"),
+                                message.get("session_id"), self_evolution_mode_at_ingress,
+                            ) if self.self_evolution_tool_dispatch_enabled else
+                            self._make_self_evolution_turn_dispatch(
+                                repl, bridge, session, agent, run, text, message.get("request_id"),
+                                message.get("session_id"), self_evolution_mode_at_ingress,
+                            )
+                        )
+                    ) if not dedicated_evolution_chat and not attachments and not attachment_ids else None,
+                    external_user_message_request_id=_external_user_message_receipt_request_id(
+                        message.get("request_id"),
+                        prestarted_run_id=prestarted_run_id,
+                        attachments=attachments,
+                        attachment_ids=attachment_ids,
+                        current_session=repl.session,
+                        attachment_session=attachment_session,
+                    ),
+                    external_user_message_attachment_session_id=(
+                        attachment_session.conversation_id
+                        if not dedicated_evolution_chat and attachment_ids and len(attachments) == len(attachment_ids)
+                        else None
+                    ),
+                )
+                if (auto_prestarted_run_id is not None
+                        and auto_chat_message_start is not None
+                        and repl.session is attachment_session
+                        and _canonical_user_message_request_id(message.get("request_id"))
+                        and any(type(row) is dict and row.get("role") == "user" and row.get("content") == text
+                                for row in repl.session.messages[auto_chat_message_start:])):
+                    bridge.emit({"type": "user.message.persisted", "session_id": repl.session.conversation_id,
+                                 "request_id": message["request_id"]})
+
+                terminal = run_terminal_evidence.snapshot
+                review_eligible = False
+                if (terminal is not None and terminal.state == 'settled'
+                        and not dedicated_evolution_chat and not attachments and not attachment_ids
+                        and not batch_request and not bridge.cancel_event.is_set()
+                        and attachment_session is repl.session and self.managed_readonly_context is None
+                        and _canonical_user_message_request_id(message.get('request_id'))
+                        and message.get('session_id', repl.session.conversation_id) == repl.session.conversation_id
+                        and not repl.session._messages_unpersisted and not repl.session._messages_corrupt
+                        and any(row == {'role': 'user', 'content': text}
+                                for row in repl.session.messages[memory_start:])):
+                    review_eligible = True
+                    from personal_memory import suggest
+                    try:
+                        from memory_learning import queue_turn
+                        learning = await asyncio.to_thread(queue_turn, bridge, repl.session, text)
+                        candidate = None if learning else await asyncio.to_thread(suggest, repl.session, text)
+                        if candidate:
+                            bridge.emit({'type':'turn.notice', 'level':'info',
+                                         'text':'有一条记忆待确认，可在「设置 → 专属搭档」查看。'})
+                    except (OSError, ValueError, RuntimeError, RecursionError):
+                        bridge.emit({'type':'turn.notice', 'level':'warn', 'text':'记忆候选未保存，不影响本轮回答。'})
+                if (terminal is not None and terminal.state in {"settled", "failed"}
+                        and attachment_session is repl.session and not bridge.cancel_event.is_set()
+                        and attachment_session.meta.turn_mode == "agent"):
+                    try:
+                        if observation is not None:
+                            observation.state = terminal.state
+                            if observation.experience:
+                                try:
+                                    from tool_experience import record
+                                    await asyncio.to_thread(record, attachment_session, observation.experience, terminal.state)
+                                except Exception:
+                                    logging.getLogger(__name__).warning('tool experience unavailable')
+                            created = await asyncio.to_thread(collect, self.paths, attachment_session.conversation_id,
+                                                              observation, text, prior_assistant)
+                            for pid in set(created).difference(observation.proposals):
+                                bridge.emit({"type":"turn.notice", "level":"info", "text":f"发现重复问题，已登记改进提案 {pid}。"})
+                        if not attachments and not batch_request:
+                            start_one(self, bridge, attachment_session)
+                        if review_eligible and observation is not None:
+                            from feedback_review import submit
+                            submit(self, bridge, attachment_session, previous_review, memory_start, text, observation)
+                    except Exception:
+                        logging.getLogger(__name__).warning("experiment observation skipped", exc_info=False)
+            finally:
+                if image_batch_agent is not None:
+                    if observation is not None:
+                        image_batch_agent._turn_observation = None
+                    finished = getattr(image_batch_agent, "_pending_chat_image_batch_request", None)
+                    image_batch_agent._pending_chat_image_batch_request = previous_image_request
+                    if (batch_request or native_refs) and finished and finished is not previous_image_request and finished.get("directory_root"):
+                        try:
+                            responded, total = await asyncio.to_thread(save_receipts, attachment_session, finished)
+                            if total:
+                                bridge.emit({"type": "turn.notice", "level": "info",
+                                             "text": f"图片读取记录已保存，{responded}/{total} 张所在批次收到响应。"})
+                        except (OSError, ValueError, RuntimeError):
+                            bridge.emit({"type": "turn.notice", "level": "warn", "text": "本轮图片读取记录未能保存。"})
+                repl.session._turn_companion_world_context = None
+            repl.session._turn_active_doc = ""
+            repl.session._turn_active_doc_selection = ""
+            if _repl_refreshes_session_state(line):
+                bridge.emit_session_state(repl.session)
+                _emit_session_list(bridge, self.paths)
+        finally:
+            if prestarted_run_id is not None:
+                _finish_work_record_capture_turn(
+                    bridge, prestarted_run_id, finish_reason="error",
+                    work_record_binding=work_record_binding,
+                    current_session=repl.session, repl=repl,
+                )
+        if attachments and bridge._auto_recognition_turn_generation is not None:
+            # _file_stage.take above resolved every submitted id against this
+            # session. This private return is scoped to this invocation only.
             return _DispatchResult(
-                candidate=post_turn_candidate, disposition=disposition,
+                candidate=None, disposition="attachment_excluded",
                 terminal_snapshot=run_terminal_evidence.snapshot,
             )
+        disposition = ("skipped_explicit" if explicit_record_requested
+                       and type(post_turn_candidate) is not _FrozenPostTurnCandidate else "completed")
+        return _DispatchResult(
+            candidate=post_turn_candidate, disposition=disposition,
+            terminal_snapshot=run_terminal_evidence.snapshot,
+        )
 
+    async def _dispatch_command(self, message: dict[str, Any], repl: ConversationRepl, bridge: WsBridge) -> None:
+        name = message.get("name")
+        if not isinstance(name, str) or not name.strip():
+            emit_error(bridge, "command requires name")
+            return
+        previous_session_id = repl.session.conversation_id
+        previous_project_id = (repl.session.meta.project_id or "").strip()
+        await _run_line(repl, bridge, name.strip(), self.paths, lock_held=True)
+        current_session_id = repl.session.conversation_id
+        current_project_id = (repl.session.meta.project_id or "").strip()
+        if (
+            current_session_id != previous_session_id
+            or current_project_id != previous_project_id
+        ):
+            bridge.emit(
+                {
+                    "type": "context.switch.done",
+                    "request_id": f"command-{uuid.uuid4()}",
+                    "choice": "y",
+                    "applied": True,
+                    "action": "project.create" if current_project_id else "session.new",
+                    "target": current_project_id or "current",
+                    "project_id": current_project_id or None,
+                    "session_id": current_session_id,
+                    "session_replaced": current_session_id != previous_session_id,
+                    "message": "命令已切换当前工作上下文",
+                }
+            )
+        if _repl_refreshes_session_state(name.strip()):
+            bridge.emit_session_state(repl.session)
+        return
+
+    async def _dispatch_files(self, message: dict[str, Any], repl: ConversationRepl, bridge: WsBridge) -> None:
+        msg_type = message["type"]
         if msg_type == "file.stage":
             raw_paths = message.get("paths")
             if not isinstance(raw_paths, list) or not raw_paths:
@@ -13733,75 +13711,11 @@ class WsSessionHandler:
                 emit_error(bridge, "attachment not found")
             return
 
-        if msg_type == "command":
-            name = message.get("name")
-            if not isinstance(name, str) or not name.strip():
-                emit_error(bridge, "command requires name")
-                return
-            previous_session_id = repl.session.conversation_id
-            previous_project_id = (repl.session.meta.project_id or "").strip()
-            await _run_line(repl, bridge, name.strip(), self.paths, lock_held=True)
-            current_session_id = repl.session.conversation_id
-            current_project_id = (repl.session.meta.project_id or "").strip()
-            if (
-                current_session_id != previous_session_id
-                or current_project_id != previous_project_id
-            ):
-                bridge.emit(
-                    {
-                        "type": "context.switch.done",
-                        "request_id": f"command-{uuid.uuid4()}",
-                        "choice": "y",
-                        "applied": True,
-                        "action": "project.create" if current_project_id else "session.new",
-                        "target": current_project_id or "current",
-                        "project_id": current_project_id or None,
-                        "session_id": current_session_id,
-                        "session_replaced": current_session_id != previous_session_id,
-                        "message": "命令已切换当前工作上下文",
-                    }
-                )
-            if _repl_refreshes_session_state(name.strip()):
-                bridge.emit_session_state(repl.session)
-            return
-
+    async def _dispatch_session_action(self, message: dict[str, Any], repl: ConversationRepl, bridge: WsBridge) -> None:
+        msg_type = message["type"]
         if msg_type == "session.list":
             summaries = list_session_summaries(self.paths)
             bridge.emit({"type": "session.list", "sessions": summaries})
-            return
-
-        if msg_type == "session.restart_today":
-            await self._dispatch_session_control(message, repl, bridge)
-            return
-
-        if msg_type == "day_journal.summary.status":
-            await self._emit_day_journal_summary_status(repl, bridge, message)
-            return
-
-        if msg_type == "day_journal.refresh_mechanical":
-            await self._handle_day_journal_refresh_mechanical(repl, bridge, message)
-            return
-
-        if msg_type == "day_journal.suggest_summary":
-            if bridge._turn_busy.is_set():
-                emit_error(bridge, "回合进行中，结束后再生成项目摘要")
-                return
-            request_id = message.get("request_id")
-            ws_done = {"type": "day_journal.suggest_summary.done"}
-            if request_id is not None:
-                ws_done["request_id"] = request_id
-            await self._handle_day_journal_summary(
-                "",
-                repl,
-                bridge,
-                request_id=request_id,
-                persist_user_question=False,
-                ws_done=ws_done,
-            )
-            return
-
-        if isinstance(msg_type, str) and msg_type.startswith("day_journal."):
-            await self._dispatch_day_journal(message, bridge)
             return
 
         if msg_type == "session.open":
@@ -13855,24 +13769,27 @@ class WsSessionHandler:
             return
 
         if msg_type == "companion.sync":
-            from loader import sync_companion_profile_to_evolve
+            from loader import sync_desktop_companion
 
-            partner_name = str(message.get("partner_name") or "小魔王")
+            partner_name = message.get("partner_name")
+            save_name = message.get("save_name") is True
             raw_stickers = message.get("stickers")
             stickers = [str(s) for s in raw_stickers] if isinstance(raw_stickers, list) else []
             partner_note = str(message.get("partner_note") or "")
             days_together = int(message.get("days_together") or 1) if isinstance(message.get("days_together"), (int, float)) else 1
             late_night_count = int(message.get("late_night_count") or 0) if isinstance(message.get("late_night_count"), (int, float)) else 0
             care_count = int(message.get("care_count") or 0) if isinstance(message.get("care_count"), (int, float)) else 0
-            sync_companion_profile_to_evolve(
-                self.paths.evolve,
-                partner_name=partner_name,
+            actual_name, ok = sync_desktop_companion(
+                self.paths.evolve, save_name=save_name,
+                partner_name=partner_name if isinstance(partner_name, str) else "",
                 stickers=stickers,
                 partner_note=partner_note,
                 days_together=days_together,
                 late_night_count=late_night_count,
                 care_count=care_count,
             )
+            if save_name or actual_name != partner_name:
+                bridge.emit({"type": "companion.profile", "partner_name": actual_name, "saved": ok and save_name})
             return
 
         if msg_type == "session.set_model":
@@ -13942,6 +13859,30 @@ class WsSessionHandler:
                 )
             return
 
+    async def _dispatch_memory(self, message: dict[str, Any], repl: ConversationRepl, bridge: WsBridge) -> None:
+        msg_type = message["type"]
+        if msg_type in {"user-memory.list", "user-memory.change", "user-memory.analyze"}:
+            from personal_memory import dispatch
+            if self.managed_readonly_context is not None:
+                emit_error(bridge, "只读环境不可管理个人记忆。")
+                return
+            if msg_type == 'user-memory.analyze':
+                from memory_learning import history
+                await asyncio.to_thread(history, bridge, repl.session, message)
+                return
+            state = await asyncio.to_thread(dispatch, self.paths, message)
+            if message.get('action') == 'review' and not state.get('error'):
+                bridge.review_sample = None
+                for job in bridge.background_tasks.live():
+                    if job.key.kind == 'feedback-review':
+                        job.cancel()
+            if message.get('action') == 'auto' and not state.get('error'):
+                bridge.memory_batch.clear()
+                for job in bridge.background_tasks.live():
+                    if job.key.kind == 'memory-learning':
+                        job.cancel()
+            bridge.emit(state)
+            return
         if msg_type == "memory.list":
             bridge.emit(_memories_payload(self.paths))
             bridge.emit(_proposals_payload(self.paths))
@@ -14015,46 +13956,6 @@ class WsSessionHandler:
             except EvolveError as exc:
                 emit_error(bridge, str(exc))
             return
-
-        if isinstance(msg_type, str) and msg_type.startswith("host_scope."):
-            await self._dispatch_host_scope(message, bridge)
-            return
-
-        if isinstance(msg_type, str) and msg_type.startswith("llm_keys."):
-            await self._dispatch_llm_keys(message, bridge)
-            return
-
-        if isinstance(msg_type, str) and msg_type.startswith("llm_role_models."):
-            await self._dispatch_llm_role_models(message, bridge)
-            return
-
-        if isinstance(msg_type, str) and msg_type.startswith("approval_preferences."):
-            await self._dispatch_approval_preferences(message, bridge)
-            return
-
-        if isinstance(msg_type, str) and msg_type.startswith("services."):
-            await self._dispatch_services(message, bridge)
-            return
-
-        if msg_type in {"terminal.list", "terminal.output", "terminal.close", "terminal.prune"}:
-            await self._dispatch_terminal(message, bridge)
-            return
-
-        if isinstance(msg_type, str) and msg_type.startswith("project.doc.view."):
-            await self._dispatch_project_doc_view(message, repl, bridge)
-            return
-
-        if isinstance(msg_type, str) and msg_type.startswith("project.doc."):
-            await self._dispatch_doc(message, repl, bridge)
-            return
-
-        if isinstance(msg_type, str) and (
-            msg_type.startswith("project.")
-        ):
-            await self._dispatch_project(message, repl, bridge)
-            return
-
-        emit_error(bridge, f"unknown type: {msg_type}")
 
     async def _dispatch_evolution(
         self,
@@ -14368,437 +14269,11 @@ class WsSessionHandler:
         except Exception as exc:
             code = getattr(exc, "code", "invalid_request")
             bridge.emit({"type": "evolution.scripted.result", "request_id": request_id, "conversation_id": conversation_id, "status": "failed", "result": None, "error": {"code": str(code), "message": str(exc)[:512]}})
-    async def _dispatch_project_doc_view(
-        self, message: dict[str, Any], repl: ConversationRepl, bridge: WsBridge,
-    ) -> None:
-        from project_doc_view import ProjectDocViewError
-
-        msg_type = message.get("type")
-        request_id = message.get("request_id")
-        project_id = message.get("project_id")
-        path = message.get("path")
-        safe_request_id = request_id if type(request_id) is str and len(request_id) <= 128 else ""
-        safe_project_id = project_id if type(project_id) is str and len(project_id) <= 128 else ""
-        safe_path = path if type(path) is str and len(path) <= 1024 else ""
-        def fail(code: str, text: str, current: dict[str, Any] | None = None) -> None:
-            error: dict[str, Any] = {
-                "type": "project.doc.view.error", "request_id": safe_request_id,
-                "project_id": safe_project_id, "path": safe_path,
-                "code": code, "message": text[:512],
-            }
-            if current is not None:
-                error["current"] = {key: current[key] for key in ("mtime", "content_hash", "size") if key in current}
-            bridge.emit(error)
-
-        if (type(request_id) is not str or not request_id or len(request_id) > 128
-                or type(project_id) is not str or not project_id or len(project_id) > 128):
-            fail("invalid_request", "request_id and project_id are required")
-            return
-        store = bridge._project_doc_view_store
-        try:
-            if msg_type == "project.doc.view.authorize":
-                authorization_epoch = store.epoch
-                pid, root_identity = await asyncio.to_thread(store.check_project, project_id)
-                session = repl.session
-                session_id = getattr(session, "conversation_id", None)
-                if (not callable(bridge._session_provider) or bridge._session_provider() is not session
-                        or type(session_id) is not str or not session_id or bridge._connection_closed.is_set()):
-                    raise ProjectDocViewError("当前连接或会话不可用", code="identity_mismatch")
-                preview = (f"允许独立查看/编辑项目 Markdown 文档？\n项目：{pid}\n"
-                           "仅允许查看、编辑已有 Markdown；不会切换或绑定当前会话。")
-                choice = await asyncio.to_thread(bridge.confirm_fn, preview, False)
-                if (choice != "y" or bridge._connection_closed.is_set()
-                        or bridge._session_provider() is not session
-                        or session.conversation_id != session_id
-                        or store.epoch != authorization_epoch):
-                    raise ProjectDocViewError("项目文档查看未获授权", code="permission_denied")
-                pid_after, identity_after = await asyncio.to_thread(store.check_project, project_id)
-                if pid_after != pid or identity_after != root_identity:
-                    raise ProjectDocViewError("项目身份已变化，请重新授权", code="permission_denied")
-                view_id = await asyncio.to_thread(
-                    store.authorize, session, pid, approved=True, expected_identity=root_identity,
-                    expected_epoch=authorization_epoch,
-                )
-                if (bridge._connection_closed.is_set() or bridge._session_provider() is not session):
-                    store.revoke_all()
-                    raise ProjectDocViewError("连接或会话已变化，请重新授权", code="identity_mismatch")
-                store.validate(view_id, session, pid)
-                bridge.emit({"type": "project.doc.view.authorized", "request_id": request_id,
-                             "project_id": pid, "view_id": view_id})
-                return
-
-            if (bridge._connection_closed.is_set() or not callable(bridge._session_provider)
-                    or bridge._session_provider() is not repl.session):
-                raise ProjectDocViewError("当前连接或会话不可用", code="identity_mismatch")
-            view_id = message.get("view_id")
-            if msg_type == "project.doc.view.list":
-                result = await asyncio.to_thread(store.list, view_id, repl.session, project_id, request_id=request_id)
-            elif msg_type == "project.doc.view.read":
-                result = await asyncio.to_thread(store.read, view_id, repl.session, project_id, path, request_id=request_id)
-            elif msg_type == "project.doc.view.write":
-                if "force" in message:
-                    raise ProjectDocViewError("不支持强制覆盖", code="force_not_supported")
-                result = await asyncio.to_thread(
-                    store.write, view_id, repl.session, project_id, path, message.get("content"),
-                    base_mtime=message.get("base_mtime"), base_hash=message.get("base_hash"),
-                    request_id=request_id,
-                )
-            elif msg_type == "project.doc.view.close":
-                result = await asyncio.to_thread(store.close, view_id, repl.session, project_id, request_id=request_id)
-            else:
-                raise ProjectDocViewError("unsupported operation", code="invalid_request")
-            if msg_type != "project.doc.view.close":
-                if (bridge._connection_closed.is_set() or bridge._session_provider() is not repl.session):
-                    raise ProjectDocViewError("当前连接或会话不可用", code="identity_mismatch")
-                store.validate(view_id, repl.session, project_id)
-            bridge.emit(result)
-        except ProjectDocViewError as exc:
-            fail(exc.code, str(exc), exc.current)
-        except Exception as exc:
-            log_sidecar_exception("independent project document view failed", exc)
-            fail("internal_error", "项目文档操作失败")
-
-    async def _dispatch_doc(
-        self,
-        message: dict[str, Any],
-        repl: ConversationRepl,
-        bridge: WsBridge,
-    ) -> None:
-        from project_api import ProjectApiError, dispatch_doc_message
-
-        try:
-            payload = await asyncio.to_thread(
-                dispatch_doc_message, repl.session, self.paths, message
-            )
-            _refresh_repl_project_binding(repl)
-            if isinstance(payload, dict) and "_events" in payload:
-                for event in payload["_events"]:
-                    bridge.emit(event)
-                return
-            bridge.emit(payload)
-        except ProjectApiError as exc:
-            emit_error(bridge, str(exc))
-
-    async def _dispatch_project(
-        self,
-        message: dict[str, Any],
-        repl: ConversationRepl,
-        bridge: WsBridge,
-    ) -> None:
-        from project_api import ProjectApiError, dispatch_project_message
-
-        try:
-            payload = await asyncio.to_thread(
-                dispatch_project_message,
-                repl.session,
-                self.paths,
-                message,
-            )
-            if isinstance(payload, dict) and "_events" in payload:
-                if "_session" in payload:
-                    repl.session = payload["_session"]
-                    repl._rebind_agent()
-                _refresh_repl_project_binding(repl)
-                if message.get("type") == "project.switch":
-                    done = next(
-                        (event for event in payload["_events"]
-                         if isinstance(event, dict) and event.get("type") == "project.switch.done"),
-                        None,
-                    )
-                    await asyncio.to_thread(
-                        self._record_project_switch_for_connection,
-                        bridge,
-                        repl.session,
-                        done,
-                        lambda text: bridge.emit({"type": "notice", "text": text}),
-                    )
-                for event in payload["_events"]:
-                    bridge.emit(event)
-                return
-            _refresh_repl_project_binding(repl)
-            bridge.emit(payload)
-        except ProjectApiError as exc:
-            emit_error(bridge, str(exc))
-        except Exception as exc:
-            log_sidecar_exception("project dispatch failed", exc)
-            emit_error(bridge, f"project request failed: {exc}")
-
-    async def _dispatch_session_control(
-        self,
-        message: dict[str, Any],
-        repl: ConversationRepl,
-        bridge: WsBridge,
-    ) -> None:
-        from session_api import SessionApiError, dispatch_session_message
-
-        try:
-            payload = await asyncio.to_thread(
-                dispatch_session_message,
-                repl.session,
-                self.paths,
-                message,
-            )
-            if isinstance(payload, dict) and "_events" in payload:
-                if "_session" in payload:
-                    repl.session = payload["_session"]
-                    repl._rebind_agent()
-                _refresh_repl_project_binding(repl)
-                for event in payload["_events"]:
-                    bridge.emit(event)
-                bridge.emit_session_state(repl.session)
-                return
-            bridge.emit(payload)
-        except SessionApiError as exc:
-            emit_error(bridge, str(exc))
-        except Exception as exc:
-            log_sidecar_exception("session control dispatch failed", exc)
-            emit_error(bridge, f"session request failed: {exc}")
-
-    async def _emit_day_journal_summary_status(
-        self,
-        repl: ConversationRepl,
-        bridge: WsBridge,
-        message: dict[str, Any],
-    ) -> None:
-        from day_journal import DayJournal
-        from day_journal_project_summary import evaluate_summary_readiness
-
-        journal = self.project_boundary_journal
-        if journal is None:
-            journal = DayJournal(self.paths.data / "day-journal")
-        result = await asyncio.to_thread(evaluate_summary_readiness, repl.session, journal)
-        payload = {"type": "day_journal.summary.status", **result}
-        request_id = message.get("request_id")
-        if request_id is not None:
-            payload["request_id"] = request_id
-        bridge.emit(payload)
-
-    async def _handle_day_journal_refresh_mechanical(
-        self,
-        repl: ConversationRepl,
-        bridge: WsBridge,
-        message: dict[str, Any],
-    ) -> None:
-        from day_journal_compact import refresh_mechanical_day_summary
-        from day_journal_directory import build_directory_payload
-
-        result = await asyncio.to_thread(refresh_mechanical_day_summary, repl.session, self.paths)
-        payload = {
-            "type": "day_journal.refresh_mechanical.done",
-            "ok": bool(result.get("updated")),
-            **result,
-        }
-        request_id = message.get("request_id")
-        if request_id is not None:
-            payload["request_id"] = request_id
-        bridge.emit(payload)
-        directory = await asyncio.to_thread(
-            build_directory_payload,
-            self.paths.data / "day-journal",
-        )
-        bridge.emit(directory)
-
-    async def _dispatch_day_journal(
-        self,
-        message: dict[str, Any],
-        bridge: WsBridge,
-    ) -> None:
-        from day_journal_api import DayJournalApiError, dispatch_day_journal_message
-
-        try:
-            payload = await asyncio.to_thread(dispatch_day_journal_message, self.paths, message)
-            bridge.emit(payload)
-        except DayJournalApiError as exc:
-            emit_error(bridge, str(exc))
-        except Exception as exc:
-            log_sidecar_exception("day journal dispatch failed", exc)
-            emit_error(bridge, f"day journal request failed: {exc}")
-
-    async def _dispatch_host_scope(
-        self,
-        message: dict[str, Any],
-        bridge: WsBridge,
-    ) -> None:
-        from host_scope import HostScopeConfigError
-        from host_scope_api import dispatch_host_scope_message
-
-        try:
-            payload = await asyncio.to_thread(
-                dispatch_host_scope_message,
-                self.paths,
-                message,
-            )
-            bridge.emit(payload)
-        except HostScopeConfigError as exc:
-            emit_error(bridge, str(exc))
-
-    async def _dispatch_llm_role_models(
-        self,
-        message: dict[str, Any],
-        bridge: WsBridge,
-    ) -> None:
-        from llm_role_model_preferences import LlmRoleModelPreferenceError, dispatch_llm_role_models_message
-
-        try:
-            payloads = await asyncio.to_thread(
-                dispatch_llm_role_models_message,
-                self.paths,
-                message,
-            )
-            for payload in payloads:
-                # A failed set must finish the UI's pending request, not look
-                # like an unsolicited state refresh.
-                if (message.get("type") == "llm_role_models.set"
-                        and payload.get("type") == "llm_role_models.state"
-                        and payload.get("status") == "rejected"):
-                    payload = {**payload, "type": "llm_role_models.done"}
-                bridge.emit(payload)
-        except LlmRoleModelPreferenceError as exc:
-            bridge.emit({"type": "llm_role_models.done", "status": "rejected", "message": str(exc)})
-
-    async def _dispatch_approval_preferences(
-        self,
-        message: dict[str, Any],
-        bridge: WsBridge,
-    ) -> None:
-        from approval_preferences import ApprovalPreferenceError, dispatch_approval_preferences_message
-
-        if message.get("type") == "approval_preferences.set":
-            from approval_preferences import load_approval_preferences, load_saved_approval_mode
-
-            bridge.emit({
-                "type": "approval_preferences.done",
-                "status": "rejected",
-                "approval_mode": load_approval_preferences(self.paths),
-                "saved_approval_mode": load_saved_approval_mode(self.paths),
-                "available_modes": ["manual", "auto", "full"],
-                "message": "审批设置写入仅允许可信 Electron 主进程控制接口",
-            })
-            return
-        try:
-            payloads = await asyncio.to_thread(
-                dispatch_approval_preferences_message, self.paths, message,
-            )
-            for payload in payloads:
-                bridge.emit(payload)
-        except ApprovalPreferenceError as exc:
-            from approval_preferences import load_approval_preferences, load_saved_approval_mode
-
-            bridge.emit({
-                "type": "approval_preferences.done",
-                "status": "rejected",
-                "approval_mode": load_approval_preferences(self.paths),
-                "saved_approval_mode": load_saved_approval_mode(self.paths),
-                "available_modes": ["manual", "auto", "full"],
-                "message": str(exc),
-            })
-
-    async def _dispatch_llm_keys(
-        self,
-        message: dict[str, Any],
-        bridge: WsBridge,
-    ) -> None:
-        from llm_models_api import dispatch_llm_keys_message
-        from llm_secrets import LlmSecretsError
-
-        try:
-            payloads = await asyncio.to_thread(
-                dispatch_llm_keys_message,
-                self.paths,
-                message,
-            )
-            for payload in payloads:
-                bridge.emit(payload)
-        except LlmSecretsError as exc:
-            emit_error(bridge, str(exc))
-
-    async def _dispatch_services(
-        self,
-        message: dict[str, Any],
-        bridge: WsBridge,
-    ) -> None:
-        from services_api import ServicesApiError, dispatch_services_message
-
-        try:
-            payload = await asyncio.to_thread(
-                dispatch_services_message,
-                self.paths,
-                message,
-            )
-            bridge.emit(payload)
-        except ServicesApiError as exc:
-            emit_error(bridge, str(exc))
-
-    async def _dispatch_terminal(
-        self,
-        message: dict[str, Any],
-        bridge: WsBridge,
-    ) -> None:
-        from terminal_api import TerminalApiError, dispatch_terminal_message
-
-        try:
-            payload = await asyncio.to_thread(
-                dispatch_terminal_message,
-                self.paths,
-                message,
-                confirm_fn=bridge.confirm_fn,
-            )
-            bridge.emit(payload)
-        except TerminalApiError as exc:
-            message_type = message.get("type")
-            done_type = {
-                "terminal.output": "terminal.output.done",
-                "terminal.close": "terminal.close.done",
-            }.get(message_type, "terminal.list.done")
-            payload: dict[str, Any] = {
-                "type": done_type,
-                "ok": False,
-                "error": str(exc),
-            }
-            if done_type == "terminal.list.done":
-                payload["sessions"] = []
-            if done_type == "terminal.output.done":
-                payload.update(
-                    {
-                        "output": "",
-                        "cursor": 0,
-                        "next_cursor": 0,
-                        "cursor_reset": False,
-                        "truncated": False,
-                    }
-                )
-            request_id = message.get("request_id")
-            if isinstance(request_id, str) and request_id.strip():
-                payload["request_id"] = request_id.strip()
-            session_id = message.get("session_id")
-            if isinstance(session_id, str) and session_id.strip():
-                payload["session_id"] = session_id.strip()
-            bridge.emit(payload)
-
-
 _MAX_EVOLUTION_BOOTSTRAP_BYTES = 65_536
 _EVOLUTION_BOOTSTRAP_PROTOCOL = "my-agent-evolution-sidecar/1.0"
 _EVOLUTION_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 _EVOLUTION_HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _EVOLUTION_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
-_FIXED_HOST_E0_DISABLED_MESSAGES = frozenset(
-    {
-        "user.message",
-        "command",
-        "proposal.accept",
-        "proposal.reject",
-        "companion.sync",
-        "work-record.capture",
-        "work-card.create",
-        "work-card.get",
-        "work-card.seen",
-        "work-card.list",
-        "work-card.result.view",
-        "work-card.snapshot.view",
-    }
-)
-
-
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     value: dict[str, Any] = {}
     for key, item in pairs:
@@ -14877,13 +14352,25 @@ def emit_work_record_outcome_notice(emit: Callable[[dict[str, Any]], None], outc
     })
 
 
-def emit_error(bridge: WsBridge, message: str) -> None:
+def emit_error(
+    bridge: WsBridge, message: str, *, exception: BaseException | None = None,
+    origin: str | None = None,
+) -> None:
+    if exception is None:
+        exception = sys.exc_info()[1]
     if "session messages changed" in message or "reload before" in message:
         message = user_facing_session_error_message(message)
     elif "UnboundLocalError" in message or "cannot access local variable" in message:
         message = "本轮请求未能正常启动，请重试；若仍失败请重新打开会话。"
     log_sidecar_ws_error(message)
-    bridge.emit({"type": "error", "message": message})
+    event: dict[str, Any] = {"type": "error", "message": message}
+    if exception is not None:
+        try:
+            bridge.emit_diagnostic_event(event, exception=exception, origin=origin)
+            return
+        except Exception as diagnostic_exc:
+            log_sidecar_exception("error diagnostic capture failed", diagnostic_exc)
+    bridge.emit(event)
 
 
 async def _run_managed_application_server(host, port, app, control_stream):

@@ -75,3 +75,41 @@ test("WebSocket lifecycle reports initial connection readiness and disconnect to
   assert.deepEqual(received, ["client.connection.opened", "client.connection.closed"]);
   client.destroy();
 });
+
+
+test("web search preference get/set use the established websocket protocol and validate provider events", async () => {
+  const Client = loadClient(Socket), client = new Client("127.0.0.1", 8765), received = [];
+  await client.connect(); client.onEvent(event => received.push(event));
+  client.getWebSearchPreferences(); client.setWebSearchProvider("0x567");
+  assert.deepEqual(client.ws.sent.slice(-2), [
+    {type:"web_search_preferences.get"},
+    {type:"web_search_preferences.set", provider:"0x567"},
+  ]);
+  assert.throws(() => client.setWebSearchProvider("invalid"), /invalid web search provider/);
+  const payload = {status:"ok",state_known:true,provider:"0x567",available_providers:["deepseek","0x567","brave"]};
+  client.ws.emit("message", {data:JSON.stringify({type:"web_search_preferences.state",...payload})});
+  client.ws.emit("message", {data:JSON.stringify({type:"web_search_preferences.done",...payload})});
+  client.ws.emit("message", {data:JSON.stringify({type:"web_search_preferences.done",...payload,extra:true})});
+  assert.deepEqual(received.filter(event => event.type.startsWith("web_search_preferences." )).map(event => event.type), ["web_search_preferences.state","web_search_preferences.done"]);
+  client.destroy();
+});
+
+test('stop controls remain distinct from a run-bound stop and reject malformed activity', async () => {
+  const Client = loadClient(Socket), client = new Client('127.0.0.1', 8765);
+  await client.connect();
+  const received=[];
+  client.onEvent(e => received.push(e));
+  for (const action of ['pause','experiment','resume','all','status']) {
+    client.sendStopControl(action);
+    assert.deepEqual(client.ws.sent.at(-1), { type: 'control.stop', action });
+  }
+  assert.throws(() => client.sendStopControl('emergency'));
+  client.sendExecutionStop('run-1');
+  assert.deepEqual(client.ws.sent.at(-1), {type:'execution.stop', run_id:'run-1'});
+  const state={type:'control.stop.state',foreground:1,background:1,experiments:1,parallel:0,paused:false,stopping:true};
+  for (const patch of [{background:0},{paused:'true'},{parallel:-1},{}]) {
+    client.ws.emit('message',{data:JSON.stringify({...state,...patch})});
+  }
+  assert.deepEqual(received,[state]);
+  client.destroy();
+});

@@ -1465,6 +1465,10 @@ def session_banner_event(session: Session, *, paths: AgentPaths | None = None) -
         "phase": session.meta.phase,
         "active_shell": session.meta.active_shell,
     }
+    from loader import saved_companion_name
+    partner = saved_companion_name((paths or session.paths).evolve)
+    if partner:
+        payload["partner_name"] = partner
     if session.meta.project_id:
         payload["project_id"] = session.meta.project_id
         payload["project_root"] = session.meta.project_root or None
@@ -2033,7 +2037,7 @@ def build_anchor_message(session: Session) -> dict[str, str]:
         f"{ANCHOR_HEADER}\n"
         f"conversation_id: {session.conversation_id}\n"
         f"目标: {session.goal.strip() or '(unset)'}\n"
-        f"说明: 工作区 workspace/；进化目录 evolve/；动手只用 Builtin 与 run_evolved。"
+        f"来源: 应用自动生成的会话信息，仅供定位上下文，不代表用户发言或授权。"
     )
     return {"role": "user", "content": content}
 

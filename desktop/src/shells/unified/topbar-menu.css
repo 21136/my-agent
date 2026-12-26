@@ -27,3 +27,45 @@
 .unified-approval-active button { border: 0; border-radius: 999px; padding: 0.18rem 0.48rem; color: inherit; background: color-mix(in srgb, currentColor 10%, transparent); font: inherit; cursor: pointer; }
 .unified-approval-active button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (max-width: 760px) { .unified-approval-active { gap: 0.25rem; padding: 0.2rem 0.35rem; font-size: 0.62rem; } }
+
+/* The conversation owns one continuous wallpaper, including the command strip. */
+.app-frame:has(.unified-shell[data-main-focus="chat"]) > #app-chrome:not(:has(.app-chrome-route:not(.hidden))) { display: none; }
+.unified-shell:not([data-main-focus="chat"]) :is(.chat-space-name,.chat-theme-switch) { display: none; }
+html[data-theme="light"] .theme-sun, html[data-theme="dark"] .theme-moon { display: none; }
+#unified-topbar .chat-space-name {
+  max-width: 11rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: .86rem; padding: .45rem .75rem; letter-spacing: .01em;
+}
+#unified-topbar :is(.chat-space-name,.unified-topbar-shortcut,.unified-topbar-more > summary,.chat-theme-switch,.unified-topbar-current-work,.unified-approval-active,.unified-topbar-project) {
+  background: color-mix(in srgb, var(--ma-surface) 86%, transparent);
+  backdrop-filter: blur(8px); border-radius: .8rem;
+  box-shadow: 0 2px 9px rgb(14 23 74 / 7%);
+}
+#unified-topbar .unified-approval-active { border-radius: 2rem; }
+#unified-topbar .unified-topbar-context { overflow: visible; flex: 1 0 auto; }
+#unified-topbar .unified-header-ctas { margin: 0; }
+#unified-topbar :is(.chat-theme-switch,#unified-tool-settings,#unified-request-current-work,.unified-topbar-more > summary) {
+  display: inline-flex; justify-content: center; align-items: center; width: 2rem; height: 2rem;
+  padding: 0; box-sizing: border-box; cursor: pointer; color: var(--ma-text);
+}
+#unified-topbar .unified-topbar-shortcut-label, #unified-request-current-work::before { display: none; }
+.unified-topbar-settings-icon { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; }
+#unified-request-current-work { position: relative; overflow: visible; }
+.unified-topbar-current-work-icon { fill: var(--ma-accent); }
+.unified-topbar-current-work-count {
+  position: absolute; top: -.25rem; right: -.25rem; padding: .08rem .22rem;
+  font-size: .62rem; line-height: 1.2; border-radius: 1rem; color: white; background: #5849ce;
+}
+.unified-topbar-more { position: relative; }
+#unified-topbar .unified-topbar-more > summary { font-size: 0; list-style: none; }
+.unified-topbar-more > summary::after { content: '•••'; font-size: .74rem; }
+.unified-topbar-more-panel {
+  position: absolute; inset: calc(100% + .35rem) 0 auto auto; width: max-content;
+  padding: .4rem; border-radius: .85rem; background: var(--ma-surface);
+  border: 1px solid var(--ma-border); box-shadow: 0 6px 18px rgb(0 0 0 / 15%);
+}
+#unified-topbar :is(button,summary):hover { background-color: var(--ma-surface); }
+@media (max-width: 840px) {
+  #unified-topbar .chat-space-name { display: none; }
+  #unified-topbar .unified-topbar-leading { flex-shrink: 1; flex-wrap: wrap; }
+}

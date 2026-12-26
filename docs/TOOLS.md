@@ -95,7 +95,7 @@ Builtin 代码在 `agent-core/tools/builtin/`；**不**放在 `evolve/tools/`。
 ### 3.2 网络 Builtin 配置
 
 - API Key 仅存 **本机环境变量**，不进 tool 参数、不进 U 盘
-- `web_search` 默认复用 **`LLM_API_KEY`**（DeepSeek 原生搜索）；可选 `provider=brave` 时用 `BRAVE_SEARCH_API_KEY`
+- `web_search` 默认复用 **`LLM_API_KEY`**（DeepSeek 原生搜索）；`0x567` 使用注册表 `0x567-flash`，`brave` 使用 `BRAVE_SEARCH_API_KEY`
 - `fetch_url` **无 API key**；`httpx` GET；SSRF 拦私网；见 §7.5
 - 结果条数/长度上限，与 `grep` 同样防 context 爆炸
 - 无 key / 无网 / 配额 / 超时 → 结构化 `error`，禁止 LLM 编造搜索结果
@@ -333,13 +333,15 @@ Builtin **无** `a`；`allow_approve_all=false` 的 evolved **无** `a`。
 | 参数 | `query`, `max_results?`（默认 5，硬 cap **10**） |
 | 返回 | `{ results: [{ title, url, snippet }] }`（外层仍走 §6.2 统一格式） |
 
-**后端（已决）**：默认 **DeepSeek 原生搜索**；可选 **Brave Search API** 后备。
+桌面设置中的网页搜索服务通过 `web_search_preferences.get/set` 读取和保存，`data/web_search_preferences.json` 只记录服务 ID 和格式版本。每次搜索优先读取本机选择，首次设置前使用 `WEB_SEARCH_PROVIDER`，默认 `deepseek`。所选服务不可用时返回错误，不自动改用其他服务。
+
+`0x567` 使用模型注册表的 `0x567-flash` 和对应密钥，调用 `/v1/responses` 的 `web_search`。仅从已完成搜索的引用和来源提取链接。搜索选择独立于主聊天模型。
 
 DeepSeek 搜索**不是**独立 REST，而是经 Anthropic 兼容端点 `https://api.deepseek.com/anthropic` 的 **server-side tool**（`web_search_20250305`）。`web_search.py` 在 Builtin 执行器内发起一次 Messages 子调用（`tool_choice` 强制搜索），解析 `web_search_tool_result` 映射为 §7.4；**不**改主循环的 OpenAI 兼容 `llm_client`。实现用 **raw HTTP**，不引入 `anthropic` SDK。
 
 | 环境变量 | 默认 | 说明 |
 |----------|------|------|
-| `WEB_SEARCH_PROVIDER` | `deepseek` | `deepseek` \| `brave` |
+| `WEB_SEARCH_PROVIDER` | `deepseek` | `deepseek` \| `0x567` \| `brave` |
 | `LLM_API_KEY` | — | `deepseek` 模式复用（与 [RUNTIME.md](./RUNTIME.md) §6.1 一致） |
 | `WEB_SEARCH_MODEL` | `deepseek-v4-flash` | 仅搜索子调用；与主对话 `LLM_MODEL` 可不同 |
 | `WEB_SEARCH_ANTHROPIC_BASE_URL` | `https://api.deepseek.com/anthropic` | 一般不改 |
@@ -351,7 +353,7 @@ DeepSeek 搜索**不是**独立 REST，而是经 Anthropic 兼容端点 `https:/
 | 无 key | `deepseek` 且无 `LLM_API_KEY`（或 `brave` 且无 Brave key）→ `ok: false`，`error.code: missing_api_key` |
 | snippet | 自 `cited_text` 或留空（`encrypted_content` 不可读）；需正文时 LLM 再调 `fetch_url` |
 | 费用 | DeepSeek 按 **token** 计费（含搜索摘要）；Brave 按 Brave 价目 |
-| `data.provider` | 可选调试字段（`deepseek` \| `brave`），非 LLM 必填 |
+| `data.provider` | 可选调试字段（`deepseek` \| `0x567` \| `brave`），非 LLM 必填 |
 
 `provider=brave` 时：常规 REST 调 Brave Web Search API，直接填充 `title` / `url` / `snippet`。
 
@@ -666,7 +668,7 @@ evolve/
 | 4 | 跨主题工具 | **`evolve/tools/common/`** 仍为目录约定；active 均可调 |
 | 5 | 本地搜 vs 上网搜 | **分开**；`grep` 与 `web_search` 并存 |
 | 6 | confirm 交互 | `y/n`；`a` 仅 **allow_approve_all evolved** 本会话免确认（agent root） |
-| 7 | `web_search` 后端 | 默认 **DeepSeek**（Anthropic 子调用 + `LLM_API_KEY`）；可选 `brave`；§7.4 schema 不变 |
+| 7 | `web_search` 后端 | 默认 **DeepSeek**（Anthropic 子调用 + `LLM_API_KEY`）；可选 `0x567`、`brave`，见 §7.4 |
 | 8 | `fetch_url` 实现 | **`httpx`**；stdlib HTML 去标签；SSRF；默认 32k chars / 2MB raw；§7.5 |
 | 9 | 超长 tool 结果 | **>8k** 落盘 `tool_outputs/`；LLM 见 2k 预览 + `output_path` |
 

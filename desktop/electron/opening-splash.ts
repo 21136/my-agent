@@ -19,6 +19,19 @@ const publicRoot = path.join(electronDir, "../public");
 let splashWindow: BrowserWindow | null = null;
 let activeSplashFinish: (() => void) | null = null;
 
+// No splash means normal launch. A closed or failed splash must not reclaim focus.
+let splashStarted = false;
+let splashMinimized = false;
+
+export function shouldActivateAfterSplash(): boolean {
+  if (!splashStarted) return true;
+  return !!splashWindow && !splashWindow.isDestroyed() && splashWindow.isFocused();
+}
+
+export function wasSplashMinimized(): boolean {
+  return splashWindow && !splashWindow.isDestroyed() ? splashWindow.isMinimized() : splashMinimized;
+}
+
 export function openingSplashVideoPath(): string {
   const distVideo = path.join(distRoot, OPENING_SPLASH_VIDEO_BASENAME);
   if (existsSync(distVideo)) return distVideo;
@@ -85,6 +98,8 @@ async function waitForSplashPlayback(win: BrowserWindow): Promise<void> {
 }
 
 export function playOpeningSplash(): Promise<void> {
+  splashStarted = true;
+  splashMinimized = false;
   return new Promise((resolve) => {
     let playbackSettled = false;
     let windowClosed = false;
@@ -125,13 +140,13 @@ export function playOpeningSplash(): Promise<void> {
         height,
         frame: false,
         resizable: false,
-        movable: false,
-        minimizable: false,
+        movable: true,
+        minimizable: true,
         maximizable: false,
         fullscreenable: false,
         center: true,
         show: false,
-        alwaysOnTop: true,
+        alwaysOnTop: false,
         backgroundColor: "#05060a",
         autoHideMenuBar: true,
         webPreferences: {
@@ -142,11 +157,13 @@ export function playOpeningSplash(): Promise<void> {
       });
 
       splashWindow = win;
+      win.on("minimize", () => { splashMinimized = true; });
+      win.on("restore", () => { splashMinimized = false; });
       win.once("closed", finish);
       win.webContents.on("render-process-gone", finish);
       win.once("ready-to-show", () => {
         if (windowClosed || win.isDestroyed()) return;
-        win.show();
+        win.showInactive();
         // Do not let the 12-second clip advance invisibly while the window is hidden.
         void waitForSplashPlayback(win).then(settlePlayback, finish);
       });

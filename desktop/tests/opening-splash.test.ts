@@ -45,6 +45,30 @@ test("cold-start workbench BrowserWindow stays hidden until playback and sidecar
   assert.match(mainSource, /show:\s*false/);
 });
 
+test("opening splash is not topmost and remains movable and minimizable", () => {
+  const windowOptions = splashModule.match(/new BrowserWindow\(\{([\s\S]*?)\n\s*\}\);/);
+  assert.ok(windowOptions, "opening splash BrowserWindow options must exist");
+  assert.match(windowOptions[1], /\bmovable:\s*true\b/);
+  assert.match(windowOptions[1], /\bminimizable:\s*true\b/);
+  assert.match(windowOptions[1], /\balwaysOnTop:\s*false\b/);
+});
+
+test("opening splash first appears without activating its window", () => {
+  assert.match(splashModule, /win\.once\("ready-to-show",\s*\(\)\s*=>\s*\{[\s\S]*?win\.showInactive\(\)/);
+  assert.doesNotMatch(splashModule, /win\.once\("ready-to-show",\s*\(\)\s*=>\s*\{[\s\S]*?win\.show\(\)/);
+});
+
+test("cold-start workbench preserves the user's activation state after splash", () => {
+  assert.match(splashModule, /export function shouldActivateAfterSplash\(\):\s*boolean/);
+  assert.match(mainSource, /shouldActivateAfterSplash,\s*\n\s*wasSplashMinimized,\s*\n\} from "\.\/opening-splash"/);
+  const reveal = mainSource.match(/async function revealColdStartWorkbench\(\): Promise<void> \{([\s\S]*?)\n\}/);
+  assert.ok(reveal, "cold-start workbench reveal function must exist");
+  assert.match(reveal[1], /if\s*\(wasSplashMinimized\(\)\)\s*\{[\s\S]*?workbenchWindow\?\.minimize\(\);?\s*\}\s*else if\s*\(shouldActivateAfterSplash\(\)\)/);
+  assert.match(reveal[1], /workbenchWindow\?\.show\(\)/);
+  assert.match(reveal[1], /workbenchWindow\?\.focus\(\)/);
+  assert.match(reveal[1], /else\s*\{[\s\S]*?workbenchWindow\?\.showInactive\(\)/);
+});
+
 test("opening splash holds its last frame after playback until main dismisses it", () => {
   assert.match(splashModule, /video\.pause\(\)/);
   assert.match(splashModule, /then\(settlePlayback, finish\)/);

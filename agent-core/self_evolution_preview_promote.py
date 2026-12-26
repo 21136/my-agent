@@ -10,7 +10,9 @@ import shutil
 import subprocess
 import tempfile
 from types import MappingProxyType
-from typing import Callable, Mapping
+from typing import Callable
+
+from self_evolution_protection import guard_model_paths
 
 from self_evolution_stable_promote import StablePromoter, _Blocked, _Cancelled, _Drift
 
@@ -322,6 +324,7 @@ def promote_preview(
             raise _Blocked("changes must be a non-empty bounded path mapping")
         normalized = {}
         casefolded = set()
+        guard_model_paths(changes.keys(), operation="promote preview candidate")
         total = 0
         for path, pair in changes.items():
             if not _valid_path(path) or type(pair) is not tuple or len(pair) != 2:

@@ -302,3 +302,19 @@ def test_replace_fragment_rejects_overlapping_ambiguous_matches(repos):
 
     assert result["status"] == "rejected"
     assert target.read_bytes() == original
+
+
+def test_protected_control_source_remains_readable_but_not_editable(repos):
+    stable, sandbox = repos
+    protected = ("agent-core/goal_checkpoint.py", "agent-core/goal_acceptance.py", "agent-core/stop_control.py")
+    for rel in protected:
+        target = sandbox / rel
+        target.write_text("VALUE = 1\n", encoding="utf-8")
+        read = invoke(stable, "inspect_experiment_source", {"action": "read", "path": rel})
+        edit = invoke(stable, "edit_experiment_source", {
+            "action": "replace", "path": rel, "content": "VALUE = 2\n",
+            "expected_sha256": hashlib.sha256(b"VALUE = 1\n").hexdigest(),
+        })
+        assert read["status"] == "ok" and read["content"].replace("\r\n", "\n") == "VALUE = 1\n"
+        assert edit["status"] == "rejected"
+        assert target.read_text(encoding="utf-8") == "VALUE = 1\n"

@@ -16,7 +16,7 @@ from llm_incomplete_stream import host_internal_diag
 
 _LOG = logging.getLogger('my_agent.sidecar')
 _ROLES = {'main', 'parallel_chat', 'explore', 'implement', 'checker', 'project_worker',
-          'active_work_router', 'work_record', 'background'}
+          'active_work_router', 'work_record', 'diagnostic', 'background'}
 _ROUTES = {'completion', 'confirmed_json', 'confirmed_batch', 'confirmed_tools'}
 _EFFORTS = {'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'}
 _LABEL = re.compile(r'[a-zA-Z0-9_.:+/-]{1,100}', re.ASCII)
@@ -149,8 +149,26 @@ def incomplete_diagnostics_for_host(exc: BaseException) -> dict[str, object]:
     return host_internal_diag(diagnostics) if isinstance(diagnostics, dict) else {}
 
 
+def _prompt_metrics(payload, paths, model):
+    """Measure only system text at submission. Never log prompts, names or raw history."""
+    try:
+        import json
+        from loader import load_persona_prompt, saved_companion_name
+        system = '\n'.join(m['content'] for m in payload['messages']
+                           if isinstance(m, dict) and m.get('role') == 'system'
+                           and isinstance(m.get('content'), str))
+        persona = load_persona_prompt(paths.evolve)
+        name = saved_companion_name(paths.evolve)
+        marker = '[当前对话身份] 你的当前搭档昵称是 ' + json.dumps(name, ensure_ascii=False) + '。'
+        identity = ('match' if marker in system else 'mismatch') if name else 'unset'
+        return (f' system_chars={len(system)} persona_loaded={int(bool(persona) and persona in system)}'
+                f' nickname={identity} route_matches_prompt={int(("llm_model: " + model) in system.splitlines())}')
+    except Exception:
+        return ' prompt_metrics=unavailable'
+
+
 @contextmanager
-def trace_model_submission(client, entry, *, check_cancel, route='completion', payload=None):
+def trace_model_submission(client, entry, *, check_cancel, route='completion', payload=None, paths=None):
     """Log a submission at the HTTPX request hook, before entering the transport.
 
     A request started before cancellation can still be seen/finalized upstream.
@@ -177,6 +195,8 @@ def trace_model_submission(client, entry, *, check_cancel, route='completion', p
     def emit(phase, outcome='-'):
         duration = max(0, int((time.monotonic() - started_at) * 1000))
         incomplete_suffix = ''
+        if phase == 'started' and paths is not None and scope.role in {'main', 'parallel_chat'}:
+            incomplete_suffix = _prompt_metrics(payload, paths, model)
         if phase == 'finished' and outcome == 'stream_incomplete' and isinstance(incomplete_diagnostics, dict):
             incomplete_suffix = (
                 f' incomplete_reason={_log_value(incomplete_diagnostics.get("incomplete_reason"))}'

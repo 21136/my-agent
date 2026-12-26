@@ -15,6 +15,7 @@
 - 桌面/工作台：[DESKTOP](./DESKTOP.md) · [WORKBENCH-UI](./WORKBENCH-UI.md) · [会话线程](./PROJECT-THREADS.md)
 - 记忆（现行 + 草案）：[MEMORY](./MEMORY.md) · [按天日记记忆草案（未实现）](./DAY-JOURNAL-MEMORY.md)
 - Agent 与工具：[AGENT-HARNESS](./AGENT-HARNESS.md) · [ORCHESTRATION](./ORCHESTRATION.md) · [TOOLS](./TOOLS.md) · [TOOL-CATALOG](./TOOL-CATALOG.md) · [MCP 客户端](./MCP.md)
+- 自动错误现场保存与自主 LLM 调查：[ERROR-DIAGNOSTICS](./ERROR-DIAGNOSTICS.md)
 - 多项目 worker（实现存在，产品级端到端验收未完成）：[MULTI-PROJECT-ORCHESTRATION](./MULTI-PROJECT-ORCHESTRATION.md)（单主会话 · 按项目隔离派工）
 - 生命周期/长任务：[执行可观测](./EXEC-OBSERVABILITY.md) · [执行可靠性](./EXEC-RELIABILITY.md) · `agent-core/execution_lifecycle.py` · `agent-core/goal_runtime.py`
 - [F 盘 exFAT 自我改造自动模式](./SELF-EVOLUTION-AUTO-EXFAT.md)：普通开发 sandbox 显式启用，自动测试并提交到独立实验分支。

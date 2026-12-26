@@ -1,34 +1,78 @@
-# Merge current stable branch into experiment/sandbox inside the sandbox worktree.
 param(
     [string]$SandboxBranch = "experiment/sandbox"
 )
 
 $ErrorActionPreference = "Stop"
-$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $SandboxPath = Join-Path $RepoRoot ".worktrees\sandbox"
 
-Set-Location $RepoRoot
+function Invoke-Git([string]$Directory, [string[]]$Arguments) {
+    $output = & git -C $Directory @Arguments 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "git $($Arguments -join ' ') failed in '$Directory': $output"
+    }
+    return ($output | Out-String).Trim()
+}
 
-if (-not (Test-Path $SandboxPath)) {
+function Get-CanonicalDirectory([string]$Path) {
+    return (Resolve-Path -LiteralPath $Path).Path.TrimEnd('\', '/')
+}
+
+if (-not (Test-Path -LiteralPath $SandboxPath -PathType Container)) {
     Write-Host "[sync] Sandbox missing. Run init-sandbox.bat first." -ForegroundColor Red
     exit 1
 }
 
-$stableBranch = (& git rev-parse --abbrev-ref HEAD).Trim()
-$ahead = & git rev-list --count "$SandboxBranch..$stableBranch" 2>$null
-if ($LASTEXITCODE -ne 0) { $ahead = "?" }
-
-if ($ahead -eq "0") {
-    Write-Host "[sync] OK: sandbox branch already contains $stableBranch."
-    exit 0
-}
-
-Write-Host "[sync] Merging $stableBranch into $SandboxBranch at $SandboxPath ($ahead commits)..."
-Set-Location $SandboxPath
-& git merge $stableBranch -X theirs --no-edit -m "chore(sandbox): sync with $stableBranch after stable merge"
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "[sync] FAIL: resolve conflicts in .worktrees\sandbox then commit." -ForegroundColor Red
+try {
+    $stableRoot = Get-CanonicalDirectory (Invoke-Git $RepoRoot @('rev-parse', '--show-toplevel'))
+    $sandboxRoot = Get-CanonicalDirectory (Invoke-Git $SandboxPath @('rev-parse', '--show-toplevel'))
+    $stableBranch = Invoke-Git $stableRoot @('symbolic-ref', '--quiet', '--short', 'HEAD')
+    $actualSandboxBranch = Invoke-Git $sandboxRoot @('symbolic-ref', '--quiet', '--short', 'HEAD')
+    $stableCommon = Get-CanonicalDirectory (Invoke-Git $stableRoot @('rev-parse', '--path-format=absolute', '--git-common-dir'))
+    $sandboxCommon = Get-CanonicalDirectory (Invoke-Git $sandboxRoot @('rev-parse', '--path-format=absolute', '--git-common-dir'))
+} catch {
+    Write-Host "[sync] FAIL: cannot verify stable/sandbox Git identity: $_" -ForegroundColor Red
     exit 1
 }
 
-Write-Host "[sync] Done. Restart start-desktop.bat so 5174 picks up the synced tree."
+$expectedSandbox = [System.IO.Path]::GetFullPath($SandboxPath).TrimEnd('\', '/')
+if (-not [string]::Equals($sandboxRoot, $expectedSandbox, [System.StringComparison]::OrdinalIgnoreCase)) {
+    Write-Host "[sync] FAIL: sandbox path mismatch. Expected '$expectedSandbox', actual worktree is '$sandboxRoot'." -ForegroundColor Red
+    exit 1
+}
+if ($actualSandboxBranch -ne $SandboxBranch) {
+    Write-Host "[sync] FAIL: sandbox branch mismatch. Expected '$SandboxBranch', actual '$actualSandboxBranch'." -ForegroundColor Red
+    exit 1
+}
+if (-not [string]::Equals($stableCommon, $sandboxCommon, [System.StringComparison]::OrdinalIgnoreCase)) {
+    Write-Host "[sync] FAIL: stable and sandbox do not share a Git common repository ('$stableCommon' vs '$sandboxCommon')." -ForegroundColor Red
+    exit 1
+}
+
+$stableHead = Invoke-Git $stableRoot @('rev-parse', '--verify', 'HEAD')
+$sandboxHead = Invoke-Git $sandboxRoot @('rev-parse', '--verify', 'HEAD')
+$productPaths = @('agent-core', 'desktop', 'docs', 'protocol', 'scripts', 'evolve/tools', 'evolve/skills',
+    'evolve/tool-catalog', 'AGENTS.md', 'README.md', '.gitignore', 'start-desktop.bat', 'init-sandbox.bat',
+    'check-stable-before-sandbox-merge.bat', 'sync-sandbox-worktree.bat')
+foreach ($root in @($stableRoot, $sandboxRoot)) {
+    $changes = Invoke-Git $root (@('status', '--porcelain=v1', '--untracked-files=all', '--') + $productPaths)
+    if ($changes) {
+        Write-Host "[sync] BLOCKED: uncommitted product files in $root are NOT included in Git sync. No changes made." -ForegroundColor Yellow
+        Write-Host $changes
+        exit 2
+    }
+}
+$ahead = Invoke-Git $stableRoot @('rev-list', '--count', "$sandboxHead..$stableHead")
+if ($ahead -eq '0') {
+    Write-Host "[sync] OK: sandbox already contains stable commit $stableHead."
+    exit 0
+}
+
+Write-Host "[sync] Fast-forwarding stable branch '$stableBranch' ($stableHead) into sandbox '$SandboxBranch' at '$sandboxRoot' ($ahead commits)..."
+& git -C $sandboxRoot merge --ff-only $stableHead
+if ($LASTEXITCODE -ne 0) {
+    Write-Host '[sync] FAIL: sandbox is diverged or cannot fast-forward; no merge was created. Preserve both sides and resolve manually.' -ForegroundColor Red
+    exit 1
+}
+
+Write-Host '[sync] Done. Restart start-desktop.bat so 5174 picks up the synced tree.'

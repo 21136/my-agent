@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import json
 import sys
 import uuid
 from pathlib import Path
@@ -25,7 +26,11 @@ def test_background_result_has_original_identity_and_no_preview(tmp_path, monkey
     async def fake_run(*args, **kwargs): return candidate
     monkeypatch.setattr(server,'_run_line',fake_run)
     monkeypatch.setattr(llm_client,'LLMClient',lambda **kwargs: object())
-    monkeypatch.setattr(server,'_execute_post_turn_candidate',lambda *args:SimpleNamespace(status=status,message='private preview'))
+    monkeypatch.setattr(server,'_execute_post_turn_candidate',lambda *args:SimpleNamespace(
+        status=status, message='private preview',
+        failure_stage='storage_identity_verification' if status == 'storage_uncertain' else None,
+        diagnostic_error=RuntimeError('private storage details') if status == 'storage_uncertain' else None,
+    ))
     async def run():
         await handler._handle_incoming({'type':'user.message','text':'private preview','request_id':request},repl,bridge)
         await asyncio.gather(*list(bridge._post_turn_tasks))
@@ -39,6 +44,14 @@ def test_background_result_has_original_identity_and_no_preview(tmp_path, monkey
     if status == 'stale_context': assert '快照' in result['message']
     if status == 'request_conflict': assert '请求编号' in result['message']
     if status == 'unavailable': assert '无法安全校验' in result['message']
+    if status == 'storage_uncertain':
+        assert result['failure_stage']=='storage_identity_verification'
+        assert 'private storage details' not in json.dumps(result,ensure_ascii=False)
+        from error_diagnostics import DiagnosticStore
+        diagnostic=DiagnosticStore(session).read(result['diagnostic_id'])
+        assert diagnostic['event']['failure_stage']=='storage_identity_verification'
+        assert diagnostic['exception']['type']=='RuntimeError'
+        assert 'private storage details' in diagnostic['exception']['message']
     if status == 'unknown-private-status': assert result['outcome'] == 'uncertain'
 
 

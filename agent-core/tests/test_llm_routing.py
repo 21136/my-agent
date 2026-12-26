@@ -70,7 +70,7 @@ class LlmRoutingTests(unittest.TestCase):
         # A registered model is valid for the main session, but that does not
         # make it an explicit subagent preference.
         meta = SessionMeta(execution_model="0x567-pro", llm_model="0x567-pro")
-        for role in ("explore", "checker", "deliverable_review", "topic_routing"):
+        for role in ("explore", "checker", "deliverable_review", "topic_routing", "diagnostic"):
             with self.subTest(role=role):
                 self.assertEqual(
                     resolve_model_id_for_role(role, meta, paths=self.paths),
@@ -134,7 +134,7 @@ class LlmRoutingTests(unittest.TestCase):
             "type": "llm_role_models.set", "role": "subagent", "model": "0x567-pro",
         })
         meta = SessionMeta(execution_model="0x567-flash", llm_model="0x567-flash")
-        for role in ("explore", "checker", "deliverable_review", "topic_routing"):
+        for role in ("explore", "checker", "deliverable_review", "topic_routing", "diagnostic"):
             with self.subTest(role=role):
                 self.assertEqual(
                     resolve_model_id_for_role(role, meta, paths=self.paths),

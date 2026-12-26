@@ -22,6 +22,16 @@ class DialogueRecallResult:
     answer: str
 
 
+def is_standalone_recap(text: str) -> bool:
+    """Only a complete recap question, never a topic reference or compound task."""
+    return re.fullmatch(
+        r"(?:请)?(?:回顾一下|总结一下|找回)?(?:我们)?(?:刚才|刚刚|上一轮|上轮|前面)(?:我们|咱们|你|我)?(?:的)?"
+        r"(?:(?:说|聊|讨论|提到)(?:了|过)?(?:什么|啥|哪些内容)|(?:聊|说|讨论)到哪(?:里|儿)?了?|"
+        r"(?:结论|决定|内容|结果|重点)是(?:什么|啥|哪些))[？?。]?",
+        text.strip(),
+    ) is not None
+
+
 def is_explicit_dialogue_recall(text: str) -> bool:
     """Recognize only requests to retrieve prior dialogue; matching is left to Luna."""
     if type(text) is not str or not text.strip():

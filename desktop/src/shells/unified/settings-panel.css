@@ -204,3 +204,21 @@ html[data-theme] .unified-shell[data-perspective="project"][data-rail="settings"
   .settings-pane .settings-mcp-service { align-items: flex-start; flex-direction: column; }
   .settings-pane .settings-mcp-service button { align-self: flex-start; }
 }
+
+/* Chat appearance preferences: controls live in Settings, effects stay scoped to chat. */
+.settings-chat-appearance { display: grid; gap: 12px; }
+.settings-pane .settings-appearance-range,
+.settings-pane .settings-appearance-toggle { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+.settings-pane .settings-appearance-range > span,
+.settings-pane .settings-appearance-toggle > span { display: grid; gap: 4px; }
+.settings-pane .settings-appearance-range strong,
+.settings-pane .settings-appearance-toggle strong { font-size: 13px; font-weight: 550; }
+.settings-pane .settings-appearance-range small,
+.settings-pane .settings-appearance-toggle small { color: var(--ma-text-muted); font-size: 11px; }
+.settings-pane .settings-appearance-range output { min-width: 3.5em; color: var(--ma-accent); text-align: right; font-variant-numeric: tabular-nums; }
+.settings-pane .settings-chat-appearance input[type="range"] { width: 100%; accent-color: var(--ma-accent); }
+.settings-pane .settings-appearance-toggle input { width: 18px; height: 18px; accent-color: var(--ma-accent); }
+@media (max-width: 720px) {
+  .settings-pane .settings-appearance-range,
+  .settings-pane .settings-appearance-toggle { align-items: flex-start; }
+}

@@ -77,7 +77,7 @@ export function formatDualLaneStrip(status: Record<string, unknown> | undefined)
   const blockers = [...syncBlockers, ...usefulFatal.filter((b) => !syncBlockers.includes(b))];
   const stableHead = shortHead(status.stableHead);
   const sandboxHead = shortHead(status.sandboxHead);
-  const aligned = !blockers.length
+  const aligned = stableDirtyCount === 0 && !blockers.length
     && sandboxDirtyCount === 0
     && !(status.needsSandboxSync === true && stableAheadNum > 0)
     && !(commitsAheadNum > 0);
@@ -103,6 +103,11 @@ export function formatDualLaneStrip(status: Record<string, unknown> | undefined)
   }
 
   if (stableDirtyCount > 0) {
+    if (!stableAheadNum && !commitsAheadNum) {
+      hint = "提交号相同，稳定区仍有未提交文件。";
+      sandboxStatus = `同一提交 · ${sandboxHead}`;
+      sandboxTone = "warn";
+    }
     stableStatus = `有未提交 ${stableDirtyCount} · ${stableHead}`;
     stableTone = "warn";
   }

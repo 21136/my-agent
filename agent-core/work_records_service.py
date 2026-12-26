@@ -94,6 +94,10 @@ class WorkRecordCaptureResult:
     requirement_id: str | None = None
     prepared_capture: PreparedWorkRecordCapture | None = field(default=None, repr=False)
     candidate: WorkRecordRecognitionCandidate | None = field(default=None, repr=False)
+    # A bounded internal phase label for post-turn diagnostics. Never put raw
+    # exceptions, paths, or model output in this field.
+    failure_stage: str | None = field(default=None, repr=False)
+    diagnostic_error: BaseException | None = field(default=None, repr=False, compare=False)
 
 
 Confirm = Callable[[str], tuple[str, str]]
@@ -281,8 +285,12 @@ class WorkRecordCaptureService:
             decision = authorized(text, view)
             if not self._snapshot_unchanged(session, snapshot):
                 return WorkRecordCaptureResult("stale_context", "外发期间会话绑定或记录快照已变化；候选作废，未写入。")
-        except Exception:
-            return WorkRecordCaptureResult("uncertain", "分类或会话校验未能安全完成；未写入记录。")
+        except Exception as exc:
+            return WorkRecordCaptureResult(
+                "uncertain", "分类或会话校验未能安全完成；未写入记录。",
+                failure_stage="recognition_or_session_validation",
+                diagnostic_error=exc,
+            )
         if not isinstance(decision, dict) or decision.get("action") != "record":
             return WorkRecordCaptureResult("not_recorded", "本次没有得到唯一、明确的工作记录候选；未写入。")
 
@@ -290,7 +298,10 @@ class WorkRecordCaptureService:
         target_item = None
         if target_item_id is not None:
             if not isinstance(target_item_id, str):
-                return WorkRecordCaptureResult("uncertain", "候选目标无效；未写入记录。")
+                return WorkRecordCaptureResult(
+                    "uncertain", "候选目标无效；未写入记录。",
+                    failure_stage="recognition_output_validation",
+                )
             target_item = next((item for item in items if item.get("item_id") == target_item_id), None)
             target_scope = target_item.get("scope") if target_item else None
             requested_scope = decision.get("scope")
@@ -303,7 +314,10 @@ class WorkRecordCaptureService:
                 and target_scope.get("project_id") == requested_scope.get("project_id")
             )
             if target_item is None or not same_scope:
-                return WorkRecordCaptureResult("uncertain", "候选目标不属于当前会话或范围不匹配；未写入记录。")
+                return WorkRecordCaptureResult(
+                    "uncertain", "候选目标不属于当前会话或范围不匹配；未写入记录。",
+                    failure_stage="recognition_output_validation",
+                )
             if self._write_policy == "create_only":
                 return WorkRecordCaptureResult("append_not_allowed", "本次授权策略只允许新建；候选要求指向已有事项，未写入。")
         title = decision.get("title")
@@ -311,7 +325,10 @@ class WorkRecordCaptureService:
         scope = decision.get("scope")
         if (not isinstance(title, str) or not title.strip() or not isinstance(requirement, str)
                 or not requirement.strip() or not isinstance(scope, dict)):
-            return WorkRecordCaptureResult("uncertain", "候选字段无效；未写入记录。")
+            return WorkRecordCaptureResult(
+                "uncertain", "候选字段无效；未写入记录。",
+                failure_stage="recognition_output_validation",
+            )
 
         candidate = WorkRecordRecognitionCandidate(
             _session=session, _request_id=request_id, _idempotency_key=idempotency_key,
@@ -435,11 +452,16 @@ class WorkRecordCaptureService:
                 return WorkRecordCaptureResult(
                     "storage_uncertain",
                     "写入操作返回缺少已保存要求的身份；请核对当前会话记录与备份。",
+                    failure_stage="storage_identity_verification",
                 )
         except WorkRecordConflict:
             return WorkRecordCaptureResult("stale_context", "记录快照在原子提交前已变化；本次候选未提交。")
-        except Exception:
-            return WorkRecordCaptureResult("storage_uncertain", "记录保存未能确认成功；请核对当前会话记录与备份，不要据此认定未写入。")
+        except Exception as exc:
+            return WorkRecordCaptureResult(
+                "storage_uncertain", "记录保存未能确认成功；请核对当前会话记录与备份，不要据此认定未写入。",
+                failure_stage="storage_commit_unconfirmed",
+                diagnostic_error=exc,
+            )
         if not committed:
             return WorkRecordCaptureResult(
                 "already_recorded", "本条消息此前已记录；本次未再次写入。", item_id, requirement_id
@@ -621,13 +643,20 @@ class WorkRecordCaptureService:
                     requirement_id = requirement_row.get('requirement_id') if isinstance(requirement_row, dict) else None
                     item_id = prepared.target_item_id
                 if not isinstance(requirement_id, str) or not requirement_id or not isinstance(item_id, str) or not item_id:
-                    return WorkRecordCaptureResult("storage_uncertain", "终态事项已提交，身份无法确认；请核对记录。")
+                    return WorkRecordCaptureResult(
+                        "storage_uncertain", "终态事项已提交，身份无法确认；请核对记录。",
+                        failure_stage="terminal_commit_identity_verification",
+                    )
                 prepared._state.item_id = item_id
                 prepared._state.requirement_id = requirement_id
         except WorkRecordConflict:
             return WorkRecordCaptureResult("stale_context", "\u56de\u5408\u5feb\u7167\u6216\u5e42\u7b49\u8eab\u4efd\u51b2\u7a81\uff1b\u672a\u5199\u5165\u65b0\u4e8b\u9879\u3002")
-        except Exception:
-            return WorkRecordCaptureResult("storage_uncertain", "\u539f\u5b50\u63d0\u4ea4\u65e0\u6cd5\u786e\u8ba4\uff1b\u8bf7\u6838\u5bf9\u5f53\u524d\u4f1a\u8bdd\u8bb0\u5f55\uff0c\u4e0d\u8981\u91cd\u8bd5\u3002")
+        except Exception as exc:
+            return WorkRecordCaptureResult(
+                "storage_uncertain", "\u539f\u5b50\u63d0\u4ea4\u65e0\u6cd5\u786e\u8ba4\uff1b\u8bf7\u6838\u5bf9\u5f53\u524d\u4f1a\u8bdd\u8bb0\u5f55\uff0c\u4e0d\u8981\u91cd\u8bd5\u3002",
+                failure_stage="terminal_atomic_commit_unconfirmed",
+                diagnostic_error=exc,
+            )
         if not committed:
             return WorkRecordCaptureResult(
                 "already_recorded", "\u672c\u6761\u6d88\u606f\u7684\u5de5\u4f5c\u8bb0\u5f55\u5df2\u63d0\u4ea4\uff0c\u672a\u91cd\u590d\u5199\u5165\u3002",

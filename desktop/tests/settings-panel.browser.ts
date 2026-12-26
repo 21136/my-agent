@@ -1,6 +1,6 @@
 import { readChatFontSize, readTheme, writeChatFontSize, writeTheme } from '../src/settings';
 /** Isolated real-shell regression suite; transport hooks are synthetic, never live. */
-export function runSettingsPanelBrowserTests(root: HTMLElement, runtimeUpdate: () => void, calls: string[]): string[] {
+export function runSettingsPanelBrowserTests(root: HTMLElement, runtimeUpdate: () => void, calls: string[], emitProfile: (event: {type: "companion.profile"; partner_name: string; saved: boolean}) => void): string[] {
   const results: string[] = [];
   const check = (ok: unknown, label: string): void => { if (!ok) throw Error(label); results.push(label); };
   const click = (selector: string): void => { const el=root.querySelector<HTMLButtonElement>(selector); if(!el)throw Error('missing '+selector);el.click(); };
@@ -40,7 +40,9 @@ export function runSettingsPanelBrowserTests(root: HTMLElement, runtimeUpdate: (
   click('[data-settings-section="models"]');click('[data-settings-section="companion"]');
   check(stage.querySelector<HTMLInputElement>('#settings-partner-name-input')!.value==='搭档测试','切换分类保留未保存昵称');
   stage.querySelector<HTMLFormElement>('form')!.requestSubmit();
-  check(localStorage.getItem('partner_name')==='搭档测试' && stage.textContent!.includes('昵称已保存'),'昵称提交真实保存并反馈');
+  check(localStorage.getItem('partner_name')===savedName && stage.textContent!.includes('等待服务端确认'),'回执前不覆盖本地昵称');
+  emitProfile({type:'companion.profile',partner_name:'搭档测试',saved:true});
+  check(localStorage.getItem('partner_name')==='搭档测试' && stage.textContent!.includes('昵称已由服务端保存'),'保存回执更新昵称与反馈');
   click('[data-settings-section="models"]');
   click('[data-action="settings-open-model-keys"]');
   const model=document.querySelector<HTMLElement>('[aria-labelledby="model-keys-title"]')!;

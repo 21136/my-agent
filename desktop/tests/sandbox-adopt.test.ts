@@ -373,3 +373,15 @@ test("syncSandboxWithStable refuses dirty sandbox and lists blockers", async () 
   assert.equal(git(f.sandbox, "rev-parse", "HEAD"), before);
   assert.ok((result.blockers && result.blockers.length) || (result.detail && result.detail.length));
 });
+
+test("equal commits cannot hide unsynced local product files", async () => {
+  const f = fixture();
+  put(f.root, "desktop/main.txt", "local work\n");
+  put(f.root, "agent-core/new.py", "new source\n");
+  const result = await f.service.syncSandboxWithStable({ allowTheirsMerge: true });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /未提交/);
+  assert.match(result.message, /agent-core\/new.py/);
+  assert.equal(readFileSync(path.join(f.sandbox, "desktop/main.txt"), "utf8"), "base\n");
+  assert.equal(existsSync(path.join(f.sandbox, "agent-core/new.py")), false);
+});

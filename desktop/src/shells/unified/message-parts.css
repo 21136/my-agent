@@ -1,0 +1,55 @@
+/* Only content owns a surface. Turn wrappers retain layout, identity and event hooks. */
+html[data-theme] .unified-shell[data-perspective="project"][data-main-focus="chat"] #unified-chat :is(.unified-turn-assistant:has(> .unified-turn-body > .msg-parts), .unified-turn-user .unified-turn-body.msg-parts) {
+  background: none; border: 0; padding: 0; box-shadow: none; backdrop-filter: none; min-width: 0;
+}
+#unified-chat .unified-turn-assistant:has(.msg-parts)::before,
+#unified-chat .unified-turn-user .msg-parts::after { display: none; }
+#unified-chat .msg-parts, #unified-chat .msg-parts .history-user-body {
+  display: flex; flex-direction: column; gap: .48rem; align-items: flex-start; min-width: 0; max-width: 100%; white-space: normal;
+  --msg-fill: var(--ma-surface);
+}
+#unified-chat .unified-turn-user .msg-parts, #unified-chat .unified-turn-user .history-user-body {
+  align-items: flex-end; --msg-fill: color-mix(in srgb, var(--ma-surface) 89%, var(--ma-accent));
+}
+#unified-chat .unified-turn-user .msg-text { white-space: pre-wrap; border-radius: 17px 5px 17px 17px; }
+#unified-chat .msg-text, #unified-chat .msg-table, #unified-chat .msg-diagram,
+#unified-chat .history-attachment-chip, #unified-chat .unified-message-persistence,
+#unified-chat .unified-generated-image-caption, #unified-chat .unified-sys-line,
+#unified-chat .unified-tool-lines, #unified-chat .unified-thinking:not(:empty) {
+  box-sizing: border-box; min-width: 0; max-width: 100%; width: fit-content; overflow-wrap: anywhere;
+  padding: .54em 1em; color: var(--ma-text); border-radius: 5px 17px 17px 17px;
+  background: color-mix(in srgb, var(--msg-fill, var(--ma-surface)) calc(var(--chat-bubble-opacity, .93) * 100%), transparent);
+  backdrop-filter: blur(var(--chat-bubble-blur, 10px)); box-shadow: 0 2px 9px rgb(22 22 51 / 7%);
+}
+#unified-chat .msg-text.msg-reading, #unified-chat .msg-table, #unified-chat .msg-diagram {
+  padding: .9em 1.2em; line-height: 1.82; border-radius: 13px;
+  background: color-mix(in srgb, var(--msg-fill) max(96%, calc(var(--chat-bubble-opacity, .93) * 100%)), transparent);
+}
+#unified-chat .msg-text > :first-child, #unified-chat .msg-text .unified-reading-prose > :first-child { margin-top: 0; }
+#unified-chat .msg-text > :last-child, #unified-chat .msg-text .unified-reading-prose > :last-child { margin-bottom: 0; }
+#unified-chat .msg-text :not(pre) > code, #unified-chat .msg-text > code { color:var(--nt-inline-code-fg); background:var(--nt-inline-code-bg); padding:.1em .36em; border-radius:5px; font-family:var(--ma-mono); }
+#unified-chat .msg-emoji, #unified-chat .msg-emoji > p { margin: 0; padding: 0; max-width:100%; font-size:clamp(2rem, 2.6vw, 2.85rem); line-height:1.35; overflow-wrap:anywhere; }
+#unified-chat .msg-emoji { filter:drop-shadow(0 2px 3px rgb(22 18 49 / 24%)); }
+#unified-chat .msg-media, #unified-chat .msg-media p { max-width:100%; margin:0; }
+#unified-chat .msg-parts img, #unified-chat .unified-generated-image { display:block; max-width:100%; max-height:50vh; border:0; border-radius:12px; background:transparent; box-shadow:none; filter:drop-shadow(0 3px 5px rgb(16 15 48 / 14%)); }
+#unified-chat .msg-media img[src^="data:image/"] { cursor:zoom-in; }
+#unified-chat .msg-table { overflow-x:auto; padding:.35em; margin:0; }
+#unified-chat .msg-table table { margin:0; min-width: min-content; width:max-content; max-width:none; }
+#unified-chat .msg-table :is(th,td) { padding:.48em .85em; border:1px solid var(--ma-border); max-width:32rem; }
+#unified-chat .msg-diagram { overflow:auto; }
+#unified-chat .msg-code { display:block; width:fit-content; min-width:min(20rem,100%); max-width:100%; background:#191b2b; color:#edf1ff; border-radius:12px; overflow:hidden; text-align:left; }
+#unified-chat .msg-code-head { display:flex; justify-content:space-between; align-items:center; gap:1rem; padding:.4rem .8rem; background:#282c40; color:#d1d7f1; font-size:.8rem; }
+#unified-chat .msg-code-head::before {content:attr(data-language);font-family:var(--ma-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#unified-chat .msg-code-copy { background:transparent; color:inherit; font:inherit; border:0; border-radius:5px; padding:.17em .45em; cursor:pointer; flex:none; }
+#unified-chat .msg-code-copy::before { content:attr(aria-label); }
+#unified-chat .msg-code-copy:hover { background:#434862;color:white; }
+#unified-chat .msg-code pre { box-sizing:border-box; margin:0; padding:.85rem 1rem; overflow:auto; white-space:pre; border:0; border-radius:0; background:#191b2b; color:#edf1ff; }
+#unified-chat .msg-code pre code { display:block; padding:0; white-space:pre; overflow:visible; overflow-wrap:normal; background:transparent; color:inherit; font-family:var(--ma-mono); }
+#unified-chat .msg-code :is(.hljs-keyword,.hljs-selector-tag,.hljs-literal) {color:#ff95ba}
+#unified-chat .msg-code :is(.hljs-title,.hljs-built_in,.hljs-number,.hljs-type) {color:#9ccaff}
+#unified-chat .msg-code :is(.hljs-string,.hljs-regexp,.hljs-addition) {color:#9fe6ce}
+#unified-chat .msg-code :is(.hljs-comment,.hljs-quote) {color:#a8b2cb}
+#unified-chat .unified-sys-line {margin:.5rem auto; border-radius:14px; padding:.26em .9em; font-size:.85em; text-align:center; }
+#unified-chat :is(.unified-tool-lines,.unified-thinking,.history-attachment-chip,.unified-generated-image-caption,.unified-message-persistence) { border-radius:10px; padding:.35em .75em; }
+#unified-chat .history-attachments {justify-content:flex-end; margin:0; max-width:100%;}
+#unified-chat .history-attachment-chip { border:1px solid var(--ma-border); }

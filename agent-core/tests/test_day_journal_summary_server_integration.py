@@ -15,7 +15,6 @@ if str(_CORE) not in sys.path:
 
 import server
 from day_journal import DayJournal
-from file_stage import FileStageStore
 from paths import AgentPaths
 from session import Session, SessionMeta
 from work_records import WorkRecordStore
@@ -42,13 +41,7 @@ def _synthetic_session(tmp_path):
 
 
 def _bare_handler(paths, journal):
-    """Initialize the fields __init__ normally provides to _dispatch fixtures."""
-    handler = server.WsSessionHandler.__new__(server.WsSessionHandler)
-    handler.paths = paths
-    handler.managed_readonly_context = None
-    handler._file_stage = FileStageStore()
-    handler.project_boundary_journal = journal
-    return handler
+    return server.WsSessionHandler(paths, project_boundary_journal=journal)
 
 
 class _Bridge:

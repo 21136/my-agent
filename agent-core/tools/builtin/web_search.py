@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -16,6 +17,8 @@ _AGENT_CORE = Path(__file__).resolve().parents[2]
 if str(_AGENT_CORE) not in sys.path:
     sys.path.insert(0, str(_AGENT_CORE))
 
+from paths import AgentPaths
+from web_search_preferences import SearchPreferenceError, load_provider
 from tools.http_client import make_httpx_client
 from tools.schema import ToolErrorCode, ToolResult, tool_fail, tool_ok, to_json
 
@@ -37,8 +40,7 @@ class WebSearchConfig:
 
 
 def run(arguments: dict[str, Any], *, paths: Any | None = None) -> ToolResult:
-    """Search the web via DeepSeek (default) or Brave."""
-    _ = paths
+    """Resolve the saved provider on every call, including in an existing session."""
     started = time.perf_counter()
 
     query = arguments.get("query")
@@ -50,14 +52,15 @@ def run(arguments: dict[str, Any], *, paths: Any | None = None) -> ToolResult:
         return _fail("max_results must be a positive integer", ToolErrorCode.VALIDATION_ERROR, started)
     max_results = min(max_results, HARD_MAX_RESULTS)
 
-    config = _load_config()
     try:
-        if config.provider == "brave":
+        paths = paths or AgentPaths.discover()
+        config = _load_config(paths)
+        if config.provider == "0x567":
+            results = _search_ox567(query.strip(), max_results=max_results, config=config, paths=paths)
+        elif config.provider == "brave":
             results = _search_brave(query.strip(), max_results=max_results, config=config)
-            provider = "brave"
         else:
             results = _search_deepseek(query.strip(), max_results=max_results, config=config)
-            provider = "deepseek"
     except _MissingApiKeyError as exc:
         return _fail(str(exc), ToolErrorCode.MISSING_API_KEY, started)
     except httpx.TimeoutException:
@@ -66,12 +69,12 @@ def run(arguments: dict[str, Any], *, paths: Any | None = None) -> ToolResult:
         return _fail(str(exc), ToolErrorCode.NETWORK_ERROR, started)
     except _WebSearchApiError as exc:
         return _fail(str(exc), ToolErrorCode.HTTP_ERROR, started, details=exc.details)
-    except _WebSearchError as exc:
+    except (SearchPreferenceError, _WebSearchError) as exc:
         return _fail(str(exc), ToolErrorCode.VALIDATION_ERROR, started)
 
     return tool_ok(
         TOOL_NAME,
-        {"results": results[:max_results], "provider": provider},
+        {"results": results[:max_results], "provider": config.provider},
         duration_ms=_elapsed_ms(started),
     )
 
@@ -90,10 +93,13 @@ class _WebSearchApiError(_WebSearchError):
         self.details = details
 
 
-def _load_config() -> WebSearchConfig:
-    provider = os.environ.get("WEB_SEARCH_PROVIDER", "deepseek").strip().lower()
-    if provider not in {"deepseek", "brave"}:
-        raise _WebSearchError(f"unsupported WEB_SEARCH_PROVIDER: {provider}")
+def _load_config(paths: AgentPaths | None = None) -> WebSearchConfig:
+    from llm_secrets import get_llm_secret
+    paths = paths or AgentPaths.discover()
+    provider = load_provider(paths)
+
+    def credential(name: str) -> str | None:
+        return os.environ.get(name, '').strip() or get_llm_secret(name, paths)
 
     timeout_raw = os.environ.get("WEB_SEARCH_TIMEOUT_SEC", "15")
     try:
@@ -103,8 +109,8 @@ def _load_config() -> WebSearchConfig:
 
     return WebSearchConfig(
         provider=provider,
-        llm_api_key=os.environ.get("LLM_API_KEY"),
-        brave_api_key=os.environ.get("BRAVE_SEARCH_API_KEY"),
+        llm_api_key=credential("LLM_API_KEY") if provider == "deepseek" else None,
+        brave_api_key=credential("BRAVE_SEARCH_API_KEY") if provider == "brave" else None,
         model=os.environ.get("WEB_SEARCH_MODEL", "deepseek-v4-flash"),
         anthropic_base_url=os.environ.get(
             "WEB_SEARCH_ANTHROPIC_BASE_URL",
@@ -112,6 +118,91 @@ def _load_config() -> WebSearchConfig:
         ).rstrip("/"),
         timeout_sec=timeout_sec,
     )
+
+
+def _response_items(response: httpx.Response) -> list[dict]:
+    # The gateway can stream item.done events with an empty final output array.
+    if 'text/event-stream' not in response.headers.get('content-type', ''):
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get('status') != 'completed':
+            raise _WebSearchApiError('0x567 搜索未完成。')
+        return payload.get('output') or []
+    items = []
+    for line in response.iter_lines():
+        if not line.startswith('data:'):
+            continue
+        data = line[5:].strip()
+        if not data or data == '[DONE]':
+            continue
+        event = json.loads(data)
+        if event.get('type') == 'response.output_item.done':
+            items.append(event['item'])
+        elif event.get('type') == 'response.completed':
+            return items or event['response'].get('output', [])
+        elif event.get('type') in {'error', 'response.failed', 'response.incomplete'}:
+            break
+    raise _WebSearchApiError('0x567 搜索流未正常结束。')
+
+
+def _ox567_results(items: list[dict], limit: int) -> list[dict[str, str]]:
+    sources = []
+    citations = []
+    searched = False
+    for item in items:
+        if item.get('type') == 'web_search_call' and item.get('status') == 'completed':
+            searched = True
+            sources.extend(item.get('action', {}).get('sources') or [])
+        elif item.get('type') == 'message':
+            for part in item.get('content', []):
+                for ref in part.get('annotations', []):
+                    if ref.get('type') == 'url_citation':
+                        citations.append(ref)
+    if not searched:
+        raise _WebSearchApiError('0x567 未返回已完成的联网搜索记录，不采用模型生成的链接。')
+    results = {}
+    for source in citations + sources:
+        url = source.get('url')
+        if not isinstance(url, str) or url in results:
+            continue
+        parsed = urlsplit(url)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username is not None:
+            continue
+        results[url] = {'url': url, 'title': str(source.get('title') or parsed.hostname),
+                        'snippet': str(source.get('snippet') or '')}
+        if len(results) >= limit:
+            break
+    return list(results.values())
+
+
+def _search_ox567(query: str, *, max_results: int, config: WebSearchConfig,
+                  paths: AgentPaths) -> list[dict[str, str]]:
+    from llm_models import get_registry
+    from llm_secrets import LlmSecretsError
+
+    try:
+        entry = get_registry(paths).get('0x567-flash')
+        if entry is None or entry.vendor != '0x567':
+            raise _WebSearchError('未找到 0x567-flash 搜索模型。')
+        key = entry.resolve_api_key(paths)
+    except (OSError, LlmSecretsError) as exc:
+        raise _WebSearchError('无法读取 0x567 配置。') from exc
+    if not key:
+        raise _MissingApiKeyError('0x567 搜索未配置 API 密钥。')
+    url = entry.chat_completions_url().removesuffix('/chat/completions') + '/responses'
+    body = {'model': entry.provider_model, 'input': f'Search the web and cite up to {max_results} sources: {query}',
+            'tools': [{'type': 'web_search'}], 'tool_choice': 'required',
+            'include': ['web_search_call.action.sources'], 'store': False, 'stream': True}
+    with make_httpx_client(timeout=config.timeout_sec) as client:
+        response = client.post(url, headers={'Authorization': f'Bearer {key}'}, json=body)
+        if response.status_code != 200:
+            raise _WebSearchApiError(f'0x567 搜索请求失败：HTTP {response.status_code}',
+                                     details={'provider': '0x567', 'status_code': response.status_code})
+        try:
+            return _ox567_results(_response_items(response), max_results)
+        except _WebSearchApiError:
+            raise
+        except (ValueError, AttributeError, KeyError, TypeError) as exc:
+            raise _WebSearchApiError('0x567 搜索响应格式无效。') from exc
 
 
 def _search_deepseek(query: str, *, max_results: int, config: WebSearchConfig) -> list[dict[str, str]]:
@@ -295,6 +386,14 @@ def _elapsed_ms(started: float) -> int:
 
 
 def _demo() -> None:
+    # The demo changes environment defaults and must never read a saved provider/key.
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        _demo_with_paths(AgentPaths(root, root / 'workspace', root / 'data', root / 'evolve'))
+
+
+def _demo_with_paths(paths: AgentPaths) -> None:
     cases: list[tuple[dict[str, Any], bool, str]] = [
         ({}, False, "missing query"),
         ({"query": "   "}, False, "blank query"),
@@ -311,19 +410,19 @@ def _demo() -> None:
 
     try:
         for arguments, should_ok, label in cases:
-            result = run(arguments)
+            result = run(arguments, paths=paths)
             if result.ok != should_ok:
                 print(f"[FAIL] {label}: expected ok={should_ok}, got {result.to_dict()}")
                 raise SystemExit(1)
             status = "ok" if result.ok else result.error.code if result.error else "?"
             print(f"[PASS] {label}: {status}")
 
-        missing = run({"query": "python"})
+        missing = run({"query": "python"}, paths=paths)
         assert not missing.ok and missing.error and missing.error.code == ToolErrorCode.MISSING_API_KEY
         print("[PASS] deepseek missing key")
 
         os.environ["WEB_SEARCH_PROVIDER"] = "brave"
-        missing_brave = run({"query": "python"})
+        missing_brave = run({"query": "python"}, paths=paths)
         assert (
             not missing_brave.ok
             and missing_brave.error
@@ -331,7 +430,7 @@ def _demo() -> None:
         )
         print("[PASS] brave missing key")
 
-        capped = run({"query": "python", "max_results": 99})
+        capped = run({"query": "python", "max_results": 99}, paths=paths)
         assert capped.error and capped.error.code == ToolErrorCode.MISSING_API_KEY
         print("[PASS] validation path before network")
 
@@ -374,7 +473,8 @@ def _demo() -> None:
 
         if previous_llm:
             os.environ["LLM_API_KEY"] = previous_llm
-            live = run({"query": "Python programming language", "max_results": 3})
+            os.environ["WEB_SEARCH_PROVIDER"] = "deepseek"
+            live = run({"query": "Python programming language", "max_results": 3}, paths=paths)
             if live.ok:
                 print(f"[PASS] live deepseek: {len(live.data['results'])} results")
                 print(to_json(live, indent=2)[:500] + "...")

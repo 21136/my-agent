@@ -83,6 +83,12 @@ class SelfEvolutionCandidateToolTests(unittest.TestCase):
         self.assertEqual(self.stable_file.read_text(encoding="utf-8"), "stable")
         self.assertNotIn(str(self.root), repr(edited))
 
+    def test_worker_cannot_write_stop_or_goal_control_modules(self) -> None:
+        for path in ("src/stop_control.py", "src/goal_checkpoint.py", "src/goal_acceptance.py"):
+            with self.assertRaises(PermissionError):
+                self.invoke("write_candidate_file", {"path": path, "content": "changed"})
+            self.assertFalse((self.root / path).exists())
+
     def test_whole_write_rejects_concurrent_same_size_content_change(self) -> None:
         target = self.existing
         original = target.read_bytes()

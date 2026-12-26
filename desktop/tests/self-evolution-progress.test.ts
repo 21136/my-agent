@@ -273,6 +273,11 @@ test("reviewed candidate content is bound to the pending session, attempt and sn
   assert.match(html, /\+&lt;script&gt;/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /截断/);
+  assert.match(html, /候选摘要 SHA-256/);
+  assert.match(html, /文件数/);
+  assert.match(html, /不完整/);
+  assert.match(mounted, /阶段与运行证据/);
+  assert.match(mounted, /当前快照，未提供完整阶段事件序列/);
   assert.match(html, /未提供|无法显示/);
   assert.equal(review.current({ ...base, snapshot_revision: 6 }), null);
 });
@@ -294,6 +299,8 @@ test("selected apply appears only for host-disclosed eligible paths and defaults
   assert.doesNotMatch(html, /checked/);
   assert.match(html, /实验区/);
   assert.match(html, /原生确认/);
+  const reviewMarkup = (await import("../src/shells/unified/self-evolution-progress.ts")).renderSelfEvolutionDiffReview(review.current(base));
+  assert.match(reviewMarkup, /宿主允许选择应用 1 个已审阅路径/);
 });
 
 test("apply capability fails closed when eligible paths are not a disclosed reviewed subset", async () => {

@@ -74,7 +74,7 @@ const DESTINATIONS = [
 function renderTopbarShortcuts(handlers: TopbarHandlers): string {
   if (!handlers.onSelectTool) return "";
   return `<nav class="unified-topbar-shortcuts" aria-label="主导航">${DESTINATIONS.map(([id, label]) =>
-    `<button type="button" class="unified-btn unified-btn-ghost unified-topbar-shortcut" id="unified-tool-${id}" ${id === "docs" ? `data-panel="docs"` : ""} aria-label="${label}">${label}</button>`
+    `<button type="button" class="unified-btn unified-btn-ghost unified-topbar-shortcut" id="unified-tool-${id}" ${id === "docs" ? `data-panel="docs"` : ""} aria-label="${label}">${id === "settings" ? `<svg class="unified-topbar-settings-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M9.7 2.8h4.6l.6 2.1a7.7 7.7 0 0 1 1.6.9l2.1-.6 2.3 4-1.5 1.5a7.2 7.2 0 0 1 0 1.8l1.5 1.5-2.3 4-2.1-.6a7.7 7.7 0 0 1-1.6.9l-.6 2.1H9.7l-.6-2.1a7.7 7.7 0 0 1-1.6-.9l-2.1.6-2.3-4 1.5-1.5a7.2 7.2 0 0 1 0-1.8l-1.5-1.5 2.3-4 2.1.6a7.7 7.7 0 0 1 1.6-.9l.6-2.1Z"/><circle cx="12" cy="11.6" r="3.1"/></svg><span class="unified-topbar-shortcut-label">${label}</span>` : label}</button>`
   ).join("")}</nav>`;
 }
 
@@ -107,15 +107,22 @@ export function renderTopbarV2(container: HTMLElement, state: TopbarState, handl
     ? `<button type="button" class="unified-btn unified-btn-ghost" id="unified-open-sessions" title="最近会话">会话${state.sessionCount ? ` ${state.sessionCount}` : ""}</button>`
     : "";
   const overview = state.currentWorkOverview;
+  const currentWorkCount = overview?.label.match(/(?:^|[\s·])([0-9]+)\s*$/)?.[1] ?? "";
   const currentWorkButton = overview?.visible
-    ? `<div class="unified-topbar-current-work-wrap"><button type="button" class="unified-btn unified-btn-ghost unified-topbar-current-work" id="unified-request-current-work" aria-controls="unified-current-work-popover" aria-expanded="${overview.open ? "true" : "false"}" title="在主界面展开或收起当前工作">${escapeHtml(overview.label)}</button></div>`
+    ? `<div class="unified-topbar-current-work-wrap"><button type="button" class="unified-btn unified-btn-ghost unified-topbar-current-work" id="unified-request-current-work" aria-controls="unified-current-work-popover" aria-expanded="${overview.open ? "true" : "false"}" title="${escapeHtml(overview.label === '✦' ? '查看动态与停止管理' : overview.label)}" aria-label="${overview.label === '✦' ? '查看动态与停止管理' : escapeHtml(overview.label)}"><svg class="unified-topbar-current-work-icon" viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" focusable="false"><path d="m12 2.8 2.7 5.48 6.05.88-4.38 4.27 1.03 6.03L12 16.61l-5.4 2.85 1.03-6.03L3.25 9.16l6.05-.88L12 2.8Z"/></svg>${currentWorkCount ? `<span class="unified-topbar-current-work-count" aria-hidden="true">${escapeHtml(currentWorkCount)}</span>` : ""}</button></div>`
     : "";
   const trailing = `<div class="unified-topbar-trailing">${currentWorkButton}${sessionsButton}</div>`;
-  const headerCtas = state.headerCtas.length
-    ? `<div class="unified-header-ctas">${state.headerCtas.map(item => `<button type="button" class="unified-btn${item.accent ? " unified-btn-accent" : ""} unified-header-cta" data-action="${escapeHtml(item.action)}">${escapeHtml(item.label)}</button>`).join("")}</div>`
+  const restartCta = state.headerCtas.find(item => item.action === "restart_today");
+  const visibleHeaderCtas = state.headerCtas.filter(item => item.action !== "restart_today");
+  const headerCtaButton = (item: HeaderNextStepAction) => `<button type="button" class="unified-btn${item.accent ? " unified-btn-accent" : ""} unified-header-cta" data-action="${escapeHtml(item.action)}">${escapeHtml(item.label)}</button>`;
+  const moreMenu = restartCta
+    ? `<details class="unified-topbar-more"><summary class="unified-btn unified-btn-ghost" aria-label="更多操作">更多</summary><div class="unified-topbar-more-panel">${headerCtaButton(restartCta)}</div></details>`
+    : "";
+  const headerCtas = visibleHeaderCtas.length || moreMenu
+    ? `<div class="unified-header-ctas">${visibleHeaderCtas.map(headerCtaButton).join("")}${moreMenu}</div>`
     : "";
 
-  if (proposal || (state.externalHandoffPendingCount ?? 0) > 0) {
+  if (!overview?.visible && (proposal || (state.externalHandoffPendingCount ?? 0) > 0)) {
     const proposalLabel = proposal ? (proposal.summary || proposal.proposal_id) : `外部交接：${state.externalHandoffPendingTitle || "继续审核"}`;
     const pendingCount = state.proposals.length + (state.externalHandoffPendingCount ?? 0);
     const context = `<span class="unified-topbar-context-text">${pendingCount} 条待处理 · ${escapeHtml(proposalLabel)}</span><button type="button" class="unified-btn unified-btn-accent unified-topbar-proposal-btn" id="unified-open-proposal">去处理</button>`;

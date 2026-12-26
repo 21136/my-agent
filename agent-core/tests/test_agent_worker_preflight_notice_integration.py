@@ -49,14 +49,13 @@ def test_severe_prestart_notice_is_immediate_project_bound_and_isolated(monkeypa
 
         bridge = WsBridge(emit=lambda _event: None, paths=paths, confirm_timeout=1)
 
-        def confirm(prompt, _allow_all=False):
-            if prompt.startswith("\u9879\u76ee worker \u8303\u56f4\u786e\u8ba4") and '"project_id":"project-beta"' in prompt:
-                return "n"
-            return "y"
-
-        bridge.confirm_fn = confirm
+        bridge.confirm_fn = lambda *_args: "y"
         repl = _build_repl(session, paths, bridge, work_record_controller_factory=lambda *_args: None)
         agent = repl.agent
+        # Batch scope/data disclosure is a separate mandatory permission gate;
+        # ordinary executor confirmation does not satisfy it.
+        authorization_confirmed = threading.Event()
+        agent.task_authorization_confirm_fn = lambda _preview: authorization_confirmed.set() or "y"
         run_id, epoch = str(uuid.uuid4()), 1
         agent.bind_project_worker_live_context(
             run_id, epoch,
@@ -109,13 +108,22 @@ def test_severe_prestart_notice_is_immediate_project_bound_and_isolated(monkeypa
         monkeypatch.setattr(agent.project_worker_host, "_llm_client_factory", no_model_factory)
         actual_run_many = agent.project_worker_host.run_many
         run_many_calls = {}
-
         def count_run_many(bound_session, requests, **kwargs):
             project = requests[0].project_id
             run_many_calls[project] = run_many_calls.get(project, 0) + 1
             return actual_run_many(bound_session, requests, **kwargs)
 
         agent.project_worker_host.run_many = count_run_many
+        actual_reserved = agent.project_worker_host._run_reserved
+        def block_beta_at_host_preflight(*args, **kwargs):
+            request, reservation = args[1], args[2]
+            if request.project_id == "project-beta":
+                return host_module._host_failure(
+                    args[0], request, "parent_write_scope_excludes_project",
+                    reservation=reservation,
+                )
+            return actual_reserved(*args, **kwargs)
+        agent.project_worker_host._run_reserved = block_beta_at_host_preflight
 
         def dispatch():
             return agent._dispatch_project_workers_tool({"workers": [
@@ -143,14 +151,14 @@ def test_severe_prestart_notice_is_immediate_project_bound_and_isolated(monkeypa
         rows = result.data["workers"]
         by_project = {row["project_id"]: row for row in rows}
         assert by_project["project-alpha"]["error_code"] == "worker_dispatch_submit_failed"
-        assert by_project["project-beta"]["error_code"] == "scope_denied"
+        assert by_project["project-beta"]["error_code"] == "parent_write_scope_excludes_project"
         assert by_project["project-gamma"]["error_code"] == "llm_client_unavailable"
         notices = [event for event in turn_events if event.get("type") == "turn.notice"]
         assert len(notices) == 1
         assert notices[0]["text"] == "\u9879\u76ee\u300cproject-alpha\u300d\uff1a\u5f53\u524d worker \u4efb\u52a1\u672a\u80fd\u63d0\u4ea4\uff0c\u6682\u65f6\u65e0\u6cd5\u5f00\u59cb\u5904\u7406\u3002"
         assert all(value not in notices[0]["text"] for value in (
             str(paths.agent_root), "worker_dispatch_submit_failed", "worker_run_id",
-            "reservation_id", "worker_run_id", "project-beta", "project-gamma",
+            "reservation_id", "project-beta", "project-gamma",
         ))
         from work_records import WorkRecordStore
         records = WorkRecordStore(session).list_items()
@@ -181,6 +189,11 @@ def test_project_binding_failure_with_unavailable_name_emits_safe_fallback(monke
         bridge.confirm_fn = lambda *_args: "y"
         repl = _build_repl(session, paths, bridge, work_record_controller_factory=lambda *_args: None)
         agent = repl.agent
+        # Batch scope/data disclosure is a separate mandatory permission gate;
+        # ordinary executor confirmation does not satisfy it.
+        authorization_confirmed = threading.Event()
+        worker_dispatch_started = threading.Event()
+        agent.task_authorization_confirm_fn = lambda _preview: authorization_confirmed.set() or "y"
         run_id, epoch = str(uuid.uuid4()), 1
         agent.bind_project_worker_live_context(
             run_id, epoch,
@@ -191,18 +204,23 @@ def test_project_binding_failure_with_unavailable_name_emits_safe_fallback(monke
         events = []
         agent.on_turn_event = events.append
         resolver = host_module._resolve_bound_project
-        calls = 0
+        display_snapshot_attempted = False
 
-        def unavailable_after_preflight(bound_paths, bound_project_id):
-            nonlocal calls
-            calls += 1
-            # Agent display-name snapshot fails; host batch preflight succeeds;
-            # the worker host then owns and reports the binding failure.
-            if calls in (1, 3):
-                raise OSError("synthetic binding unavailable")
+        def unavailable_after_authorized_dispatch(bound_paths, bound_project_id):
+            nonlocal display_snapshot_attempted
+            if not display_snapshot_attempted:
+                display_snapshot_attempted = True  # no display name is available for this notice
+                raise OSError("synthetic display-name lookup unavailable")
+            if authorization_confirmed.is_set() and worker_dispatch_started.is_set():
+                raise OSError("synthetic binding unavailable after dispatch admission")
             return resolver(bound_paths, bound_project_id)
 
-        monkeypatch.setattr(host_module, "_resolve_bound_project", unavailable_after_preflight)
+        monkeypatch.setattr(host_module, "_resolve_bound_project", unavailable_after_authorized_dispatch)
+        actual_reserved = agent.project_worker_host._run_reserved
+        def enter_reserved(*args, **kwargs):
+            worker_dispatch_started.set()
+            return actual_reserved(*args, **kwargs)
+        agent.project_worker_host._run_reserved = enter_reserved
         monkeypatch.setattr(
             agent.project_worker_host, "_llm_client_factory",
             lambda: pytest.fail("a host binding preflight failure must not construct a model client"),

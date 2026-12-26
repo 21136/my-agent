@@ -201,7 +201,7 @@ export function isEnglishStatusFragment(text: string): boolean {
   if (ENGLISH_STATUS_LEAD.test(core)) return true;
   if (
     core.length <= 200 &&
-    /\b[A-Za-z]+ing\b/.test(core) &&
+    /^[A-Za-z]+ing\b/.test(core) &&
     latinLetterRatio(core) >= 0.75 &&
     !/[.!?]\s+[a-z]/.test(core)
   ) {

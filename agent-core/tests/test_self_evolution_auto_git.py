@@ -14,6 +14,7 @@ if str(_AGENT_CORE) not in sys.path:
     sys.path.insert(0, str(_AGENT_CORE))
 
 from self_evolution_auto_git import GitExperiment
+from self_evolution_protection import ProtectedEvolutionPath
 
 
 GIT_ENV = {
@@ -334,3 +335,16 @@ def test_publish_no_deref_option_contains_control_ref_race(clone: Path, monkeypa
     assert injected
     assert git(clone, "rev-parse", "refs/heads/protected") == base
     assert git(clone, "rev-parse", "refs/heads/experiment-base") == base
+
+
+def test_publish_rejects_goal_and_stop_control_files(clone: Path) -> None:
+    for protected in ("goal_checkpoint.py", "goal_acceptance.py", "stop_control.py"):
+        target = clone / "agent-core" / protected
+        target.write_text("VALUE = 1\n", encoding="utf-8")
+        git(clone, "add", f"agent-core/{protected}")
+        git(clone, "commit", "-m", f"fixture {protected}")
+        repo = open_repo(clone, clone.parent)
+        base = repo.head()
+        tree = repo.prepare(base, {f"agent-core/{protected}": "VALUE = 2\n"})
+        with pytest.raises(ProtectedEvolutionPath, match="blocked"):
+            repo.publish(base, tree, "must not publish protected control")

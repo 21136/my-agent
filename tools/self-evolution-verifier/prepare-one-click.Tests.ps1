@@ -24,7 +24,9 @@ Describe 'prepare-one-click trusted path and repeat policy checks' {
     }
 
     It 'rejects a relative stable root before touching prerequisites' {
-        { Resolve-OneClickPaths -StableRoot '.\relative' } | Should Throw
+        $caught = $false
+        try { Resolve-OneClickPaths -StableRoot '.\relative' } catch { $caught = $true }
+        $caught | Should Be $true
     }
 
     It 'accepts an existing policy only when model, target, and image are exactly pinned' {
@@ -42,6 +44,23 @@ Describe 'prepare-one-click trusted path and repeat policy checks' {
     It 'rejects a policy that uses an alias instead of the exact registry ID' {
         $target = Join-Path (Split-Path $global:oneClickFixture -Parent) 'my-agent-auto-target'
         $policy = '{"schema":"self-evolution-auto.v1","target_root":"' + $target.Replace('\','\\') + '","model_id":"0x567","test_image":"sha256:' + ('a' * 64) + '","editable_files":["agent-core/execution_lifecycle.py"],"verification_files":["agent-core/execution_lifecycle.py","agent-core/tests/test_execution_lifecycle.py"],"tests":["agent-core/tests/test_execution_lifecycle.py"],"max_attempts":3,"test_timeout_sec":90}'
-        { Test-OneClickPolicyContent -Content $policy -ExpectedTarget $target -ExpectedImage ('sha256:' + ('a' * 64)) } | Should Throw
+        $caught = $false
+        try { Test-OneClickPolicyContent -Content $policy -ExpectedTarget $target -ExpectedImage ('sha256:' + ('a' * 64)) } catch { $caught = $true }
+        $caught | Should Be $true
+    }
+    It 'accepts the full multi-module profile but rejects extra editable files' {
+        $target = Join-Path (Split-Path $global:oneClickFixture -Parent) 'my-agent-auto-target'
+        $image = 'sha256:' + ('a' * 64)
+        $scope = Get-ExperimentScope MultiModule
+        $data = [ordered]@{
+            schema='self-evolution-auto.v1'; target_root=$target; model_id='0x567-flash'; test_image=$image
+            editable_files=$scope.Editable; verification_files=$scope.Verification; tests=$scope.Tests
+            max_attempts=3; test_timeout_sec=90
+        }
+        (Test-OneClickPolicyContent ($data | ConvertTo-Json -Depth 4) $target $image).ModelId | Should Be '0x567-flash'
+        $data.editable_files += 'agent-core/server.py'
+        $caught = $false
+        try { Test-OneClickPolicyContent ($data | ConvertTo-Json -Depth 4) $target $image } catch { $caught = $true }
+        $caught | Should Be $true
     }
 }

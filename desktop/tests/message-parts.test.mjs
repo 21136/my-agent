@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync,readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
+const edge=process.env.ISOLATED_TEST_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+test('real chat renders separate readable surfaces, escaped user code, emoji and scrollable tables', {skip:!existsSync(edge),timeout:40000},async()=>{
+  const bundle=await build({entryPoints:[fileURLToPath(new URL('../src/shells/unified/index.ts',import.meta.url))],bundle:true,write:false,outdir:'unused',platform:'browser',format:'iife',globalName:'Shell',define:{'import.meta.url':'"https://isolated.invalid/entry.js"'},loader:{'.png':'dataurl','.jpg':'dataurl','.svg':'dataurl','.woff2':'dataurl'},logLevel:'silent'});
+  const browser=await chromium.launch({headless:true,executablePath:edge,args:['--disable-background-networking','--no-first-run']});
+  try {
+    const page=await browser.newPage({viewport:{width:1280,height:840}});
+    const errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(3500);
+    await page.route('**/*',r=>r.request().url()==='https://isolated.invalid/'?r.fulfill({contentType:'text/html',body:'<!doctype html><html data-theme="light"><body style="margin:0"><div id="root" style="height:100vh"></div></body></html>'}):/^https:\/\/isolated\.invalid\/pet-assets\/avatar\/pet-[a-z-]+\.webp$/.test(r.request().url()) ? r.fulfill({path:fileURLToPath(new URL('../public'+new URL(r.request().url()).pathname,import.meta.url))}) : r.abort());
+    await page.goto('https://isolated.invalid/');
+    await page.addStyleTag({content:readFileSync(new URL('../src/styles/theme.css',import.meta.url),'utf8')});
+    for(const f of bundle.outputFiles) if(f.path.endsWith('.css')) await page.addStyleTag({content:f.text}); else if(f.path.endsWith('.js')) await page.addScriptTag({content:f.text});
+    await page.evaluate(()=>{
+      window.myAgentDesktop={setBilibiliViewState:async()=>{},setShellDevViewState:async()=>{}};
+      Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>window.copied=text}});
+      const client=new Proxy({onEvent:f=>{window.emitFake=f;return ()=>{}},connect:async()=>{},listSessionsMerged:async()=>[]},{get:(o,k)=>k in o?o[k]:(...args)=>String(k).startsWith('on')?()=>{}:undefined});
+      window.disposeShell=Shell.mountUnifiedShell(document.querySelector('#root'),client);
+      emitFake({type:'session.banner',session_id:'s',topics:[],turn_mode:'agent',turn_mode_label:'',phase:'S4'});
+      window.historyFixture=items=>emitFake({type:'session.history',session_id:'s',items});
+      historyFixture([{role:'user',text:'👩🏽‍💻 ✨'},{role:'assistant',text:'写好了！🥰\n\n```python\nprint("Hello World")\n```\n\n运行 `python demo.py` 试试。\n\n| 文件 | 状态 |\n| --- | --- |\n| demo.py | 已保存 |'}]);
+    });
+    const chat=page.locator('#unified-chat');
+    await chat.locator('.msg-code-copy').waitFor();
+    assert.deepEqual(await chat.locator('.unified-turn-assistant .msg-parts > *').evaluateAll(nodes=>nodes.map(n=>n.classList[0])),['msg-text','msg-code','msg-text','msg-table']);
+    assert.equal(await chat.locator('.msg-emoji').count(),1);
+    assert.equal(await chat.locator('.unified-turn-assistant').evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+    assert.notEqual(await chat.locator('.msg-text').first().evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+    await chat.locator('.msg-code-copy').click();
+    assert.equal(await page.evaluate(()=>copied.trimEnd()),'print("Hello World")');
+    assert.ok(await page.locator('.unified-main').evaluate(el => getComputedStyle(el).backgroundImage.includes('url(')));
+    assert.equal(await page.locator('.unified-stage').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+    if(process.env.CHAT_PREVIEW) await page.screenshot({path:process.env.CHAT_PREVIEW});
+    await page.setViewportSize({width:420,height:740});
+    await page.evaluate(()=>{
+      document.documentElement.dataset.theme='dark';
+      historyFixture([{role:'user',text:'[附件]\n- 示例.txt → workspace/demo.txt (text/plain)\n\n123\n```html\n<img onerror=bad>\n```\n结束'},{role:'assistant',text:'👨‍👩‍👧‍👦'}]);
+    });
+    await chat.locator('.history-attachment-chip').waitFor();
+    assert.equal(await chat.locator('.unified-turn-user').filter({has:page.locator('.history-attachment-chip')}).locator('.msg-emoji, img').count(),0);
+    assert.equal(await chat.locator('.unified-turn-user pre').innerText(),'<img onerror=bad>\n');
+    assert.equal(await chat.locator('.unified-turn-assistant .msg-emoji').count(),1);
+    assert.ok(await chat.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await page.evaluate(()=>{
+      disposeShell();
+      const client=new Proxy({onEvent:f=>{window.emitFake=f;return ()=>{}},connect:async()=>{},listSessionsMerged:async()=>[]},{get:(o,k)=>k in o?o[k]:(...args)=>String(k).startsWith('on')?()=>{}:undefined});
+      window.disposeShell=Shell.mountUnifiedShell(document.querySelector('#root'),client);
+      emitFake({type:'session.banner',session_id:'s',topics:[],turn_mode:'agent',turn_mode_label:'',phase:'S4'});
+      const id='a'.repeat(32);
+      historyFixture([{role:'user',text:'普通问答'},{role:'assistant',text:'已经回答'},{role:'user',text:'/goal status:'+id},{role:'assistant',text:'目标：普通问答\n当前状态：active\n\n开始执行'},{role:'user',text:'你是谁'},{role:'assistant',text:'我是你的搭档。'}]);
+      window.oldGoal={type:'goal.state',session_id:'s',goal_id:id,goal_text:'普通问答',status:'paused',pause_reason:'process_restart',next_step:'开始执行',budgets:{tool_turns_used:0}};
+      emitFake(oldGoal);
+      emitFake({type:'error-diagnostic.update',session_id:'s',diagnostic:{session_id:'s',diagnostic_id:'4cc655fd-4208-4125-8793-ef2ef1248ef1',title:'工作记录',summary:'结果未知',report:'',timeline:[],status:'cancelled'}});
+    });
+    await chat.locator('.error-diagnostic-stopped > summary').waitFor();
+    assert.equal(await page.locator('#task-strip').isVisible(),false);
+    assert.doesNotMatch(await chat.innerText(), /\/goal status:|当前状态：active/);
+    assert.match(await chat.innerText(), /查看(任务)?进度/);
+    assert.equal(await chat.locator('[data-error-diagnostic-retry]').isVisible(),false);
+    await chat.locator('.error-diagnostic-stopped > summary').click();
+    assert.equal(await chat.locator('[data-error-diagnostic-retry]').isVisible(),true);
+    await chat.locator('[data-dismiss-investigation]').click();
+    assert.equal(await chat.locator('.error-diagnostic-stopped').count(),0);
+    assert.ok(await page.evaluate(()=>Object.keys(localStorage).some(k=>k.startsWith('dismissed-investigation:s:'))));
+    await page.evaluate(()=>emitFake({...oldGoal,goal_text:'未回答的任务'}));
+    await page.locator('#task-strip').waitFor();
+    assert.deepEqual(errors,[]);
+    await page.evaluate(()=>disposeShell());
+  } finally {await browser.close()}
+});

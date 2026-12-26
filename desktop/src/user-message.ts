@@ -12,6 +12,15 @@ export type ParsedUserMessage = {
 };
 
 const ATTACHMENT_LINE_RE = /^- (.+?) → (.+?) \((.+)\)$/;
+const GOAL_STATUS_COMMAND_RE = /^\/goal\s+status:[0-9a-f]{32}$/i;
+const GOAL_ABANDON_COMMAND_RE = /^\/goal\s+abandon:[0-9a-f]{32}$/i;
+
+function historicalUserMessageText(text: string): string {
+  const command = text.trim();
+  if (GOAL_STATUS_COMMAND_RE.test(command)) return "查看任务进度";
+  if (GOAL_ABANDON_COMMAND_RE.test(command)) return "放弃任务";
+  return text;
+}
 
 export function parseUserMessage(text: string): ParsedUserMessage {
   const trimmed = text.trim();
@@ -39,10 +48,10 @@ export function parseUserMessage(text: string): ParsedUserMessage {
   return { attachments, body };
 }
 
-export function formatUserMessageHtml(text: string): string {
+export function formatUserMessageHtml(text: string, renderBody: (source: string) => string = escapeHtml): string {
   const parsed = parseUserMessage(text);
   if (!parsed.attachments.length) {
-    return escapeHtml(text);
+    return renderBody(historicalUserMessageText(text));
   }
 
   const chips = parsed.attachments
@@ -55,7 +64,8 @@ export function formatUserMessageHtml(text: string): string {
     )
     .join("");
 
-  const body = parsed.body ? `<div class="history-user-body">${escapeHtml(parsed.body)}</div>` : "";
+  const bodyText = historicalUserMessageText(parsed.body);
+  const body = bodyText ? `<div class="history-user-body">${renderBody(bodyText)}</div>` : "";
   return `<div class="history-attachments">${chips}</div>${body}`;
 }
 

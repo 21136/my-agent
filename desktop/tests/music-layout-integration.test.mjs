@@ -61,7 +61,9 @@ async function createPanelPage(browser, width, height) {
     </body></html>`);
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   await page.evaluate(() => {
-    document.querySelector('#unified-music').innerHTML = MusicPanelUnderTest.renderMusicPanel();
+    const panel = document.querySelector('#unified-music');
+    panel.innerHTML = MusicPanelUnderTest.renderMusicPanel();
+    MusicPanelUnderTest.bindMusicSuggestions(panel);
   });
   return { context, page, errors, externalRequests };
 }
@@ -72,7 +74,7 @@ test('music panel renders with real app CSS across desktop and narrow viewports 
   const { chromium } = playwright;
   const browser = await chromium.launch({ headless: true, executablePath: edge, args: ['--disable-background-networking', '--no-first-run'] });
   try {
-    for (const viewport of [{ width: 1920, height: 1080 }, { width: 640, height: 720 }]) {
+    for (const viewport of [{ width: 1920, height: 1080 }, { width: 430, height: 844 }]) {
       const { context, page, errors, externalRequests } = await createPanelPage(browser, viewport.width, viewport.height);
       try {
         const layout = await page.evaluate(() => {
@@ -99,6 +101,9 @@ test('music panel renders with real app CSS across desktop and narrow viewports 
         assert.ok(layout.form.width > 0 && layout.form.right <= viewport.width, `search form stays within the viewport: ${JSON.stringify(layout)}`);
         assert.notEqual(layout.emptyDisplay, 'none', 'initial empty state is visible');
         assert.ok(layout.empty.height >= (viewport.width <= 720 ? 220 : 230), `empty state has a useful display area: ${JSON.stringify(layout)}`);
+        await page.locator('[data-music-mood]').first().click();
+        assert.equal(await page.locator('#music-search-query').inputValue(), '专注学习');
+        assert.equal(await page.locator('[data-music-web-slot]').isVisible(), false, 'suggestions only fill the input');
         assert.equal(layout.slotHidden, true, 'player slot starts hidden');
         assert.deepEqual(errors, [], 'the rendered panel has no browser runtime errors');
         assert.deepEqual(externalRequests, [], 'the isolated render makes no external requests');
@@ -111,13 +116,36 @@ test('music panel renders with real app CSS across desktop and narrow viewports 
   }
 });
 
+test('music artwork keeps a safe intrinsic size when panel CSS is unavailable', {
+  skip: browserAvailable ? false : skipReason,
+}, async () => {
+  const { chromium } = playwright;
+  const browser = await chromium.launch({ headless: true, executablePath: edge, args: ['--disable-background-networking', '--no-first-run'] });
+  try {
+    for (const viewport of [{ width: 1920, height: 1080 }, { width: 430, height: 844 }]) {
+      const { context, page, errors, externalRequests } = await createPanelPage(browser, viewport.width, viewport.height);
+      try {
+        await page.locator('style').evaluateAll(styles => styles.forEach(style => style.remove()));
+        const artwork = await page.locator('[data-music-empty-state] svg').boundingBox();
+        assert.ok(artwork && artwork.width > 0 && artwork.height > 0, `SVG retains an intrinsic size without CSS: ${JSON.stringify(artwork)}`);
+        assert.ok(artwork.width <= 470, `SVG fallback size stays within the narrow-screen limit: ${JSON.stringify(artwork)}`);
+        assert.deepEqual(errors, [], 'CSS fallback check has no browser runtime errors');
+        assert.deepEqual(externalRequests, [], 'CSS fallback check makes no external requests');
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});
 test('synthetic post-search state reserves a large in-bounds player slot and hides the empty state', {
   skip: browserAvailable ? false : skipReason,
 }, async () => {
   const { chromium } = playwright;
   const browser = await chromium.launch({ headless: true, executablePath: edge, args: ['--disable-background-networking', '--no-first-run'] });
   try {
-    for (const viewport of [{ width: 1920, height: 1080 }, { width: 640, height: 720 }]) {
+    for (const viewport of [{ width: 1920, height: 1080 }, { width: 430, height: 844 }]) {
       const { context, page, errors, externalRequests } = await createPanelPage(browser, viewport.width, viewport.height);
       try {
         await page.evaluate(() => {

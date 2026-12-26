@@ -702,3 +702,53 @@ export function renderCurrentWorkShellPanel(
 export function renderCurrentWorkWorkbenchPage(panel: CurrentWorkOverviewPanel, extrasHtml = ""): string {
   return renderCurrentWorkShellPanel(panel, extrasHtml);
 }
+
+/** Counts actual live work and review actions, never the number of mapped projects. */
+export function buildActivityPanel(result: WorkRecordsOverviewResultEvent | null, options: {
+  name: string; open: boolean; live: CurrentWorkLiveSessionInput;
+  control: import('../../api/ws').StopControlStateEvent | null;
+  proposals: number; recovery?: string; unavailable: boolean; loadingMore: boolean;
+  expanded: ReadonlySet<string>; cursor: string | null;
+  reorganize: { mergeMode: boolean; pickedItemIds: ReadonlySet<string> };
+}): CurrentWorkOverviewPanel {
+  const { control, proposals, live } = options;
+  const groups = result?.groups.filter(g => g.visibility === 'visible') ?? [];
+  const done = groups.filter(g => g.status === 'completed' && !groupNeedsAttention(g));
+  const other = groups.filter(g => !done.includes(g));
+  const running = other.filter(g => g.status === 'in_progress' || g.status_counts.in_progress > 0);
+  const attention = other.filter(g => !running.includes(g));
+  const memories = control?.pendingMemories ?? 0;
+  const liveCount = currentWorkLiveQueueCount(live);
+  const growth = (control?.learning ?? 0) + (control?.reviews ?? 0) + (control?.experiments ?? 0);
+  const active = Math.max(running.length, liveCount, control?.foreground ?? 0);
+  const count = active + attention.length + growth + memories + proposals + (control?.parallel ?? 0);
+  const title = `${options.name}动态`;
+  const label = control?.stopping ? '正在停止…' : count ? `${title} · ${count}` : '✦';
+  const panel = { visible:true, open:options.open, label, bodyHtml:'', canExpand:!!result?.page.next_cursor,
+    moreLabel:options.loadingMore ? '加载中…' : '查看更多记录', loadingMore:options.loadingMore };
+  if (!options.open) return panel;
+  const section = (name:string, body:string) => body ? `<section class="activity-section"><h4 class="activity-title">${name}</h4>${body}</section>` : '';
+  const row = (name:string, n:number, action='') => !n ? '' : action
+    ? `<button type="button" class="activity-row unified-btn" data-activity="${action}">${name} · ${n} ›</button>`
+    : `<div class="activity-row">${name}${n > 1 ? ` · ${n}` : ''}</div>`;
+  const candidates = groups.filter(g => g.kind==='independent').flatMap(g=>g.items);
+  const records = (list:typeof groups) => list.map(g=>renderGroup(g, options.expanded, candidates, options.cursor, options.reorganize)).join('');
+  const liveHtml = renderCurrentWorkLiveQueueHtml(live);
+  const work = records(running) + liveHtml + row('其他前台任务',Math.max(0,(control?.foreground??0)-Math.max(liveCount,running.length))) + row('并行对话',control?.parallel??0);
+  const grow = row('正在复盘上次任务',control?.reviews??0) + row('正在整理记忆',control?.learning??0)
+    + row('实验区正在验证',control?.experiments??0) + (control?.paused ? '<div class="activity-row">自动实验已暂停</div>' : '');
+  const pending = row('待确认记忆',memories,'memory') + row('待审提案与交接',proposals,'proposals');
+  const warning = options.recovery || (options.unavailable ? '工作记录暂不可用' : !control ? '服务状态待确认' : '');
+  const body = (warning ? `<p class="unified-current-work-warning">${escapeHtml(warning)}</p>` : '')
+    + section('正在处理',work) + section('需要你确认',pending) + section('自主成长',grow)
+    + section('工作记录', (candidates.length ? renderIndependentReorganizeBar(options.reorganize.mergeMode) : '') + records(attention))
+    + section('最近完成',records(done));
+  panel.bodyHtml = `<div class="current-work-shell" data-current-work-shell>
+    <header class="unified-current-work-heading"><h3 id="current-work-page-heading">${escapeHtml(title)}</h3>
+    <button type="button" class="unified-current-work-close" id="unified-current-work-close" aria-label="收起动态">×</button></header>
+    <div class="unified-current-work-popover current-work-scroll" id="unified-current-work-popover">
+      <div class="unified-current-work-content">${body || '<p class="activity-idle">暂时没有需要处理的动态</p>'}
+      ${panel.canExpand ? `<button type="button" data-current-work-more ${options.loadingMore?'disabled':''}>${panel.moreLabel}</button>`:''}</div>
+    </div><footer class="unified-current-work-actions" data-activity-controls></footer></div>`;
+  return panel;
+}

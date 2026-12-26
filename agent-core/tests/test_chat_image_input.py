@@ -238,6 +238,11 @@ def test_user_message_local_path_reaches_vision_client_without_external_call(tmp
     assert isinstance(user_message["content"], list)
     image_block = next(block for block in user_message["content"] if block.get("type") == "image_url")
     assert base64.b64decode(image_block["image_url"]["url"].split(",", 1)[1]) == payload
+    import hashlib
+    record = next(paths.data.rglob("chat_image_receipts.json"))
+    row = json.loads(record.read_text(encoding="utf-8"))["receipts"][0]
+    assert row["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert row["status"] == "responded"
 
 
 @pytest.mark.parametrize("utterance", [
@@ -256,6 +261,51 @@ def test_negated_or_quoted_path_is_never_staged(tmp_path, agent_env, utterance):
     )
     assert result.items == []
     assert not list(paths.workspace.rglob("do-not-send.png"))
+
+
+def test_plain_directory_reference_is_not_treated_as_an_image_request(agent_env):
+    paths, session = agent_env
+    request = r"普通目录 C:\Users\21136\Desktop\剧本 你直接看吧"
+
+    result = resolve_chat_image_paths(
+        request, paths=paths, session=session, config=HostScopeConfig()
+    )
+
+    assert result.failed == 0
+    assert result.items == []
+    assert result.choices == []
+    assert result.vision_batches == []
+
+
+def test_quoted_document_is_not_staged_as_an_image(tmp_path, agent_env):
+    paths, session = agent_env
+    document = tmp_path / "剧本.docx"
+    document.write_bytes(b"synthetic-document")
+
+    result = resolve_chat_image_paths(
+        f'请看一下带引号的文档 "{document}"',
+        paths=paths, session=session, config=HostScopeConfig(),
+    )
+
+    assert result.failed == 0
+    assert result.items == []
+    assert result.choices == []
+    assert result.vision_batches == []
+    assert not list(paths.workspace.rglob(document.name))
+
+
+def test_plain_url_is_not_treated_as_an_image_path(agent_env):
+    paths, session = agent_env
+    request = "请打开这个普通网址 https://example.com/docs/readme"
+
+    result = resolve_chat_image_paths(
+        request, paths=paths, session=session, config=HostScopeConfig()
+    )
+
+    assert result.failed == 0
+    assert result.items == []
+    assert result.choices == []
+    assert result.vision_batches == []
 
 
 def test_more_than_twenty_explicit_paths_are_bounded(tmp_path, agent_env):
@@ -323,6 +373,8 @@ def test_non_vision_server_path_warns_and_keeps_other_attachment_without_switchi
     import websockets
     from websockets.asyncio.server import serve
 
+    # This case exercises a machine with no configured visual provider.
+    monkeypatch.setattr("llm_client.resolve_vision_model_entry", lambda **kw: None)
     paths, _session = agent_env
     image = tmp_path / "local-image.png"
     image.write_bytes(b"synthetic-non-vision-image")
@@ -458,6 +510,18 @@ def test_more_negative_requests_never_stage(tmp_path, agent_env, negative):
     assert not result.items
     assert not list(paths.workspace.rglob("synthetic.png"))
 
+
+
+def test_bare_absolute_directory_with_visual_request_is_recovered(tmp_path, agent_env):
+    paths, session = agent_env
+    directory = tmp_path / "剧本 资料"
+    directory.mkdir()
+    (directory / "a.png").write_bytes(b"a")
+    (directory / "b.jpg").write_bytes(b"b")
+    result = resolve_chat_image_paths(f"{directory} 你直接看吧", paths=paths, session=session, config=HostScopeConfig())
+    assert result.failed == 0
+    assert result.choices == ["a.png", "b.jpg"]
+    assert result.items == []
 
 def test_unparseable_explicit_directory_request_is_reported(tmp_path, agent_env):
     paths, session = agent_env
@@ -916,3 +980,236 @@ def test_cancelled_directory_read_emits_counts_without_waiting_for_model_summary
         f"20 \u5f20" in text and f"1 \u5f20" in text and "\u53d6\u6d88" in text
         for text in warnings
     )
+
+
+def test_nested_multi_image_directory_returns_relative_paths_without_staging(tmp_path, agent_env):
+    paths, session = agent_env
+    directory = tmp_path / "nested-gallery"
+    (directory / "chapter-1" / "drafts").mkdir(parents=True)
+    (directory / "chapter-2").mkdir()
+    (directory / "chapter-1" / "drafts" / "panel-a.png").write_bytes(b"synthetic-a")
+    (directory / "chapter-2" / "panel-b.jpg").write_bytes(b"synthetic-b")
+
+    result = resolve_chat_image_paths(
+        f'Please look at the images in directory "{directory}"',
+        paths=paths, session=session, config=HostScopeConfig(),
+    )
+
+    assert result.choices == ["chapter-1/drafts/panel-a.png", "chapter-2/panel-b.jpg"]
+    assert result.items == []
+    assert result.selection == [
+        (directory / "chapter-1" / "drafts" / "panel-a.png", len(b"synthetic-a")),
+        (directory / "chapter-2" / "panel-b.jpg", len(b"synthetic-b")),
+    ]
+    assert not list(paths.workspace.rglob("panel-a.png"))
+    assert not list(paths.workspace.rglob("panel-b.jpg"))
+
+
+def test_explicit_all_directory_request_reads_images_recursively(tmp_path, agent_env):
+    paths, session = agent_env
+    before = set(paths.workspace.rglob("*.png"))
+    directory = tmp_path / "recursive-gallery"
+    (directory / "sets" / "one").mkdir(parents=True)
+    (directory / "sets" / "two").mkdir()
+    images = [
+        directory / "root.png",
+        directory / "sets" / "one" / "nested-a.jpg",
+        directory / "sets" / "two" / "nested-b.webp",
+    ]
+    for index, image in enumerate(images):
+        image.write_bytes(f"synthetic-{index}".encode())
+
+    result = resolve_chat_image_paths(
+        f'Please read all images in directory "{directory}"',
+        paths=paths, session=session, config=HostScopeConfig(),
+    )
+
+    selected = [image for batch in result.vision_batches for image in batch]
+    assert result.all_requested is True
+    assert {image.relative_to(directory).as_posix() for image in selected} == {
+        "root.png", "sets/one/nested-a.jpg", "sets/two/nested-b.webp",
+    }
+    assert result.items == []
+    assert result.choices == []
+    assert set(paths.workspace.rglob("*.png")) == before
+    assert not any(path for name in ("nested-a.jpg", "nested-b.webp") for path in paths.workspace.rglob(name))
+
+
+def test_directory_with_root_and_nested_images_returns_all_relative_choices(tmp_path, agent_env):
+    paths, session = agent_env
+    directory = tmp_path / "mixed-level-gallery"
+    (directory / "subfolder").mkdir(parents=True)
+    (directory / "root-image.png").write_bytes(b"synthetic-root")
+    (directory / "subfolder" / "nested-image.gif").write_bytes(b"synthetic-nested")
+
+    result = resolve_chat_image_paths(
+        f'Please inspect the images in directory "{directory}"',
+        paths=paths, session=session, config=HostScopeConfig(),
+    )
+
+    assert result.choices == ["root-image.png", "subfolder/nested-image.gif"]
+    assert result.items == []
+    assert not list(paths.workspace.rglob("root-image.png"))
+    assert not list(paths.workspace.rglob("nested-image.gif"))
+
+
+def test_directory_without_images_returns_no_choices_or_uploads(tmp_path, agent_env):
+    paths, session = agent_env
+    directory = tmp_path / "no-images"
+    directory.mkdir()
+    (directory / "notes.txt").write_text("synthetic-not-an-image", encoding="utf-8")
+    (directory / "nested").mkdir()
+    (directory / "nested" / "data.json").write_text("{}", encoding="utf-8")
+
+    result = resolve_chat_image_paths(
+        f'Please inspect the images in directory "{directory}"',
+        paths=paths, session=session, config=HostScopeConfig(),
+    )
+
+    assert result.items == []
+    assert result.choices == []
+    assert result.vision_batches == []
+    assert not list(paths.workspace.rglob("notes.txt"))
+    assert not list(paths.workspace.rglob("data.json"))
+
+
+@pytest.mark.parametrize("choice", [0, 99, -1, True, "../outside"])
+def test_context_directory_selection_only_sends_valid_group(tmp_path, agent_env, monkeypatch, choice):
+    import asyncio
+    import json
+    import server
+    import websockets
+    from websockets.asyncio.server import serve
+
+    paths, _session = agent_env
+    directory = tmp_path / "剧本"
+    for episode in ("01", "02"):
+        folder = directory / episode
+        folder.mkdir(parents=True)
+        for page in (10, 2):
+            (folder / f"{page}.png").write_bytes(f"{episode}-{page}".encode())
+
+    class Selector(_CapturingVisionClient):
+        def chat(self, messages, **kwargs):
+            response = super().chat(messages, **kwargs)
+            if len(self.calls) == 1:
+                from llm_client import LLMResponse
+                return LLMResponse("fixture", json.dumps({"ids": [choice]}), [], "stop", None, {})
+            return response
+
+    client = Selector()
+    original_build_repl = server._build_repl
+
+    def build_repl(*args, **kwargs):
+        args[0].set_llm_model("0x567-flash")
+        repl = original_build_repl(*args, **kwargs)
+        repl.session.set_llm_model("0x567-flash")
+        client.set_cancel_event(repl.agent.cancel_event)
+        repl.session.append_message({"role":"user", "content":"看看第一集漫画"})
+        repl.agent.llm = client
+        return repl
+
+    monkeypatch.setattr(server, "_build_repl", build_repl)
+    handler = server.WsSessionHandler(paths)
+
+    async def exercise():
+        listener = await serve(handler.handle, "127.0.0.1", 0, max_size=65536)
+        port = listener.sockets[0].getsockname()[1]
+        ws = await websockets.connect(f"ws://127.0.0.1:{port}", open_timeout=5, close_timeout=5)
+        try:
+            while True:
+                event = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if event.get("type") == "session.banner":
+                    break
+            await ws.send(json.dumps({
+                "type": "user.message",
+                "text": f'{directory} 你直接看吧',
+            }))
+            while True:
+                event = json.loads(await asyncio.wait_for(ws.recv(), 10))
+                if event.get("type") == "turn.end":
+                    break
+        finally:
+            await ws.close()
+            listener.close()
+            await listener.wait_closed()
+
+    asyncio.run(exercise())
+    assert "第一集漫画" in client.calls[0][-1]["content"]
+    payloads = [base64.b64decode(block["image_url"]["url"].split(",", 1)[1])
+                for call in client.calls for message in call if isinstance(message.get("content"), list)
+                for block in message["content"] if block.get("type") == "image_url"]
+    assert payloads == ([b"01-2", b"01-10"] if choice == 0 else [])
+
+
+@pytest.mark.parametrize("manual", [True, False])
+def test_nonvision_fallback_for_current_image_only(tmp_path, agent_env, monkeypatch, manual):
+    import asyncio
+    import json
+    import server
+    import websockets
+    from websockets.asyncio.server import serve
+
+    from llm_client import resolve_model_entry
+    monkeypatch.setattr("llm_client.resolve_vision_model_entry", lambda **kw: resolve_model_entry("0x567-flash"))
+    paths, _session = agent_env
+    image = tmp_path / "local-image.png"
+    image.write_bytes(b"synthetic-non-vision-image")
+    note = tmp_path / "attached-note.txt"
+    note.write_text("synthetic attachment text", encoding="utf-8")
+    client = _CapturingVisionClient()
+    original_build_repl = server._build_repl
+
+    def build_repl(*args, **kwargs):
+        args[0].set_llm_model("sophnet-deepseek-v4-flash")
+        repl = original_build_repl(*args, **kwargs)
+        repl.session.set_llm_model("sophnet-deepseek-v4-flash")
+        client.set_cancel_event(repl.agent.cancel_event)
+        repl.agent.llm = client
+        return repl
+
+    monkeypatch.setattr(server, "_build_repl", build_repl)
+    handler = server.WsSessionHandler(paths)
+
+    async def exercise():
+        listener = await serve(handler.handle, "127.0.0.1", 0, max_size=65536)
+        port = listener.sockets[0].getsockname()[1]
+        ws = await websockets.connect(f"ws://127.0.0.1:{port}", open_timeout=5, close_timeout=5)
+        events = []
+        try:
+            while True:
+                event = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if event.get("type") == "session.banner":
+                    break
+            await ws.send(json.dumps({"type": "file.stage", "paths": [str(image if manual else note)]}))
+            while True:
+                event = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if event.get("type") == "file.staged":
+                    attachment_id = event["items"][0]["id"]
+                    break
+            await ws.send(json.dumps({
+                "type": "user.message",
+                "text": "请分析附件图片" if manual else f'Please look at "{image}" and use the attached note as context.',
+                "attachments": [attachment_id],
+            }))
+            while True:
+                event = json.loads(await asyncio.wait_for(ws.recv(), 10))
+                events.append(event)
+                if event.get("type") == "turn.end":
+                    break
+        finally:
+            await ws.close()
+            listener.close()
+            await listener.wait_closed()
+        return events
+
+    events = asyncio.run(exercise())
+    assert client.models == ["0x567-flash", "sophnet-deepseek-v4-flash"]
+    assert "image_url" in str(client.calls[0])
+    assert "image_url" not in str(client.calls[1])
+    assert "Actual vision model ID: 0x567-flash" in str(client.calls[1])
+    assert not any("当前模型不支持识图" in e.get("text", "") for e in events)
+    receipts = list(paths.data.rglob("chat_image_receipts.json"))
+    assert len(receipts) == 1
+    row = json.loads(receipts[0].read_text(encoding="utf-8"))["receipts"][0]
+    assert row["model"] == "0x567-flash" and row["status"] == "responded"

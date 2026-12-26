@@ -52,18 +52,78 @@ os.environ.update({"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp", "TMPD
 import pytest
 sys.path.append(work)
 class _ResultPlugin:
-    passed = 0
+    def __init__(self):
+        self.results = {}
+        self.collection_complete = False
+        self.collection_errors = 0
+        self.collected = []
+    def pytest_collection_finish(self, session):
+        self.collection_complete = True
+        self.collected = [item.nodeid for item in session.items]
+    def pytest_collectreport(self, report):
+        if report.failed:
+            self.collection_errors += 1
     def pytest_runtest_logreport(self, report):
-        if report.when == "call" and report.passed:
-            self.passed += 1
+        current = self.results.get(report.nodeid)
+        if report.failed:
+            self.results[report.nodeid] = "failed"
+        elif report.skipped:
+            if current != "failed":
+                self.results[report.nodeid] = "skipped"
+        elif report.when == "call" and report.passed and current is None:
+            self.results[report.nodeid] = "passed"
 sentinel_token, *test_paths = sys.argv[1:]
-args = ["-q", "-c", "/dev/null", "-p", "no:cacheprovider", "--import-mode=importlib", *test_paths]
+args = ["-q", "-c", "/dev/null", "--rootdir=.", "-p", "no:cacheprovider", "--import-mode=importlib", *test_paths]
 result = _ResultPlugin()
 pytest_exit = int(pytest.main(args, plugins=[result]))
-print(f"CODEX_VERIFY_RESULT:{sentinel_token}:{pytest_exit}:{result.passed}", flush=True)
-raise SystemExit(pytest_exit if pytest_exit != 0 else (0 if result.passed > 0 else 5))
+evidence = {"collection_complete": result.collection_complete, "collection_errors": result.collection_errors, "collected": sorted(result.collected), "tests": result.results}
+print(f"CODEX_VERIFY_EVIDENCE:{sentinel_token}:{pytest_exit}:" + __import__("json").dumps(evidence, sort_keys=True, separators=(",", ":")), flush=True)
+passed = sum(value == "passed" for value in result.results.values())
+print(f"CODEX_VERIFY_RESULT:{sentinel_token}:{pytest_exit}:{passed}", flush=True)
+raise SystemExit(pytest_exit if pytest_exit != 0 else (0 if passed > 0 else 5))
 '''
 
+
+
+def _strict_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate evidence key")
+        result[key] = value
+    return result
+
+
+def _parse_evidence(lines: list[str], token: str, return_code: int | None) -> tuple[dict[str, str] | None, bool]:
+    matching = [line for line in lines if line.startswith(f"CODEX_VERIFY_EVIDENCE:{token}:")]
+    if len(matching) != 1:
+        return None, False
+    try:
+        prefix = f"CODEX_VERIFY_EVIDENCE:{token}:"
+        code, payload = matching[0][len(prefix):].split(":", 1)
+        evidence = json.loads(payload, object_pairs_hook=_strict_json_object)
+        if (type(evidence) is not dict
+                or set(evidence) != {"collection_complete", "collection_errors", "collected", "tests"}
+                or type(evidence["collection_complete"]) is not bool
+                or type(evidence["collection_errors"]) is not int
+                or type(evidence["collected"]) is not list
+                or type(evidence["tests"]) is not dict
+                or not all(type(item) is str for item in evidence["collected"])
+                or len(set(evidence["collected"])) != len(evidence["collected"])
+                or not all(type(key) is str and type(value) is str and value in {"passed", "failed", "skipped"}
+                           for key, value in evidence["tests"].items())):
+            return None, False
+        if int(code) != return_code:
+            return None, False
+        results = evidence["tests"]
+        complete = (evidence["collection_complete"] is True
+                    and evidence["collection_errors"] == 0
+                    and bool(results)
+                    and set(evidence["collected"]) == set(results)
+                    and all(value != "skipped" for value in results.values()))
+        return (results, True) if complete else (None, False)
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return None, False
 
 def _format_result_sentinel(token: str, pytest_exit: int, passed: int) -> str:
     return f"CODEX_VERIFY_RESULT:{token}:{pytest_exit}:{passed}"
@@ -74,6 +134,8 @@ class Verification:
     passed: bool
     summary: str
     return_code: int | None = None
+    test_results: dict[str, str] | None = None
+    evidence_complete: bool = False
 
 
 class DockerVerifier:
@@ -340,11 +402,13 @@ class DockerVerifier:
         stdout = bytes(output["out"])
         passed = self._has_success_sentinel(stdout, sentinel_token, rc, minimum_passes=self.minimum_passes)
         text = stdout.decode("utf-8", errors="replace")
-        text = "\n".join(line for line in text.splitlines() if not line.startswith("CODEX_VERIFY_RESULT:"))
+        test_results, evidence_complete = _parse_evidence(text.splitlines(), sentinel_token, rc)
+        text = "\n".join(line for line in text.splitlines()
+                         if not line.startswith(("CODEX_VERIFY_RESULT:", "CODEX_VERIFY_EVIDENCE:")))
         log = self._bounded((text + "\n" + bytes(output["err"]).decode("utf-8", errors="replace")).encode()).strip()
         if not passed:
-            return Verification(False, log or "pytest did not produce a valid success sentinel with enough passed tests", rc)
-        return Verification(True, log or "candidate tests passed", rc)
+            return Verification(False, log or "pytest did not produce a valid success sentinel with enough passed tests", rc, test_results, evidence_complete)
+        return Verification(True, log or "candidate tests passed", rc, test_results, evidence_complete)
 
     def run(self, archive: bytes, *, cancelled: Callable[[], bool] = lambda: False) -> Verification:
         if not isinstance(archive, bytes) or not archive:

@@ -144,8 +144,12 @@ def _is_agent_internal(path: Path, paths: AgentPaths) -> bool:
 
 
 def _is_sensitive_absolute(path: Path) -> bool:
-    resolved = path.resolve()
-    if is_system_denied_path(resolved):
+    return _sensitive_resolved(path.resolve())
+
+
+def _sensitive_resolved(resolved: Path) -> bool:
+    from host_scope import _resolved_system_denied
+    if _resolved_system_denied(resolved):
         return True
     lowered_parts = [part.casefold() for part in resolved.parts]
     if ".ssh" in lowered_parts or ".gnupg" in lowered_parts:

@@ -67,6 +67,31 @@ class GoalRuntimeTests(unittest.TestCase):
             self.assertEqual(loaded.budgets.tool_turns_used, 7)
             self.assertEqual(loaded.budgets.tool_turns_limit, 10)
 
+    def test_restart_after_answered_chat_status_and_followup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runtime = GoalRuntime(root)
+            goal = runtime.ensure_goal(goal_text='普通问答', workspace_scope='grow')
+            goal.status, goal.next_step, goal.process_instance_id = 'active', '开始执行', 'old'
+            runtime.save()
+            answer = dict(role='assistant', content='已回答', _host_internal={'stream_run_id': 'r'})
+            rows = [dict(role='user', content='普通问答'), answer,
+                    dict(role='user', content='/goal status:' + goal.goal_id),
+                    dict(role='assistant', content='目标：普通问答\n当前状态：active\n\n开始执行'),
+                    dict(role='user', content='你是谁'), answer]
+            def recover(messages):
+                (root / 'messages.jsonl').write_text(''.join(json.dumps(m) + '\n' for m in messages), encoding='utf-8')
+                return GoalRuntime(root).load()
+            self.assertTrue(recover(rows).reply_only)
+            self.assertEqual(recover(rows).status, 'idle')
+            self.assertEqual(recover(rows[:-1]).status, 'paused')
+            self.assertTrue(GoalRuntime(root).load(current_append=(4, '你是谁')).reply_only)
+            self.assertEqual(GoalRuntime(root).load(current_append=(3, '你是谁')).status, 'paused')
+            self.assertEqual(recover(rows[:2]).status, 'paused')
+            goal.budgets.tool_turns_used = 1
+            runtime.save()
+            self.assertEqual(recover(rows).status, 'paused')
+
     def test_confirmation_wait_is_excluded_from_wall_budget(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             now = [100.0]

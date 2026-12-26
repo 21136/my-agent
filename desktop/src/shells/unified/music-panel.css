@@ -48,9 +48,6 @@
   flex-direction: column;
   gap: 0.35rem;
 }
-.music-page-heading { padding-bottom: 0.65rem; border-bottom: 1px solid color-mix(in srgb, var(--ma-border) 65%, transparent); }
-.music-page-heading h1 { margin: 0; color: var(--ma-text); font-size: 1.35rem; line-height: 1.35; font-weight: 650; }
-.music-page-heading p { margin: 0.35rem 0 0; color: var(--ma-text-muted); font-size: 0.82rem; line-height: 1.55; }
 .music-search-form { display: flex; align-items: stretch; gap: 10px; width: min(100%, 860px); margin-top: 0.75rem; }
 .music-search-box { display: flex; align-items: center; gap: 11px; flex: 1; min-width: 0; height: 48px; padding: 0 15px; border: 1px solid var(--ma-border-strong); border-radius: 11px; background: var(--ma-surface); color: var(--ma-text-muted); transition: border-color .15s ease, box-shadow .15s ease; }
 .music-search-box:focus-within { border-color: var(--ma-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ma-accent) 13%, transparent); }
@@ -61,19 +58,6 @@
 .music-search-submit:hover { filter: brightness(1.07); }
 .music-search-submit:active { transform: translateY(1px); }
 .music-search-submit:focus-visible { outline: 2px solid var(--ma-focus); outline-offset: 3px; }
-.music-search-submit span { padding-left: 4px; opacity: .85; }
-.music-search-help, .music-feedback { box-sizing: border-box; width: 100%; max-width: 860px; }
-.music-search-help { margin: 14px 0 0; color: var(--ma-text-faint); font-size: 12px; line-height: 1.7; }
-.music-feedback { min-height: 1.6em; margin: 12px 0 0; color: var(--ma-accent); font-size: 12px; line-height: 1.7; }
-@media (max-width: 720px) {
-  .music-page { padding: clamp(1rem, 5vw, 1.5rem); }
-  .music-page-heading h1 { font-size: 23px; }
-  .music-search-form { gap: 8px; }
-  .music-search-submit { padding-inline: 12px; white-space: nowrap; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .music-search-box, .music-search-submit { transition: none; }
-}
 /* The platform-owned Bilibili WebContentsView is positioned over this reserved slot. */
 .music-page { min-height: 100%; display: flex; flex-direction: column; }
 .music-web-slot:not([hidden]) {
@@ -89,27 +73,36 @@
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ma-surface) 55%, transparent), 0 3px 12px color-mix(in srgb, var(--ma-text) 4%, transparent);
 }
 .music-web-slot[hidden] { display: none !important; }
-.music-empty-state {
-  display: grid;
-  flex: 1 1 auto;
-  min-height: clamp(240px, 38vh, 360px);
-  place-content: center;
-  justify-items: center;
-  gap: 0.9rem;
-  margin-top: 0.85rem;
-  padding: 1.5rem;
-  border: 1px dashed color-mix(in srgb, var(--ma-accent) 28%, var(--ma-border));
-  border-radius: 14px;
-  background: radial-gradient(ellipse at 50% 40%, color-mix(in srgb, var(--ma-accent) 7%, transparent), transparent 72%), color-mix(in srgb, var(--ma-surface) 78%, transparent);
-  color: var(--ma-text-muted);
-  text-align: center;
+.music-page:has(.music-web-slot[hidden]) {
+  align-items: center;
+  justify-content: safe center;
+  gap: clamp(12px, 2vh, 24px);
+  background: radial-gradient(ellipse 43% 52% at 50% 39%, color-mix(in srgb, var(--ma-accent) 10%, transparent), transparent),
+    linear-gradient(135deg, color-mix(in srgb, var(--ma-surface) 93%, #dcd5ff), var(--ma-surface) 53%, color-mix(in srgb, var(--ma-surface) 90%, #fcd9e9));
 }
-.music-empty-state svg { width: 52px; height: 52px; fill: none; stroke: var(--ma-accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; opacity: 0.78; }
-.music-empty-state h2 { margin: 0; color: var(--ma-text); font-size: 1rem; font-weight: 620; line-height: 1.4; }
-.music-empty-state p { margin: 0.35rem 0 0; color: var(--ma-text-muted); font-size: 0.82rem; line-height: 1.55; }
-.music-page:has(.music-web-slot:not([hidden])) .music-empty-state { display: none; }
+.music-empty-state { display: grid; place-items: center; width: 100%; min-height: 230px; color: var(--ma-text-muted); }
+.music-empty-state > svg { display: block; width: min(94%, clamp(280px, 43vh, 470px)); height: auto; margin-inline: auto; }
+.music-page-heading h1 { margin: 0; font-size: clamp(23px, 2vw, 36px); letter-spacing: .04em; line-height: 1.35; font-weight: 650; }
+.music-page .music-search-form { box-sizing: border-box; margin: 0 auto; width: min(100%, 660px); padding: 6px; border: 1px solid var(--ma-border-strong); border-radius: 18px; background: var(--ma-surface); box-shadow: 0 8px 30px color-mix(in srgb, var(--ma-accent) 9%, transparent); }
+.music-page .music-search-box { border: 0; height: 46px; padding-inline: 12px 2px; box-shadow: none; }
+.music-page .music-search-form:focus-within { border-color: var(--ma-accent); outline: 3px solid color-mix(in srgb, var(--ma-accent) 12%, transparent); }
+.music-search-submit:disabled { opacity: .7; cursor: wait; }
+.music-moods { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.music-moods button { padding: 7px 14px; border: 1px solid var(--ma-border); border-radius: 999px; background: color-mix(in srgb, var(--ma-surface) 65%, transparent); font: inherit; font-size: 13px; color: var(--ma-text-muted); cursor: pointer; }
+.music-moods button:hover, .music-moods button:focus-visible { border-color: var(--ma-accent); color: var(--ma-accent); }
+.music-feedback { margin: 0; color: var(--ma-accent); font-size: 13px; text-align: center; }
+.music-feedback:empty { display: none; }
+.music-page:has(.music-web-slot:not([hidden])) :is(.music-empty-state,.music-page-heading,.music-moods) { display: none; }
+.music-page:has(.music-web-slot:not([hidden])) .music-feedback { order: 1; }
+.music-page .music-web-slot { order: 2; margin-top: 0; }
 @media (max-width: 720px) {
-  .music-empty-state { min-height: min(240px, 34vh); gap: 0.65rem; padding: 1rem; }
-  .music-empty-state svg { width: 44px; height: 44px; }
-  .music-web-slot:not([hidden]) { min-height: min(260px, 40vh); margin-top: 16px; }
+  .music-page .music-search-form { gap: 2px; }
+  .music-search-submit { padding-inline: 11px; white-space: nowrap; }
+  .music-moods button { padding: 6px 10px; }
+  .music-web-slot:not([hidden]) { min-height: min(260px, 40vh); }
 }
+@media (max-height: 550px) {
+  .music-empty-state { min-height: 0; }
+  .music-empty-state > svg { width: min(40vw, 32vh); }
+}
+@media (prefers-reduced-motion: reduce) { .music-search-box, .music-search-submit { transition: none; } }

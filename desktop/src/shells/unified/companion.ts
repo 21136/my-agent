@@ -227,9 +227,25 @@ export function calibrateCompanionFirstMetFromSessions(
   return bond;
 }
 
-export function buildCompanionSyncPayload(nowMs = Date.now()): {
+export function applyPartnerNameFromServer(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const name = value.trim();
+  if (!name || name.length > 24) return null;
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem("partner_name", name);
+  } catch {
+    return null;
+  }
+  return name;
+}
+
+export function buildCompanionSyncPayload(
+  nowMs = Date.now(),
+  options: { partnerName?: string; saveName?: boolean } = {},
+): {
   type: "companion.sync";
   partner_name: string;
+  save_name?: true;
   stickers: string[];
   partner_note: string;
   days_together: number;
@@ -240,7 +256,8 @@ export function buildCompanionSyncPayload(nowMs = Date.now()): {
   const daysTogether = Math.max(1, Math.floor((nowMs - bond.firstMetAt) / (24 * 3600_000)) + 1);
   return {
     type: "companion.sync",
-    partner_name: currentPartnerName(),
+    partner_name: options.partnerName?.trim() || currentPartnerName(),
+    ...(options.saveName === true ? { save_name: true as const } : {}),
     stickers: [...bond.stickers],
     partner_note: bond.partnerNote || "",
     days_together: daysTogether,

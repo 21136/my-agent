@@ -373,7 +373,7 @@ class InteractiveTerminalUiTests(unittest.TestCase):
         css = (_ROOT / "desktop" / "src" / "shells" / "unified" / "unified.css").read_text(
             encoding="utf-8"
         )
-        server = (_ROOT / "agent-core" / "server.py").read_text(encoding="utf-8")
+        routes = (_ROOT / "agent-core" / "ws_routes.py").read_text(encoding="utf-8")
 
         self.assertIn('type: "terminal.list.done"', api)
         self.assertIn('type: "terminal.output.done"', api)
@@ -381,9 +381,9 @@ class InteractiveTerminalUiTests(unittest.TestCase):
         self.assertIn("listTerminals", api)
         self.assertIn("readTerminalOutput", api)
         self.assertIn("closeTerminal", api)
-        self.assertIn("terminal.list", server)
-        self.assertIn("terminal.output", server)
-        self.assertIn("terminal.close", server)
+        self.assertIn("terminal.list", routes)
+        self.assertIn("terminal.output", routes)
+        self.assertIn("terminal.close", routes)
         self.assertIn("terminalSessions", panel)
         self.assertIn("terminalDetails", panel)
         self.assertIn("patchPanelHtml", panel)

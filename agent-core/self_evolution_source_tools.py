@@ -10,6 +10,7 @@ import stat
 import uuid
 from typing import Any
 
+from self_evolution_protection import guard_model_write
 from self_evolution_sandbox_rebuild import (
     _canonical_no_links,
     _is_source,
@@ -513,6 +514,9 @@ def dispatch_source_tool(stable_root: Path, name: str, args: dict, *, cancelled:
         sandbox = _sandbox_for(stable_root)
         if name == "inspect_experiment_source":
             return _inspect(sandbox, args, cancelled)
+        rel = args.get("path") if isinstance(args, dict) else None
+        if type(rel) is str:
+            guard_model_write(rel, operation="edit experiment source")
         return _edit(sandbox, args, cancelled)
     except Exception as exc:
         message = "source operation could not complete" if isinstance(exc, OSError) else (str(exc) or type(exc).__name__)

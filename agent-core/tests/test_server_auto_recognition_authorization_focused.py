@@ -46,7 +46,7 @@ def prepare(tmp_path, monkeypatch):
     held = {}
     monkeypatch.setattr(server, 'resume_desktop_or_create', lambda _: first)
     def build(session, paths, bridge, **kwargs):
-        repl = SimpleNamespace(session=session)
+        repl = SimpleNamespace(session=session, agent=SimpleNamespace())
         bridge._session_provider = lambda: repl.session
         held.update(bridge=bridge, repl=repl)
         return repl

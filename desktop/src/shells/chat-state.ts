@@ -1,4 +1,4 @@
-import type { ExecutionStateName, ServerEvent } from "../api/ws";
+import type { ErrorDiagnosticSnapshot, ExecutionStateName, ServerEvent } from "../api/ws";
 import { parseProjectWorkerVerification, parseWorkRecordAutoCandidate } from "./unified/confirm-preview";
 import { requiresExternalHandoffReview, parseExternalHandoffReview } from "./unified/external-handoff-review";
 import {
@@ -50,6 +50,7 @@ export type ChatBlock =
   | ToolPromptBlock
   | { kind: "review-subagent"; status: "running" | "done"; taskPreview?: string; summary?: string; verdict?: string; blockersCount?: number; turnIndex: number }
   | { kind: "notice"; text: string; plainText?: boolean }
+  | { kind: "error-diagnostic"; diagnostic: ErrorDiagnosticSnapshot }
   | { kind: "work-card-reference"; presentationId: string; cardId: string; text: string }
   | { kind: "generated-image"; agentPath: string; turnIndex: number }
   | { kind: "generated-video"; agentPath: string; turnIndex: number }
@@ -354,7 +355,10 @@ function streamIncompleteFromAssistantDone(
 }
 
 export function turnEndStatusText(finishReason: string): string | null {
-  if (finishReason === "cancelled") return "已停止";
+  if (finishReason === "goal_abandoned") return "已放弃任务，执行记录已保留";
+  if (finishReason === "goal_status") return "已查询任务进度";
+  if (finishReason === "goal_control_rejected" || finishReason === "goal_recovery_blocked") return "操作未执行，请查看任务说明";
+  if (finishReason === "cancelled" || finishReason === "stopped") return "已停止";
   if (finishReason === "timeout") return "已超时";
   if (finishReason === "task_paused") return "本项已完成";
   if (finishReason === "stream_incomplete") return "回复未完整收到";
@@ -1433,6 +1437,18 @@ export function createChatSession(
     return true;
   }
 
+  function upsertErrorDiagnostic(diagnostic: ErrorDiagnosticSnapshot): boolean {
+    if (!diagnostic || typeof diagnostic !== "object"
+      || typeof diagnostic.diagnostic_id !== "string" || !USER_MESSAGE_REQUEST_UUID.test(diagnostic.diagnostic_id)
+      || diagnostic.session_id !== model.sessionId || typeof diagnostic.title !== "string"
+      || typeof diagnostic.summary !== "string" || typeof diagnostic.status !== "string") return false;
+    const existing = model.blocks.find((block) => block.kind === "error-diagnostic"
+      && block.diagnostic.diagnostic_id === diagnostic.diagnostic_id);
+    if (existing?.kind === "error-diagnostic") existing.diagnostic = diagnostic;
+    else model.blocks.push({ kind: "error-diagnostic", diagnostic });
+    return true;
+  }
+
   function expirePendingToolPrompt(reason: string): void {
     const pending = model.pendingToolPrompt;
     if (!pending) return;
@@ -1651,6 +1667,24 @@ export function createChatSession(
   function handleEvent(event: ServerEvent): boolean {
     if (isStaleRunEvent(event)) return false;
     switch (event.type) {
+      case "error-diagnostic.list": {
+        if (event.session_id !== model.sessionId || !Array.isArray(event.diagnostics)) return false;
+        model.blocks = model.blocks.filter((block) => block.kind !== "error-diagnostic");
+        for (const diagnostic of event.diagnostics) upsertErrorDiagnostic(diagnostic);
+        notify();
+        break;
+      }
+      case "error-diagnostic.update":
+        if (event.session_id !== model.sessionId || !upsertErrorDiagnostic(event.diagnostic)) return false;
+        notify();
+        break;
+      case "error-diagnostic.command.result":
+        if (event.session_id !== model.sessionId) return false;
+        if (!["running", "cancel_requested"].includes(event.state) && event.message) {
+          model.blocks.push({ kind: "notice", text: event.message, plainText: true });
+          notify();
+        }
+        break;
       case "prompt.request":
         return acceptToolPromptRequest(event);
       case "prompt.response.result":

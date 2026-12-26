@@ -10,64 +10,37 @@
 }
 .unified-current-work[hidden] { display: none !important; }
 
-.unified-shell.is-current-work-overlay .unified-stage > .unified-chat {
-  flex: 1 1 auto;
-  width: 100%;
-  min-width: 0;
-}
+/* Float over the stage without changing the chat's grid, padding or width. */
 .unified-shell.is-current-work-overlay .unified-tool-heading {
-  display: none;
+  display: none !important;
 }
 .unified-shell.is-current-work-overlay .unified-tool-region {
   position: absolute;
-  z-index: 8;
-  top: 0.45rem;
-  right: 0.45rem;
-  bottom: 0.45rem;
-  width: min(428px, 46vw);
-  max-width: calc(100% - 0.5rem);
-  flex: none !important;
+  z-index: 12;
+  inset: 0.45rem 0.6rem 0.45rem auto;
+  box-sizing: border-box;
+  width: min(20rem, calc(100% - 1.2rem));
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  min-height: 0;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--ma-border) 72%, transparent);
-  border-right: 0;
-  border-radius: var(--nt-r-lg, 16px) 0 0 var(--nt-r-lg, 16px);
-  background: var(--nt-glass, color-mix(in srgb, var(--ma-surface) 70%, transparent));
-  backdrop-filter: blur(20px) saturate(132%);
-  -webkit-backdrop-filter: blur(20px) saturate(132%);
-  box-shadow:
-    -10px 0 36px color-mix(in srgb, var(--ma-text) 10%, transparent),
-    var(--nt-shadow, 0 10px 28px color-mix(in srgb, var(--ma-text) 8%, transparent));
+  padding: 0.5rem 0;
+  border: 1px solid var(--ma-border);
+  border-radius: 16px;
+  background: var(--ma-surface);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 14%);
 }
-.unified-shell.is-current-work-overlay .unified-stage::before {
-  content: "";
-  position: absolute;
-  z-index: 7;
-  inset: 0;
-  right: min(428px, 46vw);
-  background: color-mix(in srgb, var(--ma-text) 14%, transparent);
-  backdrop-filter: blur(3px) saturate(108%);
-  -webkit-backdrop-filter: blur(3px) saturate(108%);
-  pointer-events: none;
-  transition: background 0.2s ease;
+.unified-shell.is-current-work-overlay .current-work-scroll {
+  min-height: 0 !important;
+  max-height: none !important;
+  flex: 1 1 auto;
+  overflow-y: auto;
 }
-html[data-theme="dark"] .unified-shell.is-current-work-overlay .unified-stage::before {
-  background: color-mix(in srgb, #0a0814 38%, transparent);
-}
-@media (max-width: 800px) {
-  .unified-shell.is-current-work-overlay .unified-tool-region {
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: min(100%, 420px);
-    border-radius: var(--nt-r-lg, 16px) 0 0 var(--nt-r-lg, 16px);
-  }
-  .unified-shell.is-current-work-overlay .unified-stage::before {
-    right: min(100%, 420px);
-  }
-}
+.activity-section + .activity-section { margin-top: 1rem; }
+.activity-title { font-size: .9rem; margin: 0 0 .4rem; }
+.activity-row { padding: .45rem; overflow-wrap: anywhere; }
+.activity-idle { text-align: center; margin: 2rem auto; opacity: .75; }
 
 .current-work-shell {
   display: flex;

@@ -1,5 +1,7 @@
-import type { LlmModelListItem, LlmRoleModelPreferences } from "../../api/ws";
+import type { LlmModelListItem, LlmRoleModelPreferences, WebSearchProvider } from "../../api/ws";
 import type { McpSettingsState } from "./mcp-settings";
+import { renderChatAppearanceControls } from "./chat-appearance.ts";
+import { renderUserMemoryManager, type UserMemoryViewState } from "./user-memory.ts";
 /** Settings content is independent of chat rendering and the backend transport. */
 export const SETTINGS_SECTIONS = [
   { id: 'appearance', label: '外观与阅读', description: '舒服的界面，刚刚好的阅读节奏。' },
@@ -33,9 +35,11 @@ export interface SettingsPaneData {
   fontControlHtml: string;
   feedback: string;
   roleModels: { preferences: LlmRoleModelPreferences; models: LlmModelListItem[]; pendingRole: "main" | "subagent" | ""; error: string };
+  webSearch?: { provider: WebSearchProvider; known: boolean; pending: boolean; error: string };
   autoRecognition: { enabled: boolean; pending: boolean; available: boolean; error: boolean };
   approvalPolicy?: { mode: ApprovalMode; savedMode?: ApprovalMode; known?: boolean; pending: boolean; available: boolean; error: boolean; message?: string };
   mcpSettings?: McpSettingsState;
+  userMemory?: UserMemoryViewState;
 }
 const count = (value: number): number => Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
 export function renderSettingsPane(data: SettingsPaneData): string {
@@ -43,13 +47,13 @@ export function renderSettingsPane(data: SettingsPaneData): string {
   const name = esc(data.partnerName), avatar = esc(data.avatarSrc);
   let body = '';
   if (section.id === 'appearance') {
-    body = `<section class="section" aria-labelledby="settings-theme-heading"><div class="section-heading"><h2 id="settings-theme-heading">界面主题</h2><span class="muted">选一个喜欢的氛围</span></div>
-      <div class="theme-options" role="radiogroup" aria-label="界面主题">${(['light', 'dark'] as const).map(theme => `<label class="theme-option"><input type="radio" name="settings-theme" data-settings-theme="${theme}" value="${theme}"${data.theme === theme ? ' checked' : ''} /><span class="theme-mini${theme === 'dark' ? ' is-dark' : ''}" aria-hidden="true"><span class="theme-mini-side"><img src="${avatar}" alt="" /><i class="mini-nav-dot"></i><i class="mini-nav-dot"></i></span><span class="theme-mini-chat"><span class="mini-name">${name}</span><span class="mini-bubble">${theme === 'light' ? '今天，也一起搞定。' : '今晚，我陪着你。'}</span></span></span><span class="theme-meta"><i class="radio" aria-hidden="true"></i><span>${theme === 'light' ? '亮色' : '暗色'}</span><small>${theme === 'light' ? '清透、轻盈' : '安静、沉浸'}</small></span></label>`).join('')}</div></section>
+    body = `<section class="section" aria-labelledby="settings-theme-heading"><div class="section-heading"><h2 id="settings-theme-heading">界面主题</h2><span class="muted">亮暗主题</span></div>
+      <div class="theme-options" role="radiogroup" aria-label="界面主题">${(['light', 'dark'] as const).map(theme => `<label class="theme-option"><input type="radio" name="settings-theme" data-settings-theme="${theme}" value="${theme}"${data.theme === theme ? ' checked' : ''} /><span class="theme-mini${theme === 'dark' ? ' is-dark' : ''}" aria-hidden="true"><span class="theme-mini-side"><img src="${avatar}" alt="" /><i class="mini-nav-dot"></i><i class="mini-nav-dot"></i></span><span class="theme-mini-chat"><span class="mini-name">${name}</span><span class="mini-bubble">${theme === 'light' ? '湖面映着晴昼' : '星光落在湖畔'}</span></span></span><span class="theme-meta"><i class="radio" aria-hidden="true"></i><span>${theme === 'light' ? '亮色' : '暗色'}</span><small>${theme === 'light' ? '湖畔晴昼' : '星夜湖畔'}</small></span></label>`).join('')}</div></section>
       <section class="section reading-section" aria-label="聊天字号">${data.fontControlHtml}
-        <div class="settings-reading-preview"><div class="preview-header"><span>阅读预览</span><span><span data-chat-font-value>14px</span> · 实时预览</span></div><div class="preview-person"><img src="${avatar}" alt="${name}的头像" /><div class="preview-words"><div class="preview-byline">${name}</div><div class="preview-bubble">不用凑近屏幕，调到你舒服的大小就好。</div><p class="preview-prose">短句保留一点俏皮，长文留出呼吸。无论是一小段闲聊，还是认真展开的回答，我都会陪你慢慢看完。</p></div></div></div>
-      </section><section class="section row row-section"><div><h3>在终端中继续</h3><p>偏爱命令行？随时切换回熟悉的工作方式。</p></div><button type="button" class="secondary" data-action="settings-switch-cli">改用终端</button></section>`;
+        <div class="settings-reading-preview"><div class="preview-header"><span>阅读预览</span><span><span data-chat-font-value>14px</span> · 实时预览</span></div><div class="preview-person"><img src="${avatar}" alt="${name}的头像" /><div class="preview-words"><div class="preview-byline">${name}</div><div class="preview-bubble">短句与长文的阅读效果</div><p class="preview-prose">字号调整会应用到聊天内容。可在此预览段落、行距与整体阅读节奏。</p></div></div></div>
+      </section>${renderChatAppearanceControls()}<section class="section row row-section"><div><h3>在终端中继续</h3><p>偏爱命令行？随时切换回熟悉的工作方式。</p></div><button type="button" class="secondary" data-action="settings-switch-cli">改用终端</button></section>`;
   } else if (section.id === 'companion') {
-    body = `<section class="section"><div class="profile-head"><img src="${avatar}" alt="${name}的头像" /><div><strong>${name}</strong><p>已经陪你走过 ${Math.max(1, count(data.daysTogether))} 天。</p></div></div><h2>怎么称呼她</h2><p class="page-desc">取一个你叫起来顺口的名字。</p><form class="name-form" data-settings-name-form><input aria-label="搭档昵称" id="settings-partner-name-input" maxlength="24" value="${esc(data.nicknameDraft)}" placeholder="小魔王" autocomplete="off" /><button class="primary" type="submit">保存昵称</button></form></section><section class="section"><h2>性格与说话默契</h2><p class="persona-description">喜欢简短一点，还是多一点调侃？直接在聊天里告诉她。<br />不必在一堆开关中，定义你们的相处方式。</p><details class="quiet-details"><summary>查看配置文件位置</summary><code>evolve/persona.md</code></details></section>`;
+    body = `<section class="section"><div class="profile-head"><img src="${avatar}" alt="${name}的头像" /><div><strong>${name}</strong><p>已经陪你走过 ${Math.max(1, count(data.daysTogether))} 天。</p></div></div><h2>怎么称呼她</h2><p class="page-desc">保存后，聊天界面和搭档自我介绍都会使用这个昵称。</p><form class="name-form" data-settings-name-form><input aria-label="搭档昵称" id="settings-partner-name-input" maxlength="24" value="${esc(data.nicknameDraft)}" placeholder="输入搭档昵称" autocomplete="off" /><button class="primary" type="submit">保存昵称</button></form></section><section class="section"><h2>性格与说话默契</h2><p class="persona-description">喜欢简短一点，还是多一点调侃？直接在聊天里告诉她。<br />不必在一堆开关中，定义你们的相处方式。</p><details class="quiet-details"><summary>查看配置文件位置</summary><p>人物预设和说话方式　<code>evolve/persona.md</code></p><p>昵称和桌面同步信息　<code>evolve/user_profile.md</code></p></details></section>`;
   } else if (section.id === 'models') {
     const roleModels = data.roleModels;
     const options = (selected: string) => roleModels.models.map(model => `<option value="${esc(model.id)}"${model.id === selected ? ' selected' : ''}>${esc(model.configured ? model.name : `${model.name} · 未配置`)}</option>`).join('');
@@ -78,6 +82,23 @@ export function renderSettingsPane(data: SettingsPaneData): string {
     }).join('');
     const mcpSection = `<section class="section settings-mcp" aria-labelledby="settings-mcp-heading"><div class="settings-mcp-heading"><div><h2 id="settings-mcp-heading">MCP 外部工具</h2><p>统一查看 MCP 客户端配置；这里只测试单个服务，不会发送聊天、调用工具、创建草稿或展示本机路径。</p></div><button type="button" class="secondary" data-action="settings-mcp-reload"${mcp.loading ? ' disabled' : ''}>${mcp.loading ? '正在刷新…' : '刷新状态'}</button></div><p class="settings-mcp-consent-note">点击测试后，系统还会先单独征求授权，再发现该服务的工具；未经授权不会开始连接。</p><p class="settings-mcp-global-status" role="status" aria-live="polite">${mcp.loading ? '正在读取 MCP 配置状态…' : `状态：${mcpStatusLabels[mcp.status]}`}${mcp.message ? ` · ${esc(mcp.message)}` : ''}</p>${mcp.services.length ? `<ul class="settings-mcp-services">${mcpServiceRows}</ul>` : `<p class="settings-mcp-empty">${mcp.loading ? '正在读取已配置服务…' : mcp.status === 'not_configured' ? '尚未配置 MCP 服务。' : mcp.status === 'disabled' ? 'MCP 已禁用。' : mcp.status === 'invalid' ? '配置无法使用，请先检查 MCP 设置。' : mcp.status === 'unsupported' ? '此环境未提供 MCP 配置读取能力。' : '当前没有可测试的 MCP 服务。'}</p>`}</section>`;
     body = `${mcpSection}<section class="section row"><div><h2>终端与服务</h2><p>打开运行面板，访问当前终端和本机服务。</p></div><button type="button" class="secondary" data-action="settings-open-runtime-status">查看终端与服务</button></section><div class="list-row row"><div><h3>终端记录</h3><p>失效或已结束的终端。</p></div><span class="status-empty" data-settings-terminal-count>${terminals ? terminals + ' 个可清理' : '暂无可清理记录'}</span></div><div class="list-row row"><div><h3>已停止服务</h3><p>保留中的历史服务记录。</p></div><span class="status-empty" data-settings-service-count>${services ? services + ' 个可清理' : '暂无可清理记录'}</span></div><div class="section row"><div><h3>清理残留记录</h3><p>不影响正在运行的终端和服务。</p></div><button type="button" class="secondary" data-action="settings-prune-runtime"${terminals + services === 0 ? ' disabled' : ''}>${terminals + services === 0 ? '无需清理' : '清理记录'}</button></div><p class="page-note">数量随运行环境刷新；清理仅移除已结束的记录。</p>`;
+  }
+  if (section.id === 'companion' && data.userMemory) body += renderUserMemoryManager(data.userMemory);
+  if (section.id === 'models') {
+    const search = data.webSearch ?? { provider: 'deepseek' as const, known: false, pending: false, error: '' };
+    const ox567 = data.roleModels.models.find(model => model.id === '0x567-flash');
+    const searchOptions: Array<{ value: WebSearchProvider; label: string }> = [
+      { value: 'deepseek', label: 'DeepSeek 原生搜索' },
+      { value: '0x567', label: `0x567 GPT-6 Luna${ox567 && !ox567.configured ? ' · 未配置密钥' : ''}` },
+      { value: 'brave', label: 'Brave Search' },
+    ];
+    const selected = search.known
+      ? ''
+      : '<option value="" selected disabled>当前服务状态未知</option>';
+    const options = searchOptions.map(option => `<option value="${option.value}"${search.known && search.provider === option.value ? ' selected' : ''}>${esc(option.label)}</option>`).join('');
+    const disabled = search.pending ? ' disabled' : '';
+    const searchHtml = `<section class="section settings-web-search" aria-labelledby="settings-web-search-heading"><div><h2 id="settings-web-search-heading">网页搜索服务</h2><p>选择 Agent 调用网页搜索时使用的服务；更改会保存在本机。0x567 使用已配置的 GPT-6 Luna 模型和 0x567 密钥。</p></div><label>搜索提供方<select class="settings-web-search-provider" aria-label="网页搜索提供方"${disabled}>${search.known ? options : selected + options}</select></label>${search.pending ? '<p role="status">正在读取或保存搜索服务设置…</p>' : ''}${search.error ? `<p class="settings-inline-error" role="status">${esc(search.error)}</p>` : ''}${!search.known || search.error ? `<button type="button" class="secondary settings-web-search-reload" data-action="settings-web-search-reload"${search.pending ? ' disabled' : ''}>重新读取</button>` : ''}</section>`;
+    body = body.replace('</section><section class="section settings-approval-policy"', `</section>${searchHtml}<section class="section settings-approval-policy"`);
   }
   return `<div class="settings-pane"><select class="settings-category-mobile" aria-label="设置分类">${SETTINGS_SECTIONS.map(item => `<option value="${item.id}"${section.id === item.id ? ' selected' : ''}>${item.label}</option>`).join('')}</select><header class="page-heading"><div><h1 id="settings-page-heading">${section.label}</h1><p class="page-desc">${section.description}</p></div>${section.id === 'appearance' ? '<span class="saved-state">更改自动保存</span>' : ''}</header>${body}<p class="settings-feedback" role="status" aria-live="polite">${esc(data.feedback)}</p></div>`;
 }

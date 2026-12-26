@@ -260,9 +260,9 @@ export function toggleThinkOpen(proc: ProcessActivityBlock, thinkId?: string): v
   const think = targets.length ? targets[targets.length - 1] : undefined;
   if (!think) return;
   if (think.phase === "streaming") {
-    think.phase = "pinned";
-    think.pinnedAt = Date.now();
-    think.userOpen = false;
+    // Streaming reasoning is user-toggleable too. Keep streaming state so the
+    // incoming deltas continue updating the same entry without forcing it open.
+    think.userOpen = !think.userOpen;
     syncProcessLegacyFields(proc);
     return;
   }
@@ -317,7 +317,6 @@ export function thinkEntryTitle(
 
 export function isThinkBodyOpen(entry: ThinkEntry): boolean {
   if (!entry.text.trim()) return false;
-  if (entry.phase === "streaming") return true;
   return Boolean(entry.userOpen);
 }
 

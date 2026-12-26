@@ -29,6 +29,7 @@ import {
 } from "electron";
 import { promoteCandidateWithRestart } from "./candidate-promotion";
 import { SidecarSupervisor } from "./sidecar-supervisor";
+import { stopOwnedAgentProcessTree, rememberAgentChild } from "./owned-agent-process-tree";
 import { parseApprovalControlBootstrap, requestApprovalPreferences, type ApprovalControlBootstrap, type ApprovalPreferenceMode, type ApprovalPreferencesPayload } from "./approval-control-client";
 import { createApprovalModeRemember, type ApprovalRememberIdentity } from "./approval-mode-remember";
 import { createLegacySandboxLane, createTrustedLegacyLaneHandlers, resolveRegisteredSandboxRoot } from "./legacy-sandbox-lane";
@@ -71,6 +72,8 @@ import {
   dismissOpeningSplash,
   openingSplashEnabled,
   playOpeningSplash,
+  shouldActivateAfterSplash,
+  wasSplashMinimized,
 } from "./opening-splash";
 import { workbenchDefaultWindowSize } from "./workbench-window-defaults";
 import {
@@ -424,6 +427,8 @@ let autoEvolutionQuitPending = false;
 let autoEvolutionQuitAttempted = false;
 
 let sidecarRestarting = false;
+let emergencyStopLatched = false;
+let emergencyStopInFlight: Promise<{ status: "exited" | "not-running" | "unknown"; message?: string }> | null = null;
 let sidecarOwned = false;
  let sidecarProcessRoot: string | null = null;
 let sidecarEnvironment: NodeJS.ProcessEnv | null = null;
@@ -732,12 +737,15 @@ function startSidecar(root: string = activeSidecarRoot, evolutionBootstrap?: Evo
       const childEnv = fixedHostContext
         ? {...cleanHostEnvironment(),TEMP:path.join(fixedHostContext.profileRoot,"tmp"),TMP:path.join(fixedHostContext.profileRoot,"tmp")}
         : sidecarSpawnEnv(root, nativeApproval, experimentProfileOptIn);
+      if (emergencyStopLatched) throw new Error("服务已紧急停止");
+      const beforeSpawn = Date.now();
       sidecar = spawn(pythonCommand(root, privateLaunch.privateInput !== null), args, {
         cwd: sealedChatH1Fixture ? evolutionTestHostContext!.app_root : fixedHostContext?.binding.instance_root ?? root,
         stdio: [oneClickChildRoot || fixedHostContext ? "pipe" : privateLaunch.stdin, "pipe", "pipe"],
         env: childEnv,
         windowsHide:true, shell:false,
       });
+      rememberAgentChild(sidecar, beforeSpawn);
       sidecarEnvironment = childEnv;
       sidecarApprovalRememberEligible = !staticAstRequested && !nativeApprovalRequested && !selectedBootstrap && privateLaunch.privateInput === null;
     } catch (error) {
@@ -1045,6 +1053,7 @@ async function switchSidecarCandidate(rawRoot: unknown): Promise<Record<string, 
 }
 
 async function ensureSidecar(): Promise<void> {
+  if (emergencyStopLatched) throw new Error("Agent sidecar emergency stop is latched; explicit resume is required");
   const experimentalProfileRequested = process.env.MY_AGENT_EXPERIMENTAL_SELF_EVOLUTION_STATIC_AST === "1"
     || process.env.MY_AGENT_SELF_EVOLUTION_NATIVE_APPROVAL === "1";
   if (!experimentalProfileRequested && DEFAULT_WS_PORT !== 0 && !sidecarOwned && (await waitForPortOpen("127.0.0.1", DEFAULT_WS_PORT))) {
@@ -1232,6 +1241,7 @@ async function performAppQuit(): Promise<void> {
 }
 
 async function restartSidecarAfterCrash(): Promise<void> {
+  if (emergencyStopLatched) return;
   if (oneClickChildRoot) { app.quit(); return; }
   if(fixedHostContext){console.error("[fixed-host] owned sidecar exited; automatic restart is disabled");app.exit(2);return;}
   if (quitting || sidecarRestarting) {
@@ -1738,6 +1748,51 @@ ipcMain.handle("self-evolution-auto:launch", (event) => oneClickAutoTrusted(even
   ? autoEvolutionLauncher.launch()
   : { ok: false, message: "仅可从稳定开发桌面的可信主页面启动自动改造。" });
 
+async function emergencyStopOwnedAgent(): Promise<{ status: "exited" | "not-running" | "unknown"; message?: string }> {
+  if (emergencyStopInFlight) return emergencyStopInFlight;
+  const child = sidecar;
+  if (!child || !sidecarProcessRoot) return { status: "not-running" };
+  emergencyStopLatched = true;
+  closeSidecarNativeApplyTransport(child);
+  emergencyStopInFlight = (async () => {
+    const result = await stopOwnedAgentProcessTree(child);
+    if (result.status === "exited") {
+      if (sidecar === child) {
+        sidecar = null; sidecarProcessRoot = null; sidecarEnvironment = null; sidecarApprovalRememberEligible = false;
+        sidecarInfo = null; sidecarAutoToken = undefined; sidecarOwned = false; approvalControl = null;
+      }
+      return { status: "exited" as const };
+    }
+    if (result.status === "not-running") return { status: "not-running" as const };
+    return { status: "unknown" as const, message: result.message };
+  })().finally(() => { emergencyStopInFlight = null; });
+  return emergencyStopInFlight;
+}
+
+async function resumeOwnedAgent(): Promise<{ status: "resumed" | "unknown"; message?: string }> {
+  if (emergencyStopInFlight || sidecarRestarting || quitting || sidecarCandidateSwitching || adoptionInProgress) {
+    return { status: "unknown", message: "服务仍在切换或停止中。" };
+  }
+  if (!emergencyStopLatched || sidecar || sidecarInfo) return { status: "unknown", message: "服务尚未确认退出，未重复启动。" };
+  emergencyStopLatched = false;
+  sidecarRestarting = true;
+  try {
+    await ensureSidecar();
+    return sidecarInfo ? { status: "resumed" } : { status: "unknown", message: "Agent sidecar did not become ready" };
+  } catch (error) {
+    emergencyStopLatched = true;
+    return { status: "unknown", message: error instanceof Error ? error.message : String(error) };
+  } finally {
+    sidecarRestarting = false;
+  }
+}
+
+ipcMain.handle("agent-sidecar:emergency-stop", (event) => assertShellDevWorkbenchSender(event)
+  ? emergencyStopOwnedAgent()
+  : { status: "unknown", message: "Only the trusted workbench can stop the Agent sidecar" });
+ipcMain.handle("agent-sidecar:resume", (event) => assertShellDevWorkbenchSender(event)
+  ? resumeOwnedAgent()
+  : { status: "unknown", message: "Only the trusted workbench can resume the Agent sidecar" });
 ipcMain.handle("sidecar:get", (event) => {
   if (!sidecarInfo) return null;
   if (!sidecarOwned || !sidecarAutoToken) return sidecarInfo;
@@ -2822,8 +2877,14 @@ async function prepareColdStartWorkbench(): Promise<void> {
 
 /** Reveal workbench and drop splash only after sidecar is ready (failure path dismisses separately). */
 async function revealColdStartWorkbench(): Promise<void> {
-  workbenchWindow?.show();
-  workbenchWindow?.focus();
+  if (wasSplashMinimized()) {
+    workbenchWindow?.minimize();
+  } else if (shouldActivateAfterSplash()) {
+    workbenchWindow?.show();
+    workbenchWindow?.focus();
+  } else {
+    workbenchWindow?.showInactive();
+  }
   await dismissOpeningSplash();
 }
 
@@ -3014,6 +3075,3 @@ app.on("will-quit", () => {
   h1ShutdownStage("will_quit");
   globalShortcut.unregisterAll();
 });
-
-
-

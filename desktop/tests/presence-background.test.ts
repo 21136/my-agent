@@ -11,8 +11,8 @@ const welcomeThemeAssets = [
   ["dark", "presence-dark.png"],
 ] as const;
 const chatThemeAssets = [
-  ["light", "chat-background-light.png"],
-  ["dark", "chat-background-dark.png"],
+  ["light", "chat-background-breeze-day.png"],
+  ["dark", "chat-background-breeze-night.png"],
 ] as const;
 const sessionSwitchAssets = [
   ["light", "session-switch-light.jpg"],
@@ -27,8 +27,10 @@ function assertWallpaperRule(theme: string, asset: string, stateSelector: string
   const match = stylesheet.match(rule);
   assert.ok(match, `missing ${theme} wallpaper on stable unified-main`);
   assert.match(match[1], new RegExp(`url\\(\"?\\.\\/assets\\/${asset.replaceAll(".", "\\.")}`));
+  assert.match(match[1], /var\(--chat-wallpaper-veil,\s*0\)/);
+  assert.match(match[1], /clamp\(0,\s*var\(--chat-wallpaper-veil,\s*0\),\s*0\.6\)/);
   assert.match(match[1], /background-size:\s*cover/);
-  assert.match(match[1], /background-position:\s*center/);
+  assert.match(match[1], /background-position:\s*(?:right\s+)?center/);
 }
 
 test("welcome wallpapers are anchored to the stable outer main and cover the composer area", () => {
@@ -44,10 +46,28 @@ test("active-chat wallpapers are anchored to the stable outer main, not the scro
   assert.doesNotMatch(stylesheet, /\.unified-chat:has\(/);
 });
 
+test("wallpaper veil is opt-in and local welcome copy has theme-aware contrast", () => {
+  assert.match(stylesheet, /url\("\.\/assets\/chat-background-breeze-day\.png"\)/);
+  assert.doesNotMatch(stylesheet, /linear-gradient\(90deg,\s*rgb\(246 249 255/);
+  assert.doesNotMatch(baseStylesheet, /\.unified-shell\[data-main-focus="chat"\]\[data-perspective="project"\]\s+\.unified-stage\s*\{[^}]*38%/s);
+  assert.doesNotMatch(baseStylesheet, /\.unified-shell\[data-main-focus="chat"\]\s+\.unified-composer-dock\s*\{[^}]*border-top:\s*1px[^}]*background:\s*color-mix/s);
+  assert.match(stylesheet, /background-position:\s*right center/);
+  assert.match(stylesheet, /html\[data-theme="light"\][\s\S]*?\.unified-presence-greeting[\s\S]*?text-shadow:/);
+  assert.match(stylesheet, /html\[data-theme="dark"\][\s\S]*?\.unified-presence-greeting[\s\S]*?text-shadow:/);
+  assert.match(stylesheet, /\.unified-presence-chip\s*\{[^}]*background:\s*color-mix\(in srgb, var\(--ma-surface\) 94%, transparent\)/s);
+});
+
+test("chat shell removes the global stage veil and bottom composer band", () => {
+  assert.match(
+    stylesheet,
+    /html\[data-theme\]\s+\.unified-shell\[data-main-focus="chat"\]\[data-perspective="project"\]\s+\.unified-composer-dock\s*\{[^}]*background:\s*transparent[^}]*border-top:\s*0/s,
+  );
+  assert.doesNotMatch(stylesheet, /linear-gradient\(90deg,\s*rgb\(246 249 255/);
+});
 test("chat stage and transcript are transparent so the fixed main wallpaper remains continuous", () => {
   assert.match(
     stylesheet,
-    /html\[data-theme\]\s+\.unified-shell\[data-main-focus="chat"\]\s+\.unified-stage,\s*html\[data-theme\]\s+\.unified-shell\[data-main-focus="chat"\]\s+\.unified-chat\s*\{\s*background:\s*transparent/s,
+    /html\[data-theme\]\s+\.unified-shell\[data-main-focus="chat"\]\[data-perspective="project"\]\s+\.unified-stage,\s*html\[data-theme\]\s+\.unified-shell\[data-main-focus="chat"\]\s+\.unified-chat\s*\{\s*background:\s*transparent/s,
   );
   const mainRule = baseStylesheet.match(/\.unified-main\s*\{([^}]*)\}/s);
   const chatRule = baseStylesheet.match(/(?:^|\r?\n)\.unified-chat\s*\{([^}]*)\}/s);

@@ -97,3 +97,69 @@ html[data-theme="dark"] .unified-tool-region { --settings-line: #302a41; --setti
     display: block;
   }
 }
+
+/* Keep the conversation scenery behind settings, not behind individual form rows. */
+.app-frame:has(.unified-shell[data-main-focus="settings"]) > #app-chrome:not(:has(.app-chrome-route:not(.hidden))) {
+  display: none;
+}
+.unified-shell[data-main-focus="settings"] {
+  --panel-gap: clamp(12px, 3vw, 60px);
+}
+
+.unified-shell.is-tool-fullpage[data-main-focus="settings"] .unified-stage {
+  background: url("./assets/chat-background-breeze-day.png") right center / cover no-repeat;
+  padding: min(4vh, 42px) var(--panel-gap);
+}
+.unified-shell.is-tool-fullpage[data-main-focus="settings"] .unified-tool-region {
+  width: min(100%, 1180px);
+  margin-inline: auto;
+  border-radius: 22px;
+  border: 1px solid var(--ma-border);
+  background: color-mix(in srgb, var(--ma-surface) 96%, transparent);
+  box-shadow: 0 12px 44px #10184126;
+}
+@media (min-width: 1300px) {
+  .unified-shell.is-tool-fullpage[data-main-focus="settings"] .unified-tool-region {
+    width: min(77vw, 1180px);
+    margin-inline: max(0px, calc(39vw - 590px)) auto;
+  }
+}
+[data-main-focus="settings"] .unified-tool-heading { padding: 10px 22px; font-weight: 600; }
+#unified-settings .settings-pane { width: 100%; min-width: 0; padding: clamp(16px, 2.2vw, 32px); }
+#unified-settings .page-heading { padding-bottom: 16px; }
+@media (min-width: 721px) {
+  #unified-settings:not([hidden]) {
+    display: grid;
+    grid-template-columns: clamp(136px, 13vw, 184px) minmax(0, 1fr);
+    align-items: start;
+  }
+  #unified-settings .settings-category-nav {
+    flex-direction: column;
+    padding: 28px 12px;
+    background: transparent;
+    backdrop-filter: none;
+    border: none;
+  }
+  #unified-settings .settings-category-nav button { padding: 12px; }
+  #unified-settings .settings-pane { border-left: 1px solid var(--ma-border); min-height: 100%; }
+}
+#unified-settings .theme-mini {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 2.1;
+  min-height: 112px;
+  background: url("./assets/chat-background-breeze-day.png") right 32% / cover no-repeat;
+  grid-template-columns: 42px minmax(0, 1fr);
+}
+html[data-theme="dark"] .unified-shell.is-tool-fullpage[data-main-focus="settings"] .unified-stage,
+#unified-settings .theme-mini.is-dark { background-image: url('./assets/chat-background-breeze-night.png'); }
+#unified-settings .theme-mini-side { padding: 14px 0 0 8px; background: none; border: none; }
+#unified-settings .mini-nav-dot { display: none; }
+#unified-settings .theme-mini-chat { padding: 14px 4px; max-width: 72%; }
+#unified-settings .mini-name { color: #23204e; font-weight: 600; text-shadow: 0 0 5px white; }
+#unified-settings .is-dark .mini-name { color: white; text-shadow: 0 0 5px #14132d; }
+#unified-settings .mini-bubble { box-shadow: 0 2px 8px #16134418; padding: 6px 8px; }
+@media (max-width: 720px) {
+  .unified-shell.is-tool-fullpage[data-main-focus="settings"] .unified-stage { padding: 8px; }
+  [data-main-focus="settings"] .unified-tool-heading { padding: 8px 16px; }
+}

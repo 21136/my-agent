@@ -29,6 +29,13 @@ from work_records import WorkRecordStore
 from tests.test_project_worker_host import _host, _response
 
 
+@pytest.fixture(autouse=True)
+def isolate_worker_transport(monkeypatch):
+    # Diagnostic requests use the same mocked HTTP client. Rejected dispatches must
+    # still surface errors, but no diagnostic model call belongs to the worker count.
+    monkeypatch.setattr(server.WsBridge, "schedule_captured_diagnostic", lambda *_: False)
+
+
 PROJECTS = ("ws-batch-alpha", "ws-batch-beta", "ws-batch-gamma")
 REQUEST = (
     "Execute a three-project batch with run_project_workers: for each of ws-batch-alpha, "
@@ -112,6 +119,8 @@ def test_real_websocket_user_message_runs_real_agent_and_worker_host(monkeypatch
     # The websocket consumed an actual user.message; each worker must also have
     # real queued/authorized/started/ended host lifecycle telemetry.
     batch_events = [event for event in events if event.get("type") == "user.message.persisted"]
+    from tests.chat_contract_checks import assert_chat_events
+    assert "user.message.persisted" in assert_chat_events(events)
     assert batch_events, "the WebSocket user.message route must persist/acknowledge the incoming message"
     trace_lines = [record.getMessage() for record in caplog.records
                    if "event=project_worker_batch " in record.getMessage()]
@@ -173,7 +182,8 @@ def test_real_websocket_user_message_runs_two_candidate_schedule_batch(monkeypat
             if self.calls == 1:
                 schema = next(t["function"]["parameters"] for t in tools
                               if t["function"]["name"] == "run_project_workers")
-                assert schema["properties"]["schedule_candidates"]["maxItems"] == 2
+                from project_worker_limits import schedule_dispatch_batch_max
+                assert schema["properties"]["schedule_candidates"]["maxItems"] == schedule_dispatch_batch_max() == 6
                 candidates = [{"project_id": project_id,
                                "item_id": source_items[project_id]["item_id"],
                                "requirement_id": source_items[project_id]["requirement_id"],

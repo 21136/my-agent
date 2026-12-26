@@ -304,3 +304,95 @@ def test_session_status_refresh_does_not_reclassify_current_process_active_goal_
         assert goal_event["status"] == "active"
         assert goal_event["pause_reason"] is None
         assert "process_instance_id" not in goal_event
+
+
+def test_goal_id_scoped_status_rejects_wrong_goal_and_abandon_is_terminal():
+    with temporary_agent_paths(copy_tool_dirs=("common/write_text",)) as paths:
+        session = create_new(paths, conversation_id="20261222-goal-id-control")
+        session.meta.turn_mode = "agent"
+        session.save()
+        runtime = GoalRuntime(Path(session.session_dir))
+        state = runtime.ensure_goal(goal_text="keep unverified work")
+        state.status = "paused"
+        state.pause_reason = "budget_exhausted"
+        runtime.save()
+        events = []
+        bridge = WsBridge(emit=events.append, paths=paths)
+        repl = _build_repl(session, paths, bridge, work_record_controller_factory=lambda *_args: None)
+        repl.agent._run_turn_impl = lambda *_args, **_kwargs: pytest.fail("wrong ID must not execute")
+
+        wrong = repl.agent.run_turn(f"/goal status:{'0' * 32}")
+        assert wrong.finish_reason == "goal_control_rejected"
+        assert GoalRuntime(Path(session.session_dir)).load().goal_id == state.goal_id
+        assert any(e.get("type") == "goal.state" and e.get("goal_id") == state.goal_id for e in events)
+
+        abandoned = repl.agent.run_turn(f"/goal abandon:{state.goal_id}")
+        final = GoalRuntime(Path(session.session_dir)).load()
+        assert abandoned.finish_reason == "goal_abandoned"
+        assert final is not None and final.status == "stopped"
+        assert final.pause_reason == "abandoned" and final.stop_requested
+        history = __import__("json").loads((Path(session.session_dir) / "goal-history.json").read_text(encoding="utf-8"))
+        assert any(row["goal_id"] == state.goal_id and row["pause_reason"] == "abandoned" for row in history)
+        from goal_checkpoint import recovery_request
+        assert recovery_request(GoalRuntime(Path(session.session_dir)), session, True)[0] is None
+        event = [e for e in events if e.get("type") == "goal.state"][-1]
+        assert event["status"] == "stopped" and event["pause_reason"] == "abandoned"
+        repeated = repl.agent.run_turn(f"/goal abandon:{state.goal_id}")
+        assert repeated.finish_reason != "goal_abandoned"
+        assert "未完成" in repeated.assistant_text
+
+
+def test_goal_status_event_exposes_only_last_eight_checkpoint_receipts():
+    from goal_checkpoint import Checkpoint
+    from goal_runtime import GoalRuntime
+    from pathlib import Path
+    from session import create_new
+    from server import WsBridge, _build_repl
+    from tests.isolation_helpers import temporary_agent_paths
+
+    with temporary_agent_paths(copy_tool_dirs=("common/write_text",)) as paths:
+        session = create_new(paths, conversation_id="20261222-goal-step-events")
+        session.meta.turn_mode = "agent"
+        runtime = GoalRuntime(Path(session.session_dir))
+        runtime.ensure_goal(goal_text="receipt metadata only")
+        checkpoint = Checkpoint(runtime, session.paths)
+        checkpoint.rows = [
+            {"run": "run", "tool": f"safe_tool_{i}", "key": f"private-args-{i}",
+             "status": "done", "file": f"workspace/file-{i}.txt"}
+            for i in range(10)
+        ]
+        checkpoint.save()
+        hydrated = GoalRuntime(Path(session.session_dir))
+        assert hydrated.load() is not None
+        event = hydrated.status_event()
+        assert event is not None
+        assert len(event["checkpoint_steps"]) == 8
+        assert event["checkpoint_steps"][0]["step"] == 3
+        assert all(set(row) == {"step", "tool", "status", "file"} for row in event["checkpoint_steps"])
+        assert "private-args" not in repr(event)
+
+
+def test_abandon_only_accepts_paused_or_stopped_and_rejects_repeat(tmp_path):
+    from goal_runtime import GoalRuntime
+
+    for status, stop_requested in (("idle", False), ("active", False), ("done", False), ("failed", False), ("stopped", False)):
+        runtime = GoalRuntime(tmp_path / status)
+        state = runtime.ensure_goal(goal_text=status)
+        state.status = status
+        state.stop_requested = stop_requested
+        runtime.save()
+        with pytest.raises(RuntimeError):
+            runtime.abandon()
+        unchanged = runtime.state
+        assert unchanged is not None and unchanged.status == status
+        assert unchanged.pause_reason is None
+
+    runtime = GoalRuntime(tmp_path / "paused")
+    state = runtime.ensure_goal(goal_text="paused")
+    state.status = "paused"
+    runtime.save()
+    runtime.abandon()
+    assert runtime.state is not None and runtime.state.status == "stopped"
+    assert runtime.state.stop_requested and runtime.state.pause_reason == "abandoned"
+    with pytest.raises(RuntimeError):
+        runtime.abandon()

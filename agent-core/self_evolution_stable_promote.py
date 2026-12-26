@@ -18,6 +18,7 @@ from typing import Callable
 
 from self_evolution_auto_runner import DockerVerifier
 from self_evolution_sandbox_rebuild import _git_executable
+from self_evolution_protection import guard_model_paths
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +96,7 @@ class StablePromoter:
         try:
             root = self._root()
             delta = self._worker_delta(repo, commit)
+            guard_model_paths(delta.keys(), operation="promote experiment candidate")
             if not delta:
                 return PromotionResult("no_change", "worker commit contains no scoped changes")
             verifier = DockerVerifier(

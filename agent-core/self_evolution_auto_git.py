@@ -17,6 +17,8 @@ import unicodedata
 from pathlib import Path
 from typing import Mapping
 
+from self_evolution_protection import guard_model_paths
+
 
 TARGET_NAME = "my-agent-auto-target"
 BASE_REF = "refs/heads/experiment-base"
@@ -418,6 +420,7 @@ class GitExperiment:
             raise GitExperimentError("candidate tree contains no changes")
         for path in changed:
             _validate_relpath(path)
+            guard_model_paths([path], operation="publish experiment candidate")
             if not path.startswith("agent-core/"):
                 raise GitExperimentError("candidate paths must be under agent-core/")
             if _is_test_path(path):

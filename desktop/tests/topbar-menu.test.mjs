@@ -6,12 +6,12 @@ const topbar = readFileSync(new URL("../src/shells/unified/topbar.ts", import.me
 const cssPath = new URL("../src/shells/unified/topbar-menu.css", import.meta.url);
 const index = readFileSync(new URL("../src/shells/unified/index.ts", import.meta.url), "utf8");
 
- test("topbar exposes concise destinations directly and no longer renders the overflow overlay", () => {
+ test("topbar keeps direct destinations and groups daily restart under more", () => {
   for (const [id, label] of [["docs", "文档"], ["music", "听歌"], ["shell-dev", "双车道"], ["settings", "设置"]]) {
     assert.ok(topbar.includes(`["${id}", "${label}"]`));
   }
   assert.doesNotMatch(topbar, /<details class="unified-topbar-menu"/);
-  assert.doesNotMatch(topbar, /aria-label="更多操作"/);
+  assert.match(topbar, /aria-label="更多操作"[\s\S]*headerCtaButton\(restartCta\)/);
   assert.doesNotMatch(topbar, /全局模型选择|自动识别语义/);
   assert.doesNotMatch(topbar, /终端与服务/);
   assert.match(topbar, /unified-topbar-shortcut/);

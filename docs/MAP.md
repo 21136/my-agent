@@ -25,16 +25,23 @@
 
 | 修改对象 | 当前入口 |
 |---|---|
-| Agent 主循环、回合意图 | `agent-core/agent.py`、`turn_intent.py`、`router.py` |
+| Agent 主循环、回合意图 | `agent-core/agent.py`、`agent_turn_types.py`、`turn_intent.py`、`router.py` |
+| 工作记录与卡片查询 | `agent_work_queries.py` 识别意图，`agent_work_handlers.py` 处理查询与卡片操作，`Agent._route_work_query` 控制顺序。 |
 | 目标状态、执行生命周期、预算 | `agent-core/goal_runtime.py`、`execution_lifecycle.py`、`runtime_guards.py` |
 | 项目接入、制品与验收 | `agent-core/project_mode.py`、`project_manifest.py`、`project_verify.py`、`external_project.py` |
 | 权限、路径与工具执行 | `agent-core/tools/executor.py`、`write_policy.py`、`boundaries.py`、`host_scope.py` |
 | 工具与子代理 | `agent-core/tools/`、`subagent.py`、`evolve/tools/`、`evolve/subagents/` |
-| 多项目 worker 派工与隔离执行 | `agent-core/agent.py`、`project_worker_host.py`、`project_worker_model_loop.py`、`project_worker_execution.py`；桌面进度 `desktop/src/shells/unified/project-worker-progress.ts`；验收边界见 [MULTI-PROJECT-ORCHESTRATION](./MULTI-PROJECT-ORCHESTRATION.md) |
+| 单聊天入口的工作区派工 | `agent-core/workspace_dispatch.py` 匹配已登记的项目 ID 和外部目录名，`agent.py` 主模型在当轮选择 `run_project_workers`。`server.py` 的 `workspace_task` 将工作期间收到的新项目任务交给主模型。 |
+| 多项目 worker 派工与隔离执行 | `agent-core/worker_dispatch_request.py` 校验批次，`agent_worker_dispatch.py` 执行派工，`agent_worker_records.py` 关联工作记录，`project_worker_host.py`、`project_worker_model_loop.py`、`project_worker_execution.py`；桌面进度 `desktop/src/shells/unified/project-worker-progress.ts`；验收边界见 [MULTI-PROJECT-ORCHESTRATION](./MULTI-PROJECT-ORCHESTRATION.md) |
 | 会话事项记录、概况与控制 | `agent-core/work_records.py`、`work_records_overview_api.py`、`multi_project_work_records_overview_api.py`、`server.py`；Desktop `desktop/src/shells/unified/current-work-overview.ts`；当前会话概况 + 用户确认的已映射项目只读聚合，非全局调度器 |
 | 生图与视频一方工具 | `agent-core/tools/builtin/generate_image.py`、`generate_video.py`；Agent 指引见 `evolve/tool-catalog/INDEX.md` 和 `docs/TOOLS.md` |
 | Skill 注册与按需加载 | `agent-core/skill_runtime.py`、`skill_registry.py`、`tools/builtin/load_workflow_skill.py`、`evolve/skills/`；worker 授予见 `project_worker_host.py`、`work_records_schedule_dispatch.py`。现行规则见 [LAYERS.md](./LAYERS.md) §2.3a |
 | 模型、路由和凭据读取 | `agent-core/llm_client.py`、`llm_routing.py`、`llm_models.py`、`llm_secrets.py` |
+| 后台任务与工作记录自动识别 | `agent-core/background_tasks.py` 管理进程内活动任务去重、连接级分类并发和取消。`auto_recognition_runtime.py` 负责识别、确认和提交，识别名额在等待确认前释放。授权及原子写入检查仍由原流程执行。 |
+| 错误现场持久化与 LLM 调查 | [ERROR-DIAGNOSTICS](./ERROR-DIAGNOSTICS.md)、`agent-core/error_diagnostics.py`、`diagnostic_runtime.py`、`server.py`；Desktop 卡片在 `desktop/src/shells/unified/` |
+| 单聊天入口与工作区事件协议 | `agent-core/ws_chat_contract.py` 定义桌面发送的 `user.message`、聊天回执、指令状态、项目反馈和进度。运行 `python scripts/generate_chat_contract.py` 更新 `desktop/src/api/chat-contract.generated.ts`，加 `--check` 检查差异。会话绑定、权限与时序仍由两端运行时代码检查。 |
+| 桌面 WebSocket 消息收发 | `agent-core/ws_inbox.py` 解析消息并并发交给 `_handle_incoming`，`ws_outbox.py` 负责顺序发送和工作卡片发送回执。连接关闭、会话切换和回合锁仍由 `server.py` 管理。 |
+| 桌面 WebSocket 消息路由 | `server.py` 的 `_dispatch` 先检查运行模式，再交给 `ws_routes.py`。项目文档、终端、设置等接口在 `ws_api_handlers.py`。用户消息和命令保留独立回合返回值。新增路由时同步检查 `_handle_incoming` 的会话绑定和执行限制。 |
 | API、会话和 sidecar | `agent-core/server.py`、`session.py`、`project_api.py`、`terminal_api.py` |
 | 会话工具结果冲突诊断 | `agent-core/incident_repair.py`、`incident_repair_publish.py`；[使用与验收](./INCIDENT-REPAIR.md) |
 | Electron 进程、预加载与 sidecar | `desktop/electron/main.ts`、`preload.ts`、`sidecar-supervisor.ts`；专属窗口启停见 `self-evolution-one-click.ts`、`self-evolution-sidecar-shutdown.ts` |

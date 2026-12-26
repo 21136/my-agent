@@ -71,7 +71,8 @@ export function sanitizeAssistantMarkdown(text: string): string {
   }
   // UX-030 — repair common model markdown glitches before marked.parse
   cleaned = cleaned.replace(/^\[continue\]\s*$/gim, "");
-  cleaned = cleaned.replace(/[ \t]+`{2,}\s*$/gm, "");
+  // Never consume a closing fence or trailing backticks inside a code sample.
+  if (!/^ {0,3}(?:`{3,}|~{3,})/m.test(cleaned)) cleaned = cleaned.replace(/[ \t]+`{2,}\s*$/gm, "");
   cleaned = cleaned.replace(
     /命令[：:]\s*\\?`+\s*(powershell\b[^\n`]*)/gim,
     (_match, cmd: string) => `\n\n\`\`\`powershell\n${cmd.trim()}\n\`\`\`\n`,

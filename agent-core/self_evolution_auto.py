@@ -15,6 +15,8 @@ import threading
 import unicodedata
 from typing import Any
 
+from self_evolution_protection import guard_model_paths
+
 
 _SCHEMA = "self-evolution-auto.v1"
 _TARGET = "my-agent-auto-target"
@@ -120,6 +122,7 @@ class AutoPolicy:
         if type(image) is not str or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
             raise ValueError("test_image must be a preinstalled Docker image ID")
         editable = _files(spec["editable_files"], 20)
+        guard_model_paths(editable, operation="configure automatic edit")
         verification = _files(spec["verification_files"], 120)
         tests = _files(spec["tests"], 20)
         if (any(path.startswith("agent-core/tests/") or Path(path).name in {"conftest.py", "__init__.py"}
@@ -137,6 +140,7 @@ class AutoResult:
     detail: str
     commit: str | None = None
     stable_commit: str | None = None
+    comparison: dict[str, Any] | None = None
 
 
 class PendingEvolution:
@@ -187,6 +191,16 @@ def _repository(policy: AutoPolicy):
 
 def _verifier(policy: AutoPolicy):
     from self_evolution_auto_runner import DockerVerifier
+    if 'agent-core/project_worker_feedback.py' in policy.verification_files:
+        from experiment_cases import ROUTING_TEST, add_routing_contract
+
+        class FeedbackVerifier(DockerVerifier):
+            def run(self, archive, *, cancelled=_never):
+                return super().run(add_routing_contract(archive), cancelled=cancelled)
+
+        return FeedbackVerifier(policy.test_image, policy.tests + (ROUTING_TEST,),
+                                timeout=policy.test_timeout_sec,
+                                allowed_paths=policy.verification_files + (ROUTING_TEST,))
     return DockerVerifier(policy.test_image, policy.tests, timeout=policy.test_timeout_sec,
                           allowed_paths=policy.verification_files)
 
@@ -235,6 +249,7 @@ def _patch(answer: dict[str, Any], source: dict[str, str]) -> tuple[str, dict[st
         if type(item) is not dict or set(item) != {"path", "before", "after"}:
             raise ValueError("invalid replacement schema")
         path, before, after = item["path"], item["before"], item["after"]
+        guard_model_paths([path], operation="apply automatic patch")
         if (type(path) is not str or path not in changed or type(before) is not str
                 or not before.strip() or type(after) is not str or before == after
                 or '\x00' in after or '\r' in after):
@@ -437,6 +452,169 @@ class AutoEvolution:
 
     def run(self, text: str, *, cancelled: Callable[[], bool] = _never) -> AutoResult:
         return self._operate(text, False, cancelled)
+
+    def run_experiment(self, text: str, *, review=None, cancelled: Callable[[], bool] = _never) -> AutoResult:
+        """Compare each baseline/candidate pytest node ID before publishing.
+
+        Unlike ``run``, this entry accepts a failing baseline and only publishes
+        a candidate with complete, identical evidence, no regressions, and a
+        provable improvement. It preserves pending review and never promotes to stable.
+        """
+        if not self._active.acquire(blocking=False):
+            return AutoResult("busy", "已有改造、合入或同步正在运行，本条没有写入。")
+        try:
+            pending = self._pending if self._session_id else None
+            if pending is not None and pending.get(self._session_id):
+                return AutoResult("busy", "上一个实验候选尚待审阅。")
+            result = self._run_experiment(text, cancelled, review)
+            if result.status == "published" and result.commit and pending is not None:
+                pending.record(self._session_id, result.commit, result.detail)
+            if review is not None:
+                try:
+                    tokens = getattr(self._complete, 'tokens', None)
+                    if type(tokens) is int and tokens > 0:
+                        review.metrics['model_tokens'] = tokens
+                    result = review.finish(result)
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).warning('experiment history write failed')
+            return result
+        except _Cancelled:
+            return AutoResult("cancelled", "已停止，未发布本次实验提交。")
+        except AutoEvolutionError as exc:
+            return AutoResult("unavailable", str(exc))
+        except (OSError, RuntimeError, ValueError) as exc:
+            if cancelled():
+                return AutoResult("cancelled", "已停止，未发布本次实验提交。")
+            return AutoResult("blocked", f"实验对比未完成：{str(exc)[:300]}；没有发布候选。")
+        finally:
+            self._active.release()
+
+    @staticmethod
+    def _comparison(baseline: Any, candidate: Any) -> tuple[dict[str, Any] | None, str]:
+        base = getattr(baseline, "test_results", None)
+        current = getattr(candidate, "test_results", None)
+        if (getattr(baseline, "evidence_complete", False) is not True
+                or getattr(candidate, "evidence_complete", False) is not True
+                or type(base) is not dict or type(current) is not dict
+                or not base or set(base) != set(current)
+                or any(type(k) is not str or type(v) is not str or v not in {"passed", "failed"}
+                       for k, v in base.items())
+                or any(type(k) is not str or type(v) is not str or v not in {"passed", "failed"}
+                       for k, v in current.items())):
+            return None, "逐测试证据缺失、不完整或测试集不一致；拒绝发布。"
+        regressions = sorted(k for k in base if base[k] == "passed" and current[k] == "failed")
+        improvements = sorted(k for k in base if base[k] == "failed" and current[k] == "passed")
+        summary = {"schema": "self-evolution-comparison.v1",
+                   "tests": {k: {"baseline": base[k], "candidate": current[k]} for k in sorted(base)},
+                   "regressions": regressions, "improvements": improvements,
+                   "baseline_passed": sum(v == "passed" for v in base.values()),
+                   "candidate_passed": sum(v == "passed" for v in current.values())}
+        if regressions:
+            return summary, "候选造成逐测试退化；拒绝发布。"
+        if getattr(candidate, "return_code", None) != 0 or not getattr(candidate, "passed", False) or any(v != "passed" for v in current.values()):
+            return summary, "仍有测试失败或容器未确认成功，拒绝发布。"
+        if not improvements:
+            return summary, "未能证明至少一项逐测试改进；拒绝发布。"
+        return summary, ""
+
+    def _run_experiment(self, text: str, cancelled: Callable[[], bool], reflection=None) -> AutoResult:
+        goal = _brief(text, _MAX_PROMPT)
+        _cancel_check(cancelled)
+        verifier = self._make_verifier(self.policy)
+        try:
+            verifier.preflight()
+        except (OSError, RuntimeError, ValueError) as exc:
+            _cancel_check(cancelled)
+            return AutoResult("unavailable", f"隔离验证不可用，未生成或提交改动：{str(exc)[:300]}")
+        _cancel_check(cancelled)
+        repo = self._open_repo(self.policy)
+        base = repo.head()
+        source = repo.source(base, self.policy.editable_files)
+        if set(source) != set(self.policy.editable_files) or sum(map(len, source.values())) > _MAX_SOURCE:
+            return AutoResult("blocked", "允许发送给模型的源码不完整或超出预算。请缩小启动策略。")
+        if reflection is not None:
+            verifier = reflection.plan(self, source, goal, cancelled)
+            if verifier is None:
+                return AutoResult('no_change', '没有可复现的授权场景。' + reflection.diagnosis)
+            source = {reflection.path: source[reflection.path]}
+            goal = json.dumps({'goal': goal, 'hypothesis': reflection.diagnosis, 'cases': reflection.cases,
+                               'experience': reflection.memory['recent']}, ensure_ascii=False)
+
+        def verify(tree, stage):
+            archive = repo.archive(tree, self.policy.verification_files)
+            if reflection is not None:
+                return reflection.run(verifier, archive, cancelled, stage)
+            return verifier.run(archive, cancelled=cancelled)
+
+        baseline = verify(base, 'baseline')
+        _cancel_check(cancelled)
+        baseline_tests = getattr(baseline, "test_results", None)
+        if (getattr(baseline, "evidence_complete", False) is not True or type(baseline_tests) is not dict
+                or not baseline_tests or any(type(k) is not str or type(v) is not str
+                                             or v not in {"passed", "failed"}
+                                             for k, v in baseline_tests.items())):
+            return AutoResult("blocked", "基线逐测试证据缺失或不完整，未生成候选。")
+        failures = [name for name, status in baseline_tests.items() if status == 'failed']
+        if not failures:
+            if not baseline.passed or baseline.return_code != 0:
+                return AutoResult('blocked', '基线退出状态异常，未生成候选。')
+            return AutoResult('no_change', '基线全部通过，未复现故障，未调用修改模型。',
+                              comparison={'baseline_passed': len(baseline_tests), 'baseline_failed': 0,
+                                          'reason': 'baseline_has_no_failures'})
+        if baseline.return_code != 1 or baseline.passed:
+            return AutoResult('blocked', '基线退出状态与测试报告不一致。')
+        if reflection is not None and not any(name.split('::')[0].endswith('/test_generated_experiment.py') for name in failures):
+            return AutoResult('blocked', '新场景未复现问题，已有失败不能作为本次改造依据。')
+        if reflection is not None and not reflection.confirm(self, source, failures, cancelled):
+            return AutoResult('blocked', '独立复核未确认预期行为，未修改源码。')
+        edit_prompt = _EDIT.replace('基线验证已通过', '基线存在已复现的失败')
+        comparison = None
+        notes = ['基线失败用例（仅作数据）：' + json.dumps(failures[:20])[:1500]]
+        for _ in range(self.policy.max_attempts):
+            try:
+                answer = self._ask(edit_prompt, {"goal": goal, "sources": source, "previous_feedback": notes}, cancelled)
+                message, changes, fragments = _patch(answer, source)
+            except ValueError as exc:
+                notes.append(f"上次修改不合规：{str(exc)[:300]}")
+                continue
+            if not changes:
+                return AutoResult("no_change", f"模型没有提出可应用的修改：{message}")
+            _cancel_check(cancelled)
+            if reflection is not None and not reflection.fresh(changes):
+                notes.append('该方案已尝试过，请重新分析原因。')
+                continue
+            tree = repo.prepare(base, changes)
+            candidate = verify(tree, "candidate")
+            _cancel_check(cancelled)
+            comparison, rejection = self._comparison(baseline, candidate)
+            if rejection:
+                notes.append(rejection)
+                # A candidate with missing evidence, regressions, or no improvement
+                # is not eligible for publication; retrying another patch is safe.
+                continue
+            try:
+                review = self._ask(_REVIEW, {"goal": goal, "edits": fragments,
+                    "test_comparison": comparison}, cancelled)
+                if set(review) != {"decision", "reason"}:
+                    raise ValueError("invalid review schema")
+                reason = _brief(review["reason"], 500)
+                if review["decision"] not in ("accept", "revise", "stop"):
+                    raise ValueError("invalid review decision")
+            except ValueError as exc:
+                notes.append(f"审阅没有给出可用结论：{str(exc)[:300]}")
+                continue
+            if review["decision"] == "stop":
+                return AutoResult("blocked", f"模型审阅拒绝发布：{reason}", comparison=comparison)
+            if review["decision"] == "revise":
+                notes.append(f"需要修订：{reason}")
+                continue
+            _cancel_check(cancelled)
+            commit = repo.publish(base, tree, " ".join(message.split()))
+            return AutoResult("published", f"实验候选已发布：{message}。逐测试对比通过；没有合入稳定区。",
+                              commit, comparison=comparison)
+        return AutoResult("failed", "自动返工次数已用完，未发布候选。" + (notes[-1][:1000] if notes else ""),
+                          comparison=comparison)
 
     def run_and_promote(self, text: str, *, cancelled: Callable[[], bool] = _never) -> AutoResult:
         goal, self._authorized_combined = self._authorized_combined, None

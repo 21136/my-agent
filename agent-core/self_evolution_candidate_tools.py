@@ -20,6 +20,7 @@ import time
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Mapping, Sequence
 
+from self_evolution_protection import guard_model_write
 from self_evolution_verification import VerificationRunner
 from self_evolution_worker import HostTool, SelfEvolutionWorkerContext
 
@@ -445,6 +446,10 @@ def build_self_evolution_candidate_tools(
 
     def write_file(context: SelfEvolutionWorkerContext, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
         parts = _relative(arguments.get("path"))
+        try:
+            guard_model_write("/".join(parts), operation="write candidate file")
+        except (ValueError, PermissionError):
+            raise CandidateToolError("candidate_path_protected") from None
         content = arguments.get("content")
         if type(content) is not str:
             raise CandidateToolError("content_invalid")

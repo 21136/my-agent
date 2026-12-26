@@ -1,0 +1,99 @@
+const CHAT_APPEARANCE_STORAGE_KEY = "chat_appearance_v1";
+
+export interface ChatAppearance {
+  wallpaperVeil: number;
+  bubbleOpacity: number;
+  localBlur: boolean;
+}
+
+export const CHAT_WALLPAPER_VEIL_MAX = 0.6;
+export const CHAT_BUBBLE_OPACITY_MIN = 0.8;
+export const CHAT_BUBBLE_OPACITY_MAX = 1;
+export const CHAT_APPEARANCE_DEFAULT: Readonly<ChatAppearance> = Object.freeze({
+  wallpaperVeil: 0,
+  bubbleOpacity: 0.93,
+  localBlur: true,
+});
+
+function finiteNumber(value: unknown, fallback: number): number {
+  if (typeof value !== "number" && typeof value !== "string") return fallback;
+  if (typeof value === "string" && !value.trim()) return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+export function normalizeChatAppearance(value: unknown): ChatAppearance {
+  const source = value && typeof value === "object" ? value as Partial<Record<keyof ChatAppearance, unknown>> : {};
+  const wallpaperVeil = Math.min(CHAT_WALLPAPER_VEIL_MAX, Math.max(0, finiteNumber(source.wallpaperVeil, CHAT_APPEARANCE_DEFAULT.wallpaperVeil)));
+  const bubbleOpacity = Math.min(CHAT_BUBBLE_OPACITY_MAX, Math.max(CHAT_BUBBLE_OPACITY_MIN, finiteNumber(source.bubbleOpacity, CHAT_APPEARANCE_DEFAULT.bubbleOpacity)));
+  return { wallpaperVeil: Math.round(wallpaperVeil * 100) / 100, bubbleOpacity: Math.round(bubbleOpacity * 100) / 100, localBlur: typeof source.localBlur === "boolean" ? source.localBlur : CHAT_APPEARANCE_DEFAULT.localBlur };
+}
+
+export function readChatAppearance(): ChatAppearance {
+  try {
+    const raw = localStorage.getItem(CHAT_APPEARANCE_STORAGE_KEY);
+    return raw ? normalizeChatAppearance(JSON.parse(raw)) : { ...CHAT_APPEARANCE_DEFAULT };
+  } catch {
+    return { ...CHAT_APPEARANCE_DEFAULT };
+  }
+}
+
+export function applyChatAppearance(shellEl: HTMLElement, value: unknown): ChatAppearance {
+  const appearance = normalizeChatAppearance(value);
+  shellEl.style.setProperty("--chat-wallpaper-veil", String(appearance.wallpaperVeil));
+  shellEl.style.setProperty("--chat-bubble-opacity", String(appearance.bubbleOpacity));
+  shellEl.style.setProperty("--chat-bubble-blur", appearance.localBlur ? "10px" : "0px");
+  return appearance;
+}
+
+export function writeChatAppearance(shellEl: HTMLElement, value: unknown): ChatAppearance {
+  const appearance = applyChatAppearance(shellEl, value);
+  try { localStorage.setItem(CHAT_APPEARANCE_STORAGE_KEY, JSON.stringify(appearance)); } catch { /* Keep this session usable when storage is blocked. */ }
+  return appearance;
+}
+
+export function renderChatAppearanceControls(value: unknown = readChatAppearance()): string {
+  const appearance = normalizeChatAppearance(value);
+  const clarity = CHAT_WALLPAPER_VEIL_MAX - appearance.wallpaperVeil;
+  const clarityPercent = Math.round(clarity / CHAT_WALLPAPER_VEIL_MAX * 100);
+  return `<section class="section settings-chat-appearance" aria-labelledby="settings-chat-appearance-heading">
+    <div class="section-heading"><h2 id="settings-chat-appearance-heading">聊天背景与气泡</h2><span class="muted">只影响聊天阅读区域</span></div>
+    <label class="settings-appearance-range"><span><strong>壁纸清晰度</strong><small>默认原图；降低清晰度会增加柔和遮罩</small></span><output data-chat-wallpaper-value>${clarityPercent}%</output></label>
+    <input type="range" data-chat-wallpaper-clarity min="0" max="0.6" step="0.05" value="${clarity}" aria-label="壁纸清晰度" aria-valuetext="${clarityPercent}%" />
+    <label class="settings-appearance-range"><span><strong>消息气泡不透明度</strong><small>最低 80%，让背景适度透出</small></span><output data-chat-bubble-opacity-value>${Math.round(appearance.bubbleOpacity * 100)}%</output></label>
+    <input type="range" data-chat-bubble-opacity min="0.8" max="1" step="0.01" value="${appearance.bubbleOpacity}" aria-label="消息气泡不透明度" aria-valuetext="${Math.round(appearance.bubbleOpacity * 100)}%" />
+    <label class="settings-appearance-toggle"><span><strong>局部毛玻璃</strong><small>仅对聊天消息气泡应用轻度模糊</small></span><input type="checkbox" data-chat-local-blur${appearance.localBlur ? " checked" : ""} /></label>
+  </section>`;
+}
+
+/** Initialize persisted values and delegate input/change events for replaceable settings markup. */
+export function bindChatAppearance(shellEl: HTMLElement, settingsEl: HTMLElement): () => void {
+  let current = applyChatAppearance(shellEl, readChatAppearance());
+  const syncControls = () => {
+    const clarity = CHAT_WALLPAPER_VEIL_MAX - current.wallpaperVeil;
+    const clarityPercent = Math.round(clarity / CHAT_WALLPAPER_VEIL_MAX * 100);
+    settingsEl.querySelectorAll<HTMLInputElement>("[data-chat-wallpaper-clarity]").forEach(input => { input.value = String(clarity); input.setAttribute("aria-valuetext", `${clarityPercent}%`); });
+    settingsEl.querySelectorAll<HTMLElement>("[data-chat-wallpaper-value]").forEach(output => { output.textContent = `${clarityPercent}%`; });
+    settingsEl.querySelectorAll<HTMLInputElement>("[data-chat-bubble-opacity]").forEach(input => { input.value = String(current.bubbleOpacity); input.setAttribute("aria-valuetext", `${Math.round(current.bubbleOpacity * 100)}%`); });
+    settingsEl.querySelectorAll<HTMLElement>("[data-chat-bubble-opacity-value]").forEach(output => { output.textContent = `${Math.round(current.bubbleOpacity * 100)}%`; });
+    settingsEl.querySelectorAll<HTMLInputElement>("[data-chat-local-blur]").forEach(input => { input.checked = current.localBlur; });
+  };
+  const onInput = (event: Event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement)) return;
+    if (input.matches("[data-chat-wallpaper-clarity]")) current = writeChatAppearance(shellEl, { ...current, wallpaperVeil: CHAT_WALLPAPER_VEIL_MAX - Number(input.value) });
+    else if (input.matches("[data-chat-bubble-opacity]")) current = writeChatAppearance(shellEl, { ...current, bubbleOpacity: input.value });
+    else return;
+    syncControls();
+  };
+  const onChange = (event: Event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || !input.matches("[data-chat-local-blur]")) return;
+    current = writeChatAppearance(shellEl, { ...current, localBlur: input.checked });
+    syncControls();
+  };
+  settingsEl.addEventListener("input", onInput);
+  settingsEl.addEventListener("change", onChange);
+  syncControls();
+  return () => { settingsEl.removeEventListener("input", onInput); settingsEl.removeEventListener("change", onChange); };
+}

@@ -98,6 +98,22 @@ function summarizePaths(prefix: string, items: string[], limit = 8): string {
   if (items.length <= limit) return prefix + items.join("、");
   return prefix + "共 " + String(items.length) + " 项：" + items.slice(0, limit).join("、") + " …";
 }
+/** Compare working files too. Git ancestry alone cannot see uncommitted source. */
+function sameSource(left: string, right: string, file: string): boolean {
+  function content(root: string): Buffer | undefined {
+    const full = path.resolve(root, file);
+    const info = lstatSync(full, { throwIfNoEntry: false });
+    if (!info) return undefined;
+    const rel = path.relative(realpathSync(root), realpathSync(full));
+    if (!info.isFile() || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error("无法安全比对：" + file);
+    return readFileSync(full);
+  }
+  const a = content(left), b = content(right);
+  if (!a || !b) return a === b;
+  if (a.equals(b)) return true;
+  if (a.includes(0) || b.includes(0)) return false;
+  return a.toString("latin1").replaceAll("\r\n", "\n") === b.toString("latin1").replaceAll("\r\n", "\n");
+}
 function fingerprint(root: string, entries: Dirty[]): string[] {
   return entries.map(({ xy, file }) => {
     if (!releasePath(file)) return xy + file;
@@ -202,6 +218,11 @@ export function createSandboxAdopter(roots: { stableRoot: string; sandboxRoot: s
         stableIndex, sandboxIndex, blockers: status.fatalBlockers,
       })).digest("hex");
       // Sync blockers are independent of adopt "nothing to merge" — used by 用稳定刷实验.
+      const missingStable = stableSource.filter(e => !isHarnessArtifactPath(e.file)
+        && !sameSource(stableRoot, sandboxRoot, e.file)).map(e => e.file);
+      if (missingStable.length) {
+        status.syncBlockers.push(summarizePaths("稳定区未提交的改动尚未同步，Git 只同步提交。请先保存为提交：", missingStable));
+      }
       if (status.sandboxDirtyProduct.length) status.syncBlockers.push(summarizePaths("实验区有未提交 product 改动，刷入稳定版前请先提交或清理：", status.sandboxDirtyProduct));
       const sandboxUnsupported = unsupported.map((e) => e.file);
       if (sandboxUnsupported.length) status.syncBlockers.push(summarizePaths("实验区含发布范围外改动，不会自动刷入：", sandboxUnsupported));
@@ -213,7 +234,11 @@ export function createSandboxAdopter(roots: { stableRoot: string; sandboxRoot: s
         status.syncBlockers.push("实验分支比稳定版多 " + status.commitsAhead + " 个提交；fast-forward 不可用。勾选允许以稳定为准（-X theirs）后再刷，或先合入实验改动。");
       }
       status.readyToMerge = status.fatalBlockers.length === 0 && !status.needsSandboxCommit && !status.needsStableStash;
-    } catch (error) { status.fatalBlockers.push(error instanceof Error ? error.message : String(error)); }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      status.fatalBlockers.push(message);
+      status.syncBlockers.push(message);
+    }
     return status;
   }
 
@@ -378,9 +403,9 @@ export function createSandboxAdopter(roots: { stableRoot: string; sandboxRoot: s
     if (!status.sandboxActive) {
       return { ok: false, message: "Sandbox 尚未就绪。", beforeStableHead, beforeSandboxHead, blockers: status.syncBlockers };
     }
-    if (status.syncBlockers.length && !(options.allowTheirsMerge && status.syncBlockers.every((b) => b.includes("fast-forward 不可用") || b.includes("-X theirs")))) {
+    if (status.syncBlockers.length) {
       // Allow only the divergence blocker to be overridden by allowTheirsMerge; dirty/in-progress always refuse.
-      const hard = status.syncBlockers.filter((b) => !b.includes("fast-forward 不可用") && !b.includes("-X theirs"));
+      const hard = status.syncBlockers.filter((b) => !b.startsWith("实验分支比稳定版多 "));
       if (hard.length) {
         return { ok: false, message: hard[0], detail: hard.slice(1).join("\n"), beforeStableHead, beforeSandboxHead, blockers: hard };
       }

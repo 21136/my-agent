@@ -21,8 +21,8 @@ def test_opt_in_ordinary_dispatch_schedules_only_after_lock_release(tmp_path, mo
     bridge._session_provider=lambda: session
     bridge.init_post_turn_send_gate(session)
     repl=SimpleNamespace(session=session, agent=SimpleNamespace(executor=SimpleNamespace(session=SimpleNamespace())), last_turn_finish_reason=None)
-    handler=object.__new__(server.WsSessionHandler)
-    handler.paths=paths; handler.managed_readonly_context=None; handler._file_stage=SimpleNamespace(take=lambda *_: [])
+    handler=server.WsSessionHandler(paths)
+    handler._file_stage=SimpleNamespace(take=lambda *_: [])
     handler._post_turn_commit_ready=True
     request=str(uuid.uuid4()); captured=[]; observed=[]
     candidate=server._FrozenPostTurnCandidate(session, 'synthetic', request, uuid.uuid4().hex, 3, 'completed', (('run','call','read_file',True),))

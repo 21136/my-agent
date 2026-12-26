@@ -64,7 +64,7 @@ def is_english_status_fragment(text: str) -> bool:
     # Cursor-style titles: ``**Debugging session wiring**`` without a fixed verb list.
     if (
         len(core) <= 200
-        and re.search(r"\b[A-Za-z]+ing\b", core)
+        and re.search(r"^[A-Za-z]+ing\b", core)
         and _latin_ratio(core) >= 0.75
         and not re.search(r"[.!?]\s+[a-z]", core)
     ):

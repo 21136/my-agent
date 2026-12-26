@@ -53,6 +53,7 @@ def test_real_project_switch_ingress_still_cancels_and_revokes(tmp_path, monkeyp
     original = handler._dispatch
     async def dispatch(msg, repl, bridge, **kwargs):
         if msg['type'] == 'project.switch':
+            assert bridge._auto_recognition_session is None
             repl.session.meta.project_id = 'synthetic-new-project'
             bridge.emit({'type':'project.switch.done','applied':True})
             return None
@@ -62,9 +63,15 @@ def test_real_project_switch_ingress_still_cancels_and_revokes(tmp_path, monkeyp
         ws, task = await begin()
         rid = await message(ws, 'synthetic task')
         assert await asyncio.to_thread(provider.entered.wait, 3)
+        bridge = held['bridge']
+        old_generation = bridge._post_turn_generation
+        old_cancel = bridge._auto_recognition_active['cancel_event']
         await ws.incoming.put({'type':'project.switch', 'project_id':'synthetic-new-project'})
         await wait(ws, lambda e:e.get('type') == 'project.switch.done')
-        assert held['bridge']._auto_recognition_session is None
+        # The completed switch re-applies the user's enabled preference to a new generation.
+        assert old_cancel.is_set()
+        assert bridge._post_turn_generation > old_generation
+        assert bridge._auto_recognition_session is session
         provider.release.set()
         result = await wait(ws, lambda e:e.get('type') == 'work-record.auto-recognition.result' and e.get('request_id') == rid)
         assert result['status'] == 'cancelled'

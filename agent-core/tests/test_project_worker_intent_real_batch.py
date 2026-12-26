@@ -40,7 +40,12 @@ def test_original_batch_request_resolves_to_execution():
     "请执行批次，只读自身 PROJECT.md，只写自身 NOTES.md，不要改任何文件",
 ])
 def test_scoped_read_does_not_bypass_negative_or_global_read_only(text):
-    assert intent(text) == "read_only"
+    # Ordinary desktop mode lets the model interpret prose. Check both the
+    # scoped-read classifier and the actual non-write boundaries independently.
+    from turn_intent import _has_explicit_ordinary_read_only
+    assert _has_explicit_ordinary_read_only(text)
+    assert resolve_ordinary_work_intent(text, classify_turn(text), turn_mode="ask") == "read_only"
+    assert resolve_ordinary_work_intent(text, classify_turn(text), explicit_override="read_only") == "read_only"
 
 
 @pytest.mark.parametrize("record_choice", ["n", "y"])

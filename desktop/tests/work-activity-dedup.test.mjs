@@ -6,10 +6,11 @@ import path from "node:path";
 const require = createRequire(import.meta.url);
 const esbuild = require("esbuild");
 async function importBundle(entry) {
-  const result = await esbuild.build({ entryPoints: [path.resolve(entry)], bundle: true, write: false, platform: "node", format: "esm", logLevel: "silent" });
+  const result = await esbuild.build({ entryPoints: [path.resolve(import.meta.dirname, "../..", entry)], bundle: true, write: false, platform: "node", format: "esm", logLevel: "silent" });
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
 }
 const { renderActivityTimeline } = await importBundle("desktop/src/shells/activity-timeline.ts");
+const { appendReasoning, toggleThinkOpen } = await importBundle("desktop/src/shells/activity-state.ts");
 
 const base = {
   kind: "process", lines: [], reasoning: "", collapsed: false, turnKey: "dedupe-test",
@@ -34,4 +35,39 @@ test("summary mode hides only routine running/success rows and keeps failure/not
 test("default tool timeline remains backward-compatible for historical/detail views", () => {
   const html = renderActivityTimeline(base, { liveTurn: false, toolsFoldOpen: false });
   for (const callId of ["run", "ok", "fail", "note"]) assert.equal(html.includes(`data-tool-call="${callId}"`), true);
+});
+
+
+test("streaming reasoning starts folded and remains toggleable while streaming", () => {
+  const block = {
+    kind: "process", lines: [], reasoning: "", collapsed: false, turnKey: "thinking-fold", entries: [],
+  };
+  appendReasoning(block, "正在检查调用路径");
+  const entry = block.entries.find((item) => item.kind === "think");
+  assert.ok(entry);
+  let html = renderActivityTimeline(block, { liveTurn: true, toolsFoldOpen: false });
+  assert.match(html, /aria-expanded="false"/);
+  assert.doesNotMatch(html, /unified-thinking-stream-text/);
+  toggleThinkOpen(block, entry.id);
+  assert.equal(entry.phase, "streaming");
+  assert.equal(entry.userOpen, true);
+  html = renderActivityTimeline(block, { liveTurn: true, toolsFoldOpen: false });
+  assert.match(html, /aria-expanded="true"/);
+  assert.match(html, /正在检查调用路径/);
+  toggleThinkOpen(block, entry.id);
+  assert.equal(entry.phase, "streaming");
+  assert.equal(entry.userOpen, false);
+  assert.doesNotMatch(renderActivityTimeline(block, { liveTurn: true, toolsFoldOpen: false }), /unified-thinking-stream-text/);
+});
+
+test("compact tool folding keeps an older failure notice visible", () => {
+  const entries = Array.from({ length: 5 }, (_, index) => ({
+    kind: "tool", callId: String(index), tool: "read_file", summary: `读取 ${index}`,
+    status: index === 0 ? "fail" : "ok", startedAt: index + 1, endedAt: index + 2,
+    endSummary: index === 0 ? "权限拒绝" : "完成",
+  }));
+  const html = renderActivityTimeline({ ...base, turnKey: "compact-fail", entries }, { liveTurn: false, toolsFoldOpen: false });
+  assert.match(html, /data-tool-call="0"/);
+  assert.match(html, /更早 1 个工具/);
+  assert.match(html, /权限拒绝/);
 });

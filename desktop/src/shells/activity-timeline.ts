@@ -26,7 +26,7 @@ function diffStats(diff: string): string {
   return `+${adds} −${dels}`;
 }
 
-const PROCESS_TOOL_LINES_CAP = 6;
+const PROCESS_TOOL_LINES_CAP = 3;
 /** Keep each think segment individually expandable; do not bundle into「思考 ×N」. */
 const PINNED_THINK_FOLD_MIN = 99;
 
@@ -208,9 +208,15 @@ export function renderActivityTimeline(
 
   const flushTools = () => {
     if (!toolBuffer.length) return;
-    const hiddenCount = Math.max(0, toolBuffer.length - PROCESS_TOOL_LINES_CAP);
-    const hidden = hiddenCount > 0 ? toolBuffer.slice(0, hiddenCount) : [];
-    const visible = hiddenCount > 0 ? toolBuffer.slice(hiddenCount) : toolBuffer;
+    const recent = toolBuffer.slice(-PROCESS_TOOL_LINES_CAP);
+    // Failed tool states are actionable, so keep them out of the collapsed
+    // routine-history fold even when they are older than the recent rows.
+    const visibleIds = new Set([
+      ...recent.map((tool) => tool.callId),
+      ...toolBuffer.filter((tool) => tool.status === "fail").map((tool) => tool.callId),
+    ]);
+    const visible = toolBuffer.filter((tool) => visibleIds.has(tool.callId));
+    const hidden = toolBuffer.filter((tool) => !visibleIds.has(tool.callId));
     parts.push(
       `<div class="unified-tool-lines">${renderToolFold(hidden, visible, block.turnKey, opts.toolsFoldOpen, now)}</div>`,
     );
@@ -296,6 +302,11 @@ export function syncThinkDom(
   }
   const liveStreaming = Boolean(opts.liveTurn) && entry.phase === "streaming" && Boolean(entry.text.trim());
   let body = el.querySelector<HTMLElement>(".unified-thinking-body");
+  if (liveStreaming && !isThinkBodyOpen(entry)) {
+    body?.remove();
+    el.classList.remove("is-open");
+    return;
+  }
   if (liveStreaming) {
     if (!body) {
       body = document.createElement("div");

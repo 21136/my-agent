@@ -74,7 +74,7 @@ class GoalBudgets:
                 float(raw.get("wall_seconds_limit") or _DEFAULT_WALL_SECONDS_LIMIT),
             ),
             repair_count=max(0, int(raw.get("repair_count") or 0)),
-            repair_limit=max(0, int(raw.get("repair_limit") or _DEFAULT_REPAIR_LIMIT)),
+            repair_limit=max(0, int(raw["repair_limit"] if raw.get("repair_limit") is not None else _DEFAULT_REPAIR_LIMIT)),
         )
 
     def tool_budget_remaining(self) -> int:
@@ -149,6 +149,7 @@ class GoalState:
     next_step: str = ""
     budgets: GoalBudgets = field(default_factory=GoalBudgets)
     last_verification: LastVerification | None = None
+    reply_only: bool = False
     multi_project_unverified: bool = False
     multi_project_ids: list[str] = field(default_factory=list)
     pause_reason: str | None = None
@@ -175,6 +176,7 @@ class GoalState:
                 if self.last_verification is not None
                 else None
             ),
+            "reply_only": self.reply_only,
             "multi_project_unverified": bool(self.multi_project_unverified),
             "multi_project_ids": list(self.multi_project_ids),
             "pause_reason": self.pause_reason,
@@ -213,6 +215,7 @@ class GoalState:
                 if isinstance(raw.get("last_verification"), dict)
                 else None
             ),
+            reply_only=raw.get("reply_only") is True,
             multi_project_unverified=raw.get("multi_project_unverified") is True,
             multi_project_ids=list(dict.fromkeys(
                 project_id for project_id in raw.get("multi_project_ids", [])
@@ -316,6 +319,7 @@ class GoalRuntime:
             clock=self._clock,
         )
         self._state: GoalState | None = None
+        self.pause_on_cancel = False
         self._run_wall_started_at: float | None = None
         self._pending_wall_seconds = 0.0
         self._wall_clock_pause_depth = 0
@@ -332,7 +336,60 @@ class GoalRuntime:
     def state(self) -> GoalState | None:
         return self._state
 
-    def load(self) -> GoalState | None:
+    def _legacy_answered_chat(self, state: GoalState, current_append: tuple[int, str] | None) -> bool:
+        """Require a completed chat and a historical status receipt for this exact goal."""
+        if (state.workspace_scope != 'grow' or state.next_step != '开始执行'
+                or state.budgets.tool_turns_used or state.budgets.repair_count
+                or state.acceptance_command or state.last_verification or state.pause_reason
+                or state.multi_project_ids or state.multi_project_unverified or not state.goal_text):
+            return False
+        from goal_checkpoint import digest
+        checkpoint = self.session_dir / ('steps-' + digest(state.goal_id.encode()) + '.json')
+        history = self.session_dir / 'messages.jsonl'
+        try:
+            if checkpoint.is_symlink() or checkpoint.exists() or history.is_symlink() or not history.is_file():
+                return False
+            with history.open('rb') as stream:
+                raw = stream.read(1_048_577)
+            if len(raw) > 1_048_576:
+                return False
+            rows = [json.loads(line) for line in raw.splitlines()]
+        except (OSError, ValueError, RecursionError):
+            return False
+        if not all(isinstance(row, dict) for row in rows):
+            return False
+        # Only exclude the exact append witnessed by this live turn. On cold load
+        # a dangling user message still means potentially interrupted work.
+        if current_append is not None:
+            index, text = current_append
+            if index == len(rows) - 1 and rows[-1:] == [{'role': 'user', 'content': text}]:
+                rows.pop()
+        starts = [i for i, row in enumerate(rows) if row.get('role') == 'user'
+                  and row.get('content') == state.goal_text]
+        if len(starts) != 1:
+            return False
+        turns = rows[starts[0]:]
+        if len(turns) % 2:
+            return False
+        receipt = False
+        for user, reply in zip(turns[::2], turns[1::2]):
+            text, answer = user.get('content'), reply.get('content')
+            if (user.get('role') != 'user' or not isinstance(text, str)
+                    or reply.get('role') != 'assistant' or reply.get('tool_calls')
+                    or not isinstance(answer, str) or not answer.strip()):
+                return False
+            if text == f'/goal status:{state.goal_id}':
+                if answer.strip() != f'目标：{state.goal_text}\n当前状态：active\n\n开始执行':
+                    return False
+                receipt = True
+            else:
+                meta = reply.get('_host_internal')
+                if (text.startswith('/') or not isinstance(meta, dict) or not (
+                        meta.get('stream_run_id') or meta.get('companion_introduction') is True)):
+                    return False
+        return receipt
+
+    def load(self, *, current_append: tuple[int, str] | None = None) -> GoalState | None:
         path = self.path
         if not path.is_file():
             self._state = None
@@ -350,6 +407,12 @@ class GoalRuntime:
         # reinterpret it as interrupted when its owning process differs.
         if (state.status == "active" and not state.stop_requested
                 and state.process_instance_id != _PROCESS_INSTANCE_ID):
+            if self._legacy_answered_chat(state, current_append):
+                state.status = 'idle'
+                state.reply_only = True
+                state.next_step = '本轮仅回复消息，未执行工具。'
+                self._state = state
+                return state
             state.status = "paused"
             state.pause_reason = state.pause_reason or "process_restart"
             state.next_step = state.next_step or "等待用户确认后继续"
@@ -396,6 +459,7 @@ class GoalRuntime:
         if (
             current is not None
             and not replace
+            and not current.reply_only
             and current.status not in _TERMINAL_STATUSES
             and (current.goal_text.strip() == text or not current.goal_text.strip())
         ):
@@ -416,7 +480,7 @@ class GoalRuntime:
             self.save()
             return current
 
-        if current is not None:
+        if current is not None and not current.reply_only:
             self._archive_goal(current)
 
         now = utc_now_iso()
@@ -469,6 +533,7 @@ class GoalRuntime:
         }:
             raise RuntimeError("paused goal requires explicit recovery")
         snapshot = self.lifecycle.start_or_activate(mode)
+        self.pause_on_cancel = False
         state.status = "active"
         state.pause_reason = None
         state.last_run_id = snapshot.run_id
@@ -703,15 +768,36 @@ class GoalRuntime:
         self.save()
         return state
 
+    def abandon(self) -> GoalState:
+        """Irreversibly abandon the Goal while preserving all recorded evidence."""
+        state = self._require_state()
+        if state.pause_reason == "abandoned":
+            raise RuntimeError("goal has already been abandoned")
+        if state.status != "paused" and not (state.status == "stopped" and state.stop_requested):
+            raise RuntimeError("only a paused or stopped Goal can be abandoned")
+        state.stop_requested = True
+        state.status = "stopped"
+        state.pause_reason = "abandoned"
+        state.next_step = "已放弃；保留历史和未验收回执，不可恢复"
+        # Persist the terminal snapshot in history before reporting success.
+        self._archive_goal(state)
+        self.lifecycle.request_stop("abandoned")
+        self.lifecycle.finish("abandoned", ok=False, final_state="settled")
+        self._run_wall_started_at = None
+        self._pending_wall_seconds = 0.0
+        self.save()
+        return state
+
     def request_stop(
         self,
         reason: str = "user",
     ) -> tuple[GoalState, ExecutionSnapshot | None]:
         state = self._require_state()
-        state.stop_requested = True
-        state.status = "stopped"
-        state.pause_reason = (reason or "user").strip() or "user"
-        state.next_step = "已停止；不会自动续跑"
+        pause = self.pause_on_cancel and reason in {"user", "cancelled", "stopped"}
+        state.stop_requested = not pause
+        state.status = "paused" if pause else "stopped"
+        state.pause_reason = "user_pause" if pause else ((reason or "user").strip() or "user")
+        state.next_step = "已中断当前执行，恢复前将核对操作回执。" if pause else "已停止；不会自动续跑"
         snapshot, _changed = self.lifecycle.request_stop(state.pause_reason)
         # Settle the lifecycle so a later begin_run on a new Goal can start cleanly.
         self.lifecycle.finish("stopped", ok=False, final_state="settled")
@@ -749,6 +835,18 @@ class GoalRuntime:
         payload.pop("process_instance_id", None)
         payload["type"] = "goal.state"
         payload["can_auto_continue"] = self.should_auto_continue()
+        checkpoint = getattr(self, "checkpoint", None)
+        summary = getattr(checkpoint, "summary", None)
+        if not callable(summary):
+            try:
+                # Checkpoint.__init__/summary only need GoalRuntime state here;
+                # reusing it keeps scope, size, symlink and row validation identical.
+                from goal_checkpoint import Checkpoint
+                summary = Checkpoint(self, None, recover=True).summary
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                summary = None
+        if callable(summary):
+            payload["checkpoint_steps"] = summary()[-8:]
         return payload
 
     def _finish_lifecycle(self, *, ok: bool, finish_reason: str) -> None:
@@ -772,6 +870,7 @@ def goal_runtime_for_session(
     session: Any,
     *,
     lifecycle: ExecutionLifecycle | None = None,
+    current_append: tuple[int, str] | None = None,
 ) -> GoalRuntime | None:
     """Bind GoalRuntime for 动手 (agent) turns only — chat-only stays untouched."""
     meta = getattr(session, "meta", None)
@@ -782,7 +881,7 @@ def goal_runtime_for_session(
     if session_dir is None:
         return None
     runtime = GoalRuntime(Path(session_dir), lifecycle=lifecycle)
-    runtime.load()
+    runtime.load(current_append=current_append)
     return runtime
 
 

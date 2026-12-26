@@ -217,8 +217,7 @@ class FixedLayoutFixtures(unittest.TestCase):
 
     def test_fixed_host_e0_blocks_chat_and_evolve_mutations_before_dispatch(self) -> None:
         paths = AgentPaths.from_fixed_layout(self.code, self.instance)
-        handler = object.__new__(server.WsSessionHandler)
-        handler.paths = paths
+        handler = server.WsSessionHandler(paths)
         events: list[dict[str, object]] = []
         bridge = server.WsBridge(emit=events.append, paths=paths)
         messages = (

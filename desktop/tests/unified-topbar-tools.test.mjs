@@ -30,10 +30,21 @@ function makeContainer() {
         },
       };
     },
-    querySelectorAll() { return []; },
+    querySelectorAll(selector) {
+      if (selector !== ".unified-header-cta") return [];
+      return [...this.innerHTML.matchAll(/class="[^"]*unified-header-cta[^"]*" data-action="([^"]+)"[^>]*>/g)].map(match => ({
+        dataset: { action: match[1] }, addEventListener(type, listener) { listeners.set(`action:${this.dataset.action}:${type}`, listener); },
+        click() { listeners.get(`action:${this.dataset.action}:click`)?.(); },
+      }));
+    },
     click(id) {
       const listener = listeners.get(`#${id}:click`);
       assert.ok(listener, `expected a click handler for ${id}`);
+      listener();
+    },
+    clickAction(action) {
+      const listener = listeners.get(`action:${action}:click`);
+      assert.ok(listener, `expected a click handler for action ${action}`);
       listener();
     },
   };
@@ -67,7 +78,13 @@ test('unified topbar hides memory entry while preserving navigation and proposal
 
   assert.doesNotMatch(container.innerHTML, /unified-open-memory|unified-topbar-memory-btn|记忆 8|待审 2/);
   for (const [id, label] of [['docs', '文档'], ['music', '听歌'], ['shell-dev', '双车道'], ['settings', '设置']]) {
-    assert.match(container.innerHTML, new RegExp(`id="unified-tool-${id}"[^>]*>${label}`));
+    assert.match(container.innerHTML, new RegExp(`id="unified-tool-${id}"[^>]*`));
+    if (id === "settings") {
+      assert.match(container.innerHTML, /id="unified-tool-settings"[^>]*aria-label="设置"[^>]*>[\s\S]*?<svg class="unified-topbar-settings-icon"/);
+      assert.match(container.innerHTML, /<span class="unified-topbar-shortcut-label">设置<\/span>/);
+    } else {
+      assert.match(container.innerHTML, new RegExp(`id="unified-tool-${id}"[^>]*>${label}<\/button>`));
+    }
     container.click(`unified-tool-${id}`);
   }
   assert.deepEqual(selected, ['docs', 'music', 'shell-dev', 'settings']);
@@ -104,4 +121,32 @@ test('unified topbar keeps current-work and optional session entry behavior', ()
   container.click('unified-open-sessions');
   assert.equal(currentWorkToggles, 1);
   assert.equal(sessionsOpened, 1);
+});
+
+test('settings uses an accessible gear, daily restart moves under More, and current-work count badges retain callbacks', () => {
+  const container = makeContainer();
+  const selected = [];
+  const actions = [];
+  let currentWorkToggles = 0;
+  renderTopbarV2(container, {
+    ...baseState,
+    headerCtas: [{ action: 'restart_today', label: '今日重来', accent: true }, { action: 'keep', label: '保留审批操作' }],
+    currentWorkOverview: { visible: true, open: false, label: '忆梦动态 · 3', bodyHtml: '', canExpand: false, moreLabel: '', loadingMore: false },
+  }, {
+    onSelectTool: tool => selected.push(tool),
+    onHeaderAction: action => actions.push(action),
+    onToggleCurrentWorkOverview: () => currentWorkToggles++,
+  });
+  assert.match(container.innerHTML, /id="unified-tool-settings"[^>]*aria-label="设置"[^>]*>[\s\S]*?unified-topbar-settings-icon/);
+  assert.match(container.innerHTML, /class="unified-topbar-more"[\s\S]*?data-action="restart_today"[^>]*>今日重来/);
+  assert.match(container.innerHTML, /class="unified-topbar-current-work-icon"/);
+  assert.match(container.innerHTML, /class="unified-topbar-current-work-count"[^>]*>3/);
+  assert.match(container.innerHTML, /<svg class="unified-topbar-settings-icon"[^>]*>[\s\S]*?<path d="M9\.7 2\.8[\s\S]*?<circle cx="12" cy="11\.6" r="3\.1"/);
+  container.click('unified-tool-settings');
+  container.clickAction('restart_today');
+  container.clickAction('keep');
+  container.click('unified-request-current-work');
+  assert.deepEqual(selected, ['settings']);
+  assert.deepEqual(actions, ['restart_today', 'keep']);
+  assert.equal(currentWorkToggles, 1);
 });

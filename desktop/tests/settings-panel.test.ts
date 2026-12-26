@@ -24,13 +24,18 @@ test('settings sidebar contains navigation, not cramped controls', async () => {
   assert.equal(p.isSettingsSection('runtime'), true);
   assert.equal(p.isSettingsSection('other'), false);
 });
-test('appearance contains actual theme choices, reusable font control and reading preview', async () => {
+test('appearance contains actual theme choices, lake-themed subtitles, reusable font control and reading preview', async () => {
   const p = await panel();
-  const html = p.renderSettingsPane(data);
+  const html = p.renderSettingsPane({...data, partnerName: "测试昵称"});
   assert.match(html, /role="radiogroup"/);
   assert.match(html, /data-settings-theme="light"[^>]*checked/);
   assert.ok(html.includes(data.fontControlHtml));
   assert.match(html, /settings-reading-preview/);
+  assert.match(html, /<span>亮色<\/span><small>湖畔晴昼<\/small>/);
+  assert.match(html, /<span>暗色<\/span><small>星夜湖畔<\/small>/);
+  assert.equal((html.match(/class="theme-mini(?: is-dark)?"/g) ?? []).length, 2);
+  assert.match(html, /<span class="mini-name">测试昵称<\/span>/);
+  assert.doesNotMatch(html, /我都会陪你|今晚，我陪着你|placeholder="小魔王"/);
   assert.match(html, /settings-switch-cli/);
   assert.ok(!html.includes('55 天'));
 });
@@ -296,4 +301,31 @@ test('MCP settings displays every native test outcome without leaking untrusted 
     loading:false,status:'disabled',services:[{name:'daily',transport:'stdio'}],results:{},testingNames:[],message:''
   }});
   assert.match(disabled, /data-action="settings-mcp-test"[^>]*disabled/);
+});
+
+
+test('web search settings renders only confirmed providers and blocks duplicate submissions while pending', async () => {
+  const p = await panel();
+  const base = {...data, section:'models' as const};
+  const pending = p.renderSettingsPane({...base, webSearch:{provider:'deepseek' as const,known:false,pending:true,error:''}});
+  assert.match(pending, /网页搜索服务/);
+  assert.match(pending, /value="" selected disabled>当前服务状态未知/);
+  assert.match(pending, /settings-web-search-provider[^>]* disabled/);
+  assert.match(pending, /正在读取或保存搜索服务设置/);
+  const confirmed = p.renderSettingsPane({...base, webSearch:{provider:'0x567' as const,known:true,pending:false,error:''}});
+  assert.match(confirmed, /value="0x567" selected>0x567 GPT-6 Luna/);
+  assert.match(confirmed, /DeepSeek 原生搜索/);
+  const failed = p.renderSettingsPane({...base, webSearch:{provider:'deepseek' as const,known:false,pending:false,error:'<拒绝>'}});
+  assert.match(failed, /&lt;拒绝&gt;/);
+  assert.match(failed, /settings-web-search-reload/);
+  const shell = readFileSync(new URL('../src/shells/unified/index.ts', import.meta.url), 'utf8');
+  assert.match(shell, /client\.getWebSearchPreferences\(\)/);
+  assert.match(shell, /client\.setWebSearchProvider\(provider\)/);
+  assert.match(shell, /case "web_search_preferences\.state":/);
+  assert.match(shell, /case "web_search_preferences\.done":/);
+  assert.match(shell, /if \(webSearchPreferences\.pending \|\| \(webSearchPreferences\.known && provider === webSearchPreferences\.provider\)\) return/);
+  assert.match(shell, /if \(projectState\.settingsSection === "models"\) \{[\s\S]*?refreshWebSearchPreferences\(\);/);
+  assert.match(shell, /case "web_search_preferences\.done":/);
+  assert.match(shell, /case "client\.connection\.opened":/);
+  assert.match(shell, /refreshWebSearchPreferences\(\)/);
 });

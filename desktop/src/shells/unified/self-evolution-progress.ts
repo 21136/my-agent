@@ -239,6 +239,7 @@ export function renderSelfEvolutionReview(input: SelfEvolutionSnapshot | SelfEvo
   const reviewTitle = snapshot.phase === "awaiting_review" ? "待审阅交付" : "改动与验证概览";
   return `<section class="self-evolution-progress__review" aria-label="${reviewTitle}">
     <h3>${reviewTitle}</h3>
+    <h4>阶段与运行证据</h4><dl class="self-evolution-progress__run-evidence"><div><dt>当前阶段</dt><dd>${escapeHtml(PHASE_LABEL[snapshot.phase] ?? PHASE_LABEL.unknown)}</dd></div><div><dt>任务状态</dt><dd>${escapeHtml(snapshot.status)}</dd></div><div><dt>快照修订</dt><dd>${snapshot.snapshot_revision}</dd></div><div><dt>事件序号</dt><dd>${snapshot.sequence}</dd></div></dl><p class="self-evolution-progress__empty">宿主仅提供当前快照，未提供完整阶段事件序列；此前阶段不作推断。</p>
     <h4>宿主观察摘要</h4>${findings}
     <h4>验证证据</h4>${checks}<p class="self-evolution-progress__empty">目前只显示宿主登记的证据编号；读取日志或证据正文的安全入口尚未接入。</p>
     <h4>候选文件变更</h4>${diff ? renderSelfEvolutionDiffReview(diff) : `<p class="self-evolution-progress__empty">文件级变更清单尚未由宿主提供，当前不能确认具体改动文件。</p>`}
@@ -325,10 +326,12 @@ export class SelfEvolutionDiffReview {
 export function renderSelfEvolutionDiffReview(result: DiffResult | null): string {
   if (!result) return `<p class="self-evolution-progress__empty">尚未取得经宿主批准的文件差异。</p>`;
   const warnings = `${result.truncated ? "差异已截断；不能视为完整内容。" : ""}${!result.content_complete ? "部分内容未提供或无法显示。" : ""}`;
+  const changeCounts = [...new Set(result.files.map(file => file.change))].map(change => `${change} ${result.files.filter(file => file.change === change).length}`).join(" · ");
+  const comparison = `<dl class="self-evolution-progress__diff-summary"><div><dt>候选摘要 SHA-256</dt><dd><code>${escapeHtml(result.candidate_digest)}</code></dd></div><div><dt>文件数</dt><dd>${result.files.length}</dd></div><div><dt>变更类型</dt><dd>${escapeHtml(changeCounts || "无文件变更")}</dd></div><div><dt>完整性</dt><dd>${result.content_complete && !result.truncated ? "完整" : "不完整"}</dd></div><div><dt>实验区应用</dt><dd>${result.apply_available ? `宿主允许选择应用 ${result.apply_eligible_paths.length} 个已审阅路径（操作仍需原生确认）` : "当前审阅未声明可用应用能力"}</dd></div></dl>`;
   const files = result.files.map(file => `<li><details><summary>${escapeHtml(file.path)} · ${escapeHtml(file.change)}</summary>`
     + (file.diff !== undefined ? `<pre class="self-evolution-progress__diff">${escapeHtml(file.diff)}</pre>`
       : `<p>内容未提供或无法显示（原：${escapeHtml(file.before_content_status)}；现：${escapeHtml(file.after_content_status)}）。</p>`) + `</details></li>`).join("");
-  return `${warnings ? `<p class="self-evolution-progress__warning" role="note">${warnings}</p>` : ""}`
+  return `${comparison}${warnings ? `<p class="self-evolution-progress__warning" role="note">${warnings}</p>` : ""}`
     + `${files ? `<ul>${files}</ul>` : `<p>本次扫描没有发现文件变化。</p>`}`
     + `<p class="self-evolution-progress__empty">这是非原子时间点审阅，不授予合入权限。</p>`;
 }

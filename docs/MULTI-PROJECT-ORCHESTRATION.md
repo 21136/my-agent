@@ -6,6 +6,12 @@
 
 相关现行实现：[AGENT-PARENT-ORCHESTRATION](./AGENT-PARENT-ORCHESTRATION.md) · [EXPLORE-SCOPE-RAILS](./EXPLORE-SCOPE-RAILS.md) · [ORCHESTRATION](./ORCHESTRATION.md) · [PROJECT-THREADS](./PROJECT-THREADS.md) · [PROJECT-SWITCH-STATE-ISOLATION](./PROJECT-SWITCH-STATE-ISOLATION.md) · [SUBAGENT-BUDGET](./SUBAGENT-BUDGET.md) · [DAY-JOURNAL-MEMORY](./DAY-JOURNAL-MEMORY.md)（记忆分层草案） · Goal Runtime P0（agent-core/goal_runtime.py）
 
+## 主聊天直接派工
+
+在桌面主聊天的动手模式中，可以直接发“给 Blue_App 的 NOTES.md 写一段项目简介，参考 PROJECT.md”。主模型依据对话判断是否执行。匹配到已登记工作区时，系统把规范 ID 提供给本轮模型。单项目和多项目共用 `run_project_workers`，不需要切换会话或预先填写调度表。项目 ID 忽略大小写，并将下划线按连字符处理。外部工作区也可匹配已登记目录名。存在同名歧义时应先澄清。
+
+模型可能先用只读工具定位文件。普通任务在同一父运行内拦截重复提交，排程候选仍走既有 claim。工作期间，新增工作区指令在主模型下一次可用的回合检查点交付，针对已在运行的 Worker 的反馈另行投递。识别目标不授予写权限，仍执行记录关联、范围、外发和写入确认。只聊模式不开放派工。
+
 ## 补充：调度链路定向复测（2026-12-04）
 
 - 修复多项目概况请求在同会话普通概况查询进行时被静默丢弃；显式所选项目请求按原会话和选择范围有界排队，切会话不沿用旧请求。
@@ -19,7 +25,7 @@
 
 ### 已有实现（以源码为准）
 
-- 主 Agent 通过 `run_project_workers` 派发显式列出的项目任务；工具参数要求项目 ID、任务和读写路径，不从侧栏当前项目推断派工目标（`agent-core/agent.py`）。
+- 主 Agent 通过 `run_project_workers` 派发显式列出的项目任务；工具参数要求项目 ID、任务和读写路径，不从侧栏当前项目推断派工目标（`agent-core/agent.py`、`agent-core/agent_worker_dispatch.py`）。
 - `ProjectWorkerHost` 接受登记的内部项目，以及经过 `external_project` 显式接入、绑定校验通过的外部项目；worker 使用绑定的规范根路径而非任意前端路径，并对项目根和目标做身份/范围校验（`agent-core/project_worker_host.py`、`project_worker_execution.py`、`project_worker_model_loop.py`）。接入目录不自动授权；只支持 registry 中绑定有效的目录，不等于任意路径沙箱或任意命令隔离。绑定/根身份在确认后变化时 fail closed。
 - 批次支持最多 25 个任务排队，同一项目不重叠执行，最多两个 worker 同时运行；同一项目的后续任务等待空位（`project_worker_host.py`）。
 - 有批次范围授权、精确模型外发确认、文件写入确认、取消与身份校验；运行结果和验证状态分开记录。worker 返回不等于验收通过，派工结果的 `acceptance_status` 初始为 `not_run`。

@@ -22,6 +22,59 @@ from work_records import WorkRecordStore
 from tests.isolation_helpers import temporary_agent_paths
 
 
+
+def test_traversal_target_is_rejected_before_authorization_or_worker_start(monkeypatch):
+    """Keep the ../outside.txt negative case: no grant, start, or filesystem escape."""
+    with temporary_agent_paths() as paths:
+        for project_id in ("project-alpha", "project-beta"):
+            create_project(paths, project_id, project_template="light")
+        session = create_new(paths, conversation_id="20261222-worker-traversal")
+        session.meta.turn_mode = "agent"
+        session.meta.harness = "desktop"
+        session.meta.active_shell = "project"
+        session.meta.project_id = "project-alpha"
+        session.meta.project_root = "workspace/project-alpha"
+        session._ordinary_work_intent = "execute"
+        session.messages.append({"role": "user", "content": "Update alpha docs and beta docs."})
+        session.save()
+        bridge = WsBridge(emit=lambda _event: None, paths=paths, confirm_timeout=1)
+        bridge.confirm_fn = lambda *_args: "y"
+        repl = _build_repl(session, paths, bridge, work_record_controller_factory=lambda *_args: None)
+        authorization_calls = []
+        repl.agent.task_authorization_confirm_fn = lambda preview: authorization_calls.append(preview) or "y"
+        model_calls = []
+        repl.agent.project_worker_host._llm_client_factory = lambda: model_calls.append(True)
+        run_id, epoch = str(uuid.uuid4()), 1
+        repl.agent.bind_project_worker_live_context(
+            run_id, epoch, lambda bound_session, actual_run, actual_epoch:
+                bound_session is session and (actual_run, actual_epoch) == (run_id, epoch),
+        )
+        outside = paths.workspace / "outside.txt"
+        assert not outside.exists()
+
+        result = repl.agent._dispatch_project_workers_tool({"workers": [
+            {"project_id": "project-alpha", "task": "Update alpha docs.",
+             "read_targets": ["README.md"], "write_targets": ["../outside.txt"]},
+            {"project_id": "project-beta", "task": "Update beta docs.",
+             "read_targets": ["README.md"], "write_targets": ["PROJECT.md"]},
+        ]})
+
+        assert result.ok is False
+        assert "PROJECT_WORKER_BATCH_AUTHORIZATION_DENIED_OR_EXPIRED" in result.error.message
+        assert authorization_calls == []  # invalid exact targets never reach the grant prompt
+        assert model_calls == []
+        assert not outside.exists()
+        items = WorkRecordStore(session).list_items()
+        assert len(items) == 1
+        assert [row["text"] for row in items[0]["requirements"]] == [
+            "Update alpha docs and beta docs.", "Update alpha docs.", "Update beta docs.",
+        ]
+        assert items[0]["runs"] == []
+        assert all(row.get("current_run_id") is None for row in items[0]["requirements"])
+        assert repl.agent.project_worker_host._reservations
+        assert all(not consumed for _reservation, consumed in repl.agent.project_worker_host._reservations.values())
+
+
 def test_prestart_blocked_workers_keep_tasks_without_fabricating_runs(monkeypatch):
     """A real host scope rejection must not settle success or cross-bind projects."""
     with temporary_agent_paths() as paths:
@@ -43,7 +96,7 @@ def test_prestart_blocked_workers_keep_tasks_without_fabricating_runs(monkeypatc
         session.meta.active_shell = "project"
         session.meta.project_id = "project-alpha"
         session.meta.project_root = "workspace/project-alpha"
-        session.meta.write_scope_root = "workspace/project-alpha"
+        session.meta.write_scope_root = ""
         session._ordinary_work_intent = "execute"
         session.messages.append({"role": "user", "content": "Update alpha docs and beta docs."})
         session.save()
@@ -52,6 +105,9 @@ def test_prestart_blocked_workers_keep_tasks_without_fabricating_runs(monkeypatc
         bridge = WsBridge(emit=desktop_events.append, paths=paths, confirm_timeout=1)
         bridge.confirm_fn = lambda *_args: "y"
         repl = _build_repl(session, paths, bridge, work_record_controller_factory=lambda *_args: None)
+        # Batch authorization is mandatory and independent from executor confirmation.
+        authorization_confirmed = threading.Event()
+        repl.agent.task_authorization_confirm_fn = lambda _preview: authorization_confirmed.set() or "y"
         monkeypatch.setattr(repl.agent.project_worker_host,"_llm_client_factory",
                             lambda: pytest.fail("preflight-blocked worker must not construct a model client"))
         run_id, epoch = str(uuid.uuid4()), 1
@@ -60,9 +116,26 @@ def test_prestart_blocked_workers_keep_tasks_without_fabricating_runs(monkeypatc
                 bound_session is session and (actual_run, actual_epoch) == (run_id, epoch),
         )
 
+        # Both targets pass the exact batch-scope preview. Simulate a project-root
+        # binding change only after the real authorization callback and worker-dispatch
+        # boundary; the host must block both workers before model construction.
+        import project_worker_host
+        real_resolver = project_worker_host._resolve_bound_project
+        dispatch_started = set()
+        def binding_changes_after_grant(bound_paths, bound_project_id):
+            if authorization_confirmed.is_set() and bound_project_id in dispatch_started:
+                raise OSError("synthetic post-authorization binding change")
+            return real_resolver(bound_paths, bound_project_id)
+        monkeypatch.setattr(project_worker_host, "_resolve_bound_project", binding_changes_after_grant)
+        actual_reserved = repl.agent.project_worker_host._run_reserved
+        def enter_reserved(*args, **kwargs):
+            request = args[1]
+            dispatch_started.add(request.project_id)
+            return actual_reserved(*args, **kwargs)
+        repl.agent.project_worker_host._run_reserved = enter_reserved
         result = repl.agent._dispatch_project_workers_tool({"workers": [
             {"project_id": "project-alpha", "task": "Update alpha docs.",
-             "read_targets": ["README.md"], "write_targets": ["../outside.txt"]},
+             "read_targets": ["README.md"], "write_targets": ["README.md"]},
             {"project_id": "project-beta", "task": "Update beta docs.",
              "read_targets": ["README.md"], "write_targets": ["PROJECT.md"]},
         ]})
@@ -87,7 +160,7 @@ def test_prestart_blocked_workers_keep_tasks_without_fabricating_runs(monkeypatc
             "Update alpha docs.", "Update beta docs.",
         ]
         assert len(repl.agent.project_worker_host._reservations) == 2
-        assert all(consumed for _reservation, consumed in repl.agent.project_worker_host._reservations.values())
+        assert all(consumed for _reservation, consumed in repl.agent.project_worker_host._reservations.values())  # consumed before exact host preflight rejection
         assert not (paths.workspace / "project-alpha" / "outside.txt").exists()
         assert (paths.workspace / "project-beta" / "PROJECT.md").read_bytes() == beta_project_before
         assert result.ok is True

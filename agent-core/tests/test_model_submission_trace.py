@@ -122,6 +122,7 @@ def test_ws_stop_and_stream_failure_have_one_real_provider_submit_each(provider,
     from paths import AgentPaths
 
     calls, client = provider
+    monkeypatch.setattr(server.WsBridge, 'schedule_diagnostic', lambda *_a, **_k: False)
     (tmp_path / 'evolve').mkdir()
     (tmp_path / 'evolve' / '_index.toml').write_text('# isolated fixture\n', encoding='utf-8')
     (tmp_path / 'workspace').mkdir()

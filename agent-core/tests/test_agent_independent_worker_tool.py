@@ -102,6 +102,7 @@ def test_independent_write_runs_concurrently_with_worker_host_and_partial_result
             work_record_controller_factory=lambda *_: None,
         )
         repl.agent.executor.confirm_fn = lambda preview, _allow_all: prompts.append(preview) or "y"
+        repl.agent.task_authorization_confirm_fn = lambda _preview: "y"
         repl.agent.bind_project_worker_live_context("live-run-3", 1, lambda *_args: True)
         target = paths.workspace / "parallel-note.txt"
         host_started = threading.Event()

@@ -1,3 +1,6 @@
+import { workerActivityFields, type ProjectWorkerActivityEvent } from "../../api/chat-contract.generated.ts";
+export type { ProjectWorkerActivityEvent } from "../../api/chat-contract.generated.ts";
+
 export const PROJECT_WORKER_PROGRESS_TTL_MS = 12_000;
 
 export interface ProjectWorkerProgressContext {
@@ -7,26 +10,26 @@ export interface ProjectWorkerProgressContext {
   turnActive: boolean;
 }
 
-export interface ProjectWorkerActivityEvent {
-  type: "activity.update";
-  run_id: string;
-  session_id: string;
-  activity_source: "project_workers";
-  batch_seq: number;
-  phase: "started" | "returned";
-  project_id: string;
+type ProgressPhase = ProjectWorkerActivityEvent["phase"];
+
+export interface ProjectWorkspaceProgress {
+  projectId: string;
   started: number;
   returned: number;
-  total: number;
-  text: string;
+  state: "queued" | "running" | "returned" | "unknown";
+  acceptance: "not_provided";
+  attributionComplete: boolean;
 }
 
-type ProgressPhase = "started" | "returned";
+export interface ProjectWorkerProgressSnapshot {
+  batchSeq: number;
+  total: number;
+  started: number;
+  returned: number;
+  workspaces: ProjectWorkspaceProgress[];
+}
 const SAFE_PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
-const ALLOWED_FIELDS = new Set([
-  "type", "run_id", "session_id", "activity_source", "batch_seq", "phase", "project_id",
-  "started", "returned", "total", "text",
-]);
+const ALLOWED_FIELDS = new Set<string>(workerActivityFields);
 
 function activeContext(context: ProjectWorkerProgressContext): boolean {
   return Boolean(context.sessionId && context.runId && context.turnActive) && context.executionState === "running";
@@ -61,6 +64,7 @@ export class ProjectWorkerProgressStatus {
   private returned = 0;
   private total = 0;
   private text = "";
+  private workspaces = new Map<string, { started: number; returned: number; attributionComplete: boolean }>();
   private expiresAt = 0;
   private readonly ttlMs: number;
 
@@ -75,19 +79,37 @@ export class ProjectWorkerProgressStatus {
     const previousStarted = sameBatch ? this.started : 0;
     const previousReturned = sameBatch ? this.returned : 0;
     if ((sameBatch && event.total !== this.total) || event.started < previousStarted || event.returned < previousReturned) return null;
-    if (event.phase === "started" && event.started <= previousStarted) return null;
-    if (event.phase === "returned" && event.returned <= previousReturned) return null;
+    const startedDelta = event.started - previousStarted;
+    const returnedDelta = event.returned - previousReturned;
+    const phaseDelta = event.phase === "started" ? startedDelta : returnedDelta;
+    const otherDelta = event.phase === "started" ? returnedDelta : startedDelta;
+    if (phaseDelta < 1) return null;
 
+    if (!sameBatch) this.workspaces.clear();
+    // Aggregate counters are authoritative, but a jump can include events for
+    // other workspaces. Never charge that delta to the project on the latest event.
+    const attributionIsExact = phaseDelta === 1 && otherDelta === 0;
+    if (!attributionIsExact) {
+      for (const counts of this.workspaces.values()) counts.attributionComplete = false;
+      const uncertain = this.workspaces.get(event.projectId) ?? { started: 0, returned: 0, attributionComplete: false };
+      uncertain.attributionComplete = false;
+      this.workspaces.set(event.projectId, uncertain);
+    } else {
+      const workspace = this.workspaces.get(event.projectId) ?? { started: 0, returned: 0, attributionComplete: true };
+      if (event.phase === "started") workspace.started += 1;
+      else workspace.returned += 1;
+      if (workspace.returned > workspace.started) workspace.attributionComplete = false;
+      this.workspaces.set(event.projectId, workspace);
+    }
     this.sessionId = context.sessionId;
     this.runId = context.runId;
     this.batchSeq = event.batchSeq;
     this.started = event.started;
     this.returned = event.returned;
     this.total = event.total;
-    const label = event.phase === "started" ? "已启动" : "已返回";
     const projectLabel = event.projectId === "项目" ? "某项目" : "项目 " + event.projectId;
-    this.text = projectLabel + " " + label + " · 已启动 " + event.started + "/" + event.total
-      + "，已返回 " + event.returned + "/" + event.total;
+    const label = event.phase === "started" ? "已启动" : "已返回";
+    this.text = `${projectLabel} ${label} · 批次已启动 ${event.started}/${event.total}，已返回 ${event.returned}/${event.total}；验收：未提供`;
     this.expiresAt = nowMs + this.ttlMs;
     return this.text;
   }
@@ -100,10 +122,28 @@ export class ProjectWorkerProgressStatus {
     return this.text || null;
   }
 
+  snapshot(context: ProjectWorkerProgressContext): ProjectWorkerProgressSnapshot | null {
+    if (!activeContext(context) || !this.text || !this.sessionId || context.sessionId !== this.sessionId || context.runId !== this.runId) return null;
+    return {
+      batchSeq: this.batchSeq,
+      total: this.total,
+      started: this.started,
+      returned: this.returned,
+      workspaces: [...this.workspaces.entries()].map(([projectId, counts]) => ({
+        projectId,
+        ...counts,
+        state: !counts.attributionComplete ? "unknown" : counts.returned === counts.started && counts.started > 0 ? "returned" : counts.started > 0 ? "running" : "queued",
+        acceptance: "not_provided",
+        attributionComplete: counts.attributionComplete,
+      })),
+    };
+  }
+
   clear(): void {
     // Retain the run/batch watermark after visual clearing or TTL expiry so
     // an older delayed snapshot cannot resurrect a previous batch.
     this.text = "";
+    this.workspaces.clear();
     this.expiresAt = 0;
   }
 }

@@ -101,6 +101,8 @@ def test_active_work_natural_question_gets_reply_in_shared_session(tmp_path, mon
             "session_id": session.conversation_id, "text": "parallel question?",
         }, repl, bridge))
 
+        from tests.chat_contract_checks import assert_chat_events
+        assert "chat.done" in assert_chat_events(events)
         assert [event["type"] for event in events if event["type"].startswith("chat.")] == [
             "chat.start", "chat.delta", "chat.done",
         ]
@@ -265,6 +267,8 @@ def test_active_work_simultaneous_multi_project_uses_orchestration_not_instructi
             event for event in events
             if event.get("type") == "companion.orchestration.state" and event.get("state") == "dispatching"
         ]
+        from tests.chat_contract_checks import assert_chat_events
+        assert "companion.orchestration.state" in assert_chat_events(events)
         assert len(dispatching) == 1 and dispatching[0]["request_id"] == request_id
         assert session.messages == []
         assert bridge._work_instructions[request_id].surface_text == text
@@ -357,6 +361,8 @@ def test_active_work_explicit_supplement_queues_for_agent_checkpoint(tmp_path, m
             "text": "\u8865\u5145\u5f53\u524d\u5de5\u4f5c\uff1a\u8bf7\u518d\u6dfb\u52a0\u4e00\u4e2a\u8fb9\u754c\u6d4b\u8bd5",
         }, repl, bridge))
 
+        from tests.chat_contract_checks import assert_chat_events
+        assert "work.instruction.state" in assert_chat_events(events)
         assert any(event.get("type") == "work.instruction.state" and event.get("state") == "queued"
                    for event in events)
         assert not any(event.get("type") == "chat.done" for event in events)
@@ -486,6 +492,8 @@ def test_chat_cancel_only_cancels_its_request_not_work_run(tmp_path, monkeypatch
             await asyncio.wait_for(task, timeout=3)
 
         asyncio.run(exercise())
+        from tests.chat_contract_checks import assert_chat_events
+        assert {"chat.error", "chat.cancel.result"} <= assert_chat_events(events)
         assert any(event["type"] == "chat.error" and event.get("code") == "cancelled" for event in events)
         current = bridge.lifecycle.snapshot()
         assert current is not None and current.state == "running"

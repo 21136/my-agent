@@ -56,3 +56,17 @@ def test_multiple_project_refresh_asks_without_model_or_authorization(monkeypatc
         result = repl.agent.run_turn('看看项目 project-alpha 和 project-beta 最新工作卡', spawn_explore=False)
         assert '明确一个项目' in result.assistant_text
         assert '未读取' in result.assistant_text
+
+
+def test_expired_refresh_binding_never_reads_candidates(monkeypatch):
+    import pytest
+    with temporary_agent_paths() as paths:
+        session = create_new(paths, conversation_id='20261106-00000122')
+        bridge = WsBridge(emit=lambda e: None, paths=paths)
+        agent = _build_repl(session, paths, bridge, work_record_controller_factory=lambda *_: None).agent
+        agent.bind_project_worker_live_context('a'*32, 1, lambda *_: True, expires_in_seconds=0)
+        monkeypatch.setattr(ConversationWorkRecordBindings, 'list_bindings',
+                            lambda self: pytest.fail('expired run read bindings'))
+        monkeypatch.setattr(agent.llm, 'chat', lambda *a, **k: pytest.fail('unexpected model call'))
+        result = agent.run_turn('刷新项目工作卡 project-alpha', spawn_explore=False)
+        assert '未能安全刷新' in result.assistant_text

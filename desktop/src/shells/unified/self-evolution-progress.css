@@ -70,6 +70,11 @@
 
 .self-evolution-progress__review h3 { margin: 0 0 0.4rem; font-size: 1rem; }
 .self-evolution-progress__review h4 { margin: 0.65rem 0 0.2rem; font-size: 0.92rem; }
+.self-evolution-progress__run-evidence, .self-evolution-progress__diff-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 0.35rem; margin: 0.25rem 0; }
+.self-evolution-progress__run-evidence > div, .self-evolution-progress__diff-summary > div { min-width: 0; padding: 0.4rem 0.55rem; border: 1px solid var(--unified-border, rgba(127,127,127,.25)); border-radius: 0.5rem; }
+.self-evolution-progress__run-evidence dt, .self-evolution-progress__diff-summary dt { opacity: .72; font-size: .78rem; }
+.self-evolution-progress__run-evidence dd, .self-evolution-progress__diff-summary dd { margin: .1rem 0 0; overflow-wrap: anywhere; }
+.self-evolution-progress__diff-summary code { font-size: .75em; }
 .self-evolution-progress__review p { margin: 0.2rem 0; line-height: 1.45; }
 .self-evolution-progress__empty { opacity: 0.72; }
 .self-evolution-progress__unavailable,

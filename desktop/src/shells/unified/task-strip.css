@@ -1,0 +1,26 @@
+#task-strip:not([hidden]) {
+  margin-bottom: .38rem; padding: .32rem .55rem; box-sizing: border-box;
+  color: var(--ma-text); font-size: .82rem; border: 1px solid var(--ma-border);
+  background: color-mix(in srgb, var(--ma-surface) 94%, transparent); border-radius: .85rem;
+}
+#task-strip [hidden], #task-strip[hidden] {display:none!important}
+#task-strip .task-line, #task-strip [data-task=toggle], #task-strip li {display:flex; align-items:center; gap:.45rem; min-width:0}
+#task-strip .task-line {flex-wrap:wrap;gap:.25rem}
+#task-strip button {font:inherit; padding:.28rem .5rem; color:inherit; background:transparent; border:0; border-radius:.55rem; cursor:pointer}
+#task-strip [data-task=toggle] {flex:1 1 12rem;text-align:left}
+#task-strip [data-task=resume], #task-strip button:hover {background:color-mix(in srgb,var(--ma-accent) 13%,transparent)}
+#task-strip strong, #task-strip i {white-space:nowrap;color:var(--ma-accent);font-style:normal}
+#task-strip span {min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+#task-evidence {padding:.35rem .5rem;max-height:min(24vh,13rem);overflow:auto;border-top:1px solid var(--ma-border)}
+#task-evidence small {font-size:inherit;opacity:.85;overflow-wrap:anywhere}
+#task-evidence ul {margin:.28rem 0 0;padding:0}
+#task-evidence li {justify-content:space-between;line-height:1.75}
+#task-evidence b {white-space:nowrap;font-weight:500}
+@media(max-width:560px){#task-strip [data-task=toggle]{flex-basis:100%}}
+#workspace-batch:not([hidden]) {font-size:.82rem; background:var(--ma-surface); color:var(--ma-text);border:1px solid var(--ma-border);border-radius:.85rem;box-sizing:border-box;padding:.45rem .9rem;margin-bottom:.35rem}
+#workspace-batch[hidden] {display:none!important}
+#workspace-batch summary {cursor:pointer;font-weight:600}
+#workspace-batch ul {margin:.25rem 0;padding:0;max-height:14vh;overflow:auto}
+#workspace-batch li {display:flex;justify-content:space-between;gap:.45rem;line-height:1.7}
+#workspace-batch li span:first-child {overflow-wrap:anywhere}
+#workspace-batch li span:last-child {white-space:nowrap}

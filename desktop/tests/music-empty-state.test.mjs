@@ -25,7 +25,7 @@ function startServer(css) {
 test("music empty state is themed, yields to Bilibili, and does not cover feedback", { skip: chromium ? false : "playwright not installed" }, async () => {
   const { injectCss } = buildIsolatedShellStyles(desktop);
   const host = await startServer(injectCss);
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CODEX_EDGE_PATH || undefined });
   try {
     const page = await browser.newPage({ viewport: { width: 947, height: 714 } });
     await page.goto(host.url);

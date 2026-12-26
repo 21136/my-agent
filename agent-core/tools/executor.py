@@ -2542,7 +2542,7 @@ class ToolExecutor:
                         )
                     else:
                         if name in {"generate_image", "generate_video"}:
-                            executed = self._execute_builtin(
+                            executed = self._execute_with_recovery(
                                 name, args, started=started,
                                 prepared_image_reference=prepared_image_reference,
                                 prepared_image_identity=prepared_image_identity,
@@ -2551,9 +2551,9 @@ class ToolExecutor:
                                 trusted_download_binding=download_image_binding,
                             )
                         else:
-                            executed = self._execute_builtin(name, args, started=started, trusted_download_binding=download_image_binding)
+                            executed = self._execute_with_recovery(name, args, started=started, trusted_download_binding=download_image_binding)
                 elif name in {"generate_image", "generate_video"}:
-                    executed = self._execute_builtin(
+                    executed = self._execute_with_recovery(
                         name,
                         args,
                         started=started,
@@ -2563,7 +2563,7 @@ class ToolExecutor:
                         video_reference_image_path=video_reference_image_path,
                     )
                 else:
-                    executed = self._execute_builtin(name, args, started=started, trusted_download_binding=download_image_binding)
+                    executed = self._execute_with_recovery(name, args, started=started, trusted_download_binding=download_image_binding)
             except Exception:
                 self._record_host_call_receipt(
                     name, call_id, None, receipt_generation, receipt_host_run_id, args
@@ -4718,6 +4718,29 @@ class ToolExecutor:
             generation=generation, host_run_id=host_run_id, call_id=call_id,
             tool=builtin.name, ok=result.ok,
         )
+
+    def _execute_with_recovery(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        **kwargs: Any,
+    ) -> ToolResult:
+        """Run once, except for bounded retries of typed transient read failures."""
+        from tool_execution_safety import run_read_with_recovery, verify_write_result
+
+        operation = lambda: self._execute_builtin(tool_name, arguments, **kwargs)
+        if tool_name in {
+            "read_file", "list_dir", "grep", "glob_file_search", "codebase_search",
+        }:
+            result = run_read_with_recovery(
+                tool_name, operation, cancel_event=self.cancel_event,
+            )
+        else:
+            result = operation()
+        return verify_write_result(tool_name, arguments, result, self.registry.agent_paths)
+
+
+
 
     def _execute_builtin(
         self,

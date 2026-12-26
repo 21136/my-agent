@@ -970,6 +970,40 @@ class ProjectWorkerHost:
                 and reservation.parent_run_id == run_id
                 and reservation.reservation_id not in self._live_instruction_terminal_reservations)
 
+    def _parent_reservations_locked(self, session: Session, run_id: str, epoch: int):
+        """Caller holds _reservation_lock. A reloaded session cannot inherit live workers."""
+        if type(session) is not Session or type(epoch) is not int or epoch <= 0:
+            return
+        for key, (reservation, started) in self._reservations.items():
+            if (self._reservation_sessions.get(key) is session
+                    and reservation.conversation_id == session.conversation_id
+                    and reservation.parent_run_id == run_id and reservation.turn_epoch == epoch
+                    and key not in self._live_instruction_terminal_reservations):
+                yield reservation, started
+
+    def parent_worker_snapshot(self, session: Session, run_id: str, epoch: int) -> list[dict[str, Any]]:
+        with self._reservation_lock:
+            return [dict(reservation_id=r.reservation_id, worker_id=r.worker_id,
+                         worker_run_id=r.worker_run_id, parent_run_id=r.parent_run_id,
+                         turn_epoch=r.turn_epoch, conversation_id=r.conversation_id,
+                         project_id=r.project_id, task_id=r.task_id, started=started)
+                    for r, started in self._parent_reservations_locked(session, run_id, epoch)]
+
+    def cancel_parent_workers(self, session: Session, run_id: str, epoch: int,
+                              project_id: str, task_id: str | None) -> tuple[str, ...]:
+        """Use the host's exact record identities, then revalidate each on signal."""
+        targets = []
+        with self._reservation_lock:
+            for reservation, started in self._parent_reservations_locked(session, run_id, epoch):
+                if (not started or reservation.project_id != project_id
+                        or (task_id is not None and task_id != reservation.task_id)):
+                    continue
+                active = self._active_worker_cancels.get(reservation.reservation_id)
+                if active is not None and active[0] == reservation:
+                    targets.append(active[1])
+        # cancel_worker takes the same non-reentrant lock and verifies the current record.
+        return tuple(self.cancel_worker(session, target) for target in targets)
+
     def active_writing_project_ids(self, conversation_id: str) -> frozenset[str]:
         """Parent-session projects that currently hold a started worker reservation."""
         if type(conversation_id) is not str or not conversation_id:

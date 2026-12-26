@@ -1,3 +1,4 @@
+import type { ChatServerEvent, CompanionWorldContextPayload, UserMessage } from "./chat-contract.generated";
 import type { SelfEvolutionEvent, SelfEvolutionSnapshot } from "../shells/unified/self-evolution-progress";
 import type { EvolutionProjection } from "../evolution-state";
 import { SCHEDULE_PARALLEL_BATCH_MAX } from "../shells/unified/schedule-launch";
@@ -16,6 +17,15 @@ export type LlmModelListItem = {
 
 export type LlmRoleModelPreferences = { main: string; subagent: string };
 export type ApprovalPreferenceMode = "manual" | "auto" | "full" | "unrestricted";
+export type WebSearchProvider = "deepseek" | "0x567" | "brave";
+export type WebSearchPreferencesEvent = {
+  type: "web_search_preferences.state" | "web_search_preferences.done";
+  status: "ok" | "rejected";
+  state_known: boolean;
+  provider: WebSearchProvider;
+  available_providers: WebSearchProvider[];
+  message?: string;
+};
 type SidecarConnectionInfo = { host: string; port: number; autoToken?: string };
 const SELF_EVOLUTION_AUTO_TOKEN_RE = /^[0-9a-f]{64}$/;
 function autoTokenForEndpoint(host: string, token: unknown): string | undefined {
@@ -105,13 +115,7 @@ export interface ReleaseAcceptanceSummary {
   checklist: Record<string, boolean>;
 }
 
-export interface CompanionWorldContextPayload {
-  version: 1;
-  sceneId: string;
-  activityId: string;
-  personalArc: { id: string; stage: number };
-  events: Array<{ lane: string; origin: string; title: string; body: string; sourceId?: string }>;
-}
+export type { CompanionWorldContextPayload } from "./chat-contract.generated";
 
 export type WorkCardSourceRef = { kind: string; id: string };
 export type ProjectTestSelfReport = { status: "passed"; source: "user_authorized_project_self_report"; pytest_target: string; exit_code: 0 };
@@ -256,6 +260,10 @@ export type GoalBudgetState = {
 };
 export type GoalStateEvent = {
   type: "goal.state";
+  run_id?: string;
+  acceptance_command?: string;
+  multi_project_unverified?: boolean;
+  checkpoint_steps?: Array<{ step: number; tool: string; status: 'done' | 'failed' | 'pending' | 'uncertain'; file?: string | null }>;
   goal_id: string;
   goal_text: string;
   status: "idle" | "active" | "paused" | "done" | "failed" | "stopped";
@@ -268,11 +276,39 @@ export type GoalStateEvent = {
 export type SelfEvolutionSnapshotEvent = SelfEvolutionSnapshot & { type: "self_evolution.snapshot"; request_id: string; history_status: "not_restored" };
 export type SelfEvolutionUpdateEvent = SelfEvolutionEvent;
 export type ProjectWorkerVerificationPayload = { session_id: string; project_id: string; item_id: string; requirement_id: string; project_name: string; requirement_text: string; pytest_target: string; worker_run_id: string; reservation_id: string };
+export type ErrorDiagnosticSnapshot = {
+  diagnostic_id: string;
+  session_id: string;
+  created_at: string;
+  updated_at: string;
+  origin: string;
+  title: string;
+  summary: string;
+  status: "running" | "completed" | "failed" | "interrupted" | "cancelled" | string;
+  report: string;
+  diagnosis_failure: string;
+  occurrences?: number;
+  questions: string[];
+  timeline: Array<{ at?: string; text?: string; evidence?: unknown }>;
+  evidence?: Record<string, unknown>;
+};
+
+export type StopControlAction = "all" | "pause" | "resume" | "experiment" | "status";
+export type StopControlStateEvent = { type: "control.stop.state"; paused: boolean; stopping: boolean; foreground: number; background: number; experiments: number; parallel: number; reviews?: number; learning?: number; pendingMemories?: number };
+
+export type UserMemoryItem = {
+  id: string; kind: "core" | "preference" | "episode" | "experience"; text: string;
+  status: "pending" | "active"; date: string; source: string; replaces?: string;
+};
 
 export type ServerEvent =
+  | { type: "error-diagnostic.list"; session_id: string; diagnostics: ErrorDiagnosticSnapshot[] }
+  | { type: "error-diagnostic.update"; session_id: string; diagnostic: ErrorDiagnosticSnapshot }
+  | { type: "error-diagnostic.command.result"; request_id: string; session_id: string; diagnostic_id: string; state: string; message: string }
   | { type: "incident.detected"; incident_id: string; kind: string; effect: string; repair_available: boolean }
   | { type: "incident.repair.status"; incident_id: string; request_id: string; status: "running" | "candidate" | "published" | "blocked" | "failed"; reason?: string }
   | ApprovalPreferencesEvent
+  | WebSearchPreferencesEvent
   | AutoRecognitionDoneEvent
   | AutoRecognitionStateEvent
   | WorkRecordControlDoneEvent
@@ -286,24 +322,18 @@ export type ServerEvent =
   | LlmRoleModelsEvent
   | { type: "client.connection.closed" }
   | { type: "client.connection.opened" }
-  | { type: "user.message.persisted"; session_id: string; request_id: string }
-  | { type: "project.worker.feedback.state"; session_id: string; request_id: string; project_id: string; project_name?: string; run_id: string; state: "queued" | "in_worker_request" | "undelivered"; reason?: string | null }  | { type: "project.worker.feedback.state"; session_id: string; request_id: string; project_id: string; project_name?: string; run_id: string; state: "queued" | "in_worker_request" | "undelivered"; reason?: string | null }
-  | { type: "chat.start"; request_id: string; work_run_id: string; session_id: string }
-  | { type: "chat.delta"; request_id: string; work_run_id: string; session_id: string; text: string }
-  | { type: "chat.done"; request_id: string; work_run_id: string; session_id: string; text: string; finish_reason: string }
-  | { type: "chat.error"; request_id: string; work_run_id: string; session_id: string; code: string; message: string }
-  | { type: "chat.cancel.result"; request_id: string; accepted: boolean }
+  | ChatServerEvent
   | { type: "execution.stop.result"; run_id?: string; accepted: boolean }
+  | StopControlStateEvent
   | { type: "external_handoff.review.pending"; session_id: string; request_id?: string; items: Array<{ commit: string; title: string }> }
   | { type: "external_handoff.review.result"; session_id: string; request_id: string; action: "resume" | "dismiss" | "defer"; status: "ok" | "blocked"; message: string }
-  | { type: "work.instruction.state"; request_id: string; run_id: string; session_id: string; state: "queued" | "delivered" | "undelivered"; reason?: string; delivery_stage?: "next_model_request_context" }
-  | { type: "companion.orchestration.state"; request_id: string; run_id: string; session_id: string; state: "dispatching" | "active" | "undelivered"; reason?: string }
   | WorkCardPresentEvent
   | WorkCardEvent
   | WorkRecordsOverviewResultEvent
   | {
       type: "session.banner";
       session_id: string;
+      partner_name?: string;
       goal?: string | null;
       topics: string[];
       turn_mode: string;
@@ -320,6 +350,8 @@ export type ServerEvent =
       write_scope_label?: string;
       execution_lane?: SidecarLane;
     }
+  | { type: "companion.profile"; partner_name: string; saved: boolean }
+  | { type: "user-memory.state"; revision: number; items: UserMemoryItem[]; autoLearn?: boolean; autoReview?: boolean; message?: string; error?: string }
   | {
       type: "session.models";
       models: LlmModelListItem[];
@@ -412,11 +444,11 @@ export type ServerEvent =
   | { type: "assistant.done"; text: string; run_id?: string; finish_reason?: string }
   | { type: "reasoning.delta"; text: string; run_id?: string }
   | { type: "notice"; text: string; code?: RecoveryNoticeCode; session_id?: string }
-  | { type: "work-record.post-turn.result"; session_id: string; request_id: string; outcome: "recorded" | "already_recorded" | "not_recorded" | "append_not_allowed" | "uncertain"; message?: string }
-  | { type: "error"; message: string }
+  | { type: "work-record.post-turn.result"; session_id: string; request_id: string; work_run_id?: string; outcome: "recorded" | "already_recorded" | "not_recorded" | "append_not_allowed" | "uncertain"; status?: string; failure_stage?: string; message?: string; diagnostic_id?: string }
+  | { type: "error"; message: string; diagnostic_id?: string }
   | { type: "confirm.request"; request_id: string; preview: string; allow_approve_all: boolean; run_id?: string; confirm_kind?: "work_record_post_turn" | "external_handoff_review"; confirm_subtype?: "work_record_reply_excerpt" | "work_record_auto_candidate" | "project_worker_requirement_verification"; work_record_candidate?: unknown; project_worker_verification?: unknown; session_id?: string }
   | { type: "confirm.done"; request_id: string; choice: string; run_id?: string; confirm_kind?: "work_record_post_turn" | "external_handoff_review"; confirm_subtype?: "work_record_reply_excerpt" | "work_record_auto_candidate" | "project_worker_requirement_verification"; work_record_candidate?: unknown; project_worker_verification?: unknown; session_id?: string }
-  | { type: "activity.update"; text: string; run_id?: string }
+  | { type: "activity.update"; text: string; run_id?: string; activity_source?: never }
   | { type: "tool.start"; tool: string; call_id: string; summary: string; run_id?: string; phase?: string; round?: number }
   | {
       type: "tool.end";
@@ -433,6 +465,7 @@ export type ServerEvent =
       logs_tail?: string;
       diff?: string;
       run_id?: string;
+      diagnostic_id?: string;
       phase?: string;
       round?: number;
     }
@@ -1341,6 +1374,12 @@ export class AgentWsClient {
         const data = JSON.parse(String(ev.data)) as ServerEvent;
         if (data && typeof data === "object" && "type" in data) {
           if (data.type === "client.connection.closed" || data.type === "client.connection.opened") return; // internal lifecycle events cannot arrive from server
+          if (data.type === "control.stop.state" && (
+            typeof data.paused !== "boolean" || typeof data.stopping !== "boolean"
+            || ![data.foreground, data.background, data.experiments, data.parallel].every(n => Number.isSafeInteger(n) && n >= 0)
+            || [data.reviews,data.learning,data.pendingMemories].some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 0))
+            || data.experiments > data.background
+          )) return;
           if (data.type === "session.history" && data.session_id !== undefined
             && data.session_id !== this.currentConversationId) return;
           if (data.type === "user.message.persisted" && (
@@ -1362,6 +1401,18 @@ export class AgentWsClient {
             || (data.message !== undefined && typeof data.message !== "string")
           )) return;
           if (data.type === "approval_preferences.state" || data.type === "approval_preferences.done") return; // Only authenticated Electron IPC may update this view.
+          if ((data.type === "web_search_preferences.state" || data.type === "web_search_preferences.done") && (
+            (data.status !== "ok" && data.status !== "rejected")
+            || typeof data.state_known !== "boolean"
+            || !["deepseek", "0x567", "brave"].includes(data.provider)
+            || !Array.isArray(data.available_providers)
+            || data.available_providers.length !== 3
+            || new Set(data.available_providers).size !== 3
+            || !["deepseek", "0x567", "brave"].every(provider => data.available_providers.includes(provider as WebSearchProvider))
+            || Object.keys(data).some(key => !["type", "status", "state_known", "provider", "available_providers", "message"].includes(key))
+            || (data.message !== undefined && typeof data.message !== "string")
+            || (data.status === "ok" && !data.state_known)
+          )) return;
           if (data.type === "self_evolution.snapshot.unavailable" && (
             Object.keys(data).length !== 4
             || Object.keys(data).some(key => !["type", "request_id", "task_id", "session_id"].includes(key))
@@ -1370,6 +1421,33 @@ export class AgentWsClient {
             || typeof data.session_id !== "string" || !data.session_id
             || data.session_id !== this.currentConversationId
           )) return;
+          if (data.type === "user-memory.state" && (
+            Object.keys(data).some(key => !["type", "revision", "items", "autoLearn", "autoReview", "message", "error"].includes(key))
+            || !Number.isSafeInteger(data.revision) || data.revision < 0
+            || !Array.isArray(data.items) || data.items.length > 500
+            || data.items.some(item => !item || typeof item !== "object"
+              || (Object.keys(item).length !== 6 && Object.keys(item).length !== 7)
+              || Object.keys(item).some(key => !["id", "kind", "text", "status", "date", "source", "replaces"].includes(key))
+              || typeof item.id !== "string" || !item.id || item.id.length > 200
+              || !["core", "preference", "episode", "experience"].includes(item.kind)
+              || typeof item.text !== "string" || item.text.length > 2000
+              || !["pending", "active"].includes(item.status)
+              || typeof item.date !== "string" || item.date.length > 64
+              || typeof item.source !== "string" || item.source.length > 256
+              || (item.replaces !== undefined && (typeof item.replaces !== "string" || !item.replaces || item.replaces.length > 200)))
+            || (data.autoLearn !== undefined && typeof data.autoLearn !== "boolean")
+            || (data.autoReview !== undefined && typeof data.autoReview !== "boolean")
+            || (data.message !== undefined && (typeof data.message !== "string" || data.message.length > 1000))
+            || (data.error !== undefined && (typeof data.error !== "string" || data.error.length > 1000))
+          )) return;
+          if (data.type === "companion.profile" && (
+            Object.keys(data).length !== 3
+            || Object.keys(data).some(key => !["type", "partner_name", "saved"].includes(key))
+            || typeof data.partner_name !== "string" || !data.partner_name.trim() || data.partner_name.length > 24
+            || typeof data.saved !== "boolean"
+          )) return;
+          if (data.type === "session.banner" && data.partner_name !== undefined
+            && (typeof data.partner_name !== "string" || !data.partner_name.trim() || data.partner_name.length > 24)) return;
           if (data.type === "session.banner") {
             if (data.session_id !== this.currentConversationId) this.autoRecognitionPending = null;
             const nextProject = typeof data.project_id === "string" ? data.project_id : "";
@@ -2649,7 +2727,7 @@ export class AgentWsClient {
     if (opts?.sessionId && opts.sessionId !== this.currentConversationId) {
       throw new Error("user message session does not match the active conversation");
     }
-    const payload: Record<string, unknown> = {
+    const payload: UserMessage = {
       type: "user.message",
       request_id: requestId,
       ...(sessionId ? { session_id: sessionId } : {}),
@@ -2720,10 +2798,18 @@ export class AgentWsClient {
     this.send({ type: "prompt.response", request_id: requestId, run_id: runId, session_id: sessionId, text });
   }
 
-  sendExecutionStop(runId: string): void {
+  sendStopControl(action: StopControlAction): void {
+    if (!(action === "all" || action === "pause" || action === "resume" || action === "experiment" || action === "status")) {
+      throw new Error("invalid stop control action");
+    }
+    this.send({ type: "control.stop", action });
+  }
+
+  sendExecutionStop(runId: string, pauseGoalId?: string): void {
     const targetRunId = typeof runId === "string" ? runId.trim() : "";
     if (!targetRunId) throw new Error("execution stop requires a run id");
-    this.send({ type: "execution.stop", run_id: targetRunId });
+    if (pauseGoalId !== undefined && !/^[A-Za-z0-9_-]{1,96}$/.test(pauseGoalId)) throw new Error("pause requires a goal id");
+    this.send({ type: "execution.stop", run_id: targetRunId, ...(pauseGoalId ? { pause_goal_id: pauseGoalId } : {}) });
   }
 
   sendWorkInstruction(requestId: string, sessionId: string, runId: string, text: string): void {
@@ -2882,6 +2968,15 @@ export class AgentWsClient {
 
   listRoleModels(): void {
     this.send({ type: "llm_role_models.get" });
+  }
+
+  getWebSearchPreferences(): void {
+    this.send({ type: "web_search_preferences.get" });
+  }
+
+  setWebSearchProvider(provider: WebSearchProvider): void {
+    if (provider !== "deepseek" && provider !== "0x567" && provider !== "brave") throw new Error("invalid web search provider");
+    this.send({ type: "web_search_preferences.set", provider });
   }
 
   getApprovalPreferences(): void {
@@ -3213,6 +3308,8 @@ export async function createWsClient(): Promise<AgentWsClient> {
 declare global {
   interface Window {
     myAgentDesktop?: {
+      emergencyStopAgent?: () => Promise<{ status: "exited" | "not-running" | "unknown"; message?: string }>;
+      resumeAgent?: () => Promise<{ status: "resumed" | "unknown"; message?: string }>;
       reportSelfEvolutionRendererStatus?: (status: "ready" | "failed") => void;
       launchSelfEvolutionAuto?: () => Promise<{ ok: true; reused: boolean } | { ok: false; message: string }>;
       launchSelfEvolutionAutoAvailable?: () => Promise<boolean>;
@@ -3222,6 +3319,8 @@ declare global {
       setEvolutionConversationId?: (sessionId: string | null) => Promise<boolean>;
       onEvolutionRequest?: (handler: (request: EvolutionHostRequest) => void) => () => void;
       getSidecar: () => Promise<SidecarConnectionInfo | null>;
+      stopOwnedAgentSidecar?: () => Promise<{ status: "stopped" | "not-running" | "unknown"; message?: string }>;
+      resumeOwnedAgentSidecar?: () => Promise<{ status: "started" | "already-running" | "failed"; message?: string }>;
       getApprovalPreferences?: () => Promise<ApprovalPreferencesEvent & { type: "approval_preferences.state" }>;
       getMcpSettingsStatus?: () => Promise<{ status: "not_configured" | "disabled" | "invalid" | "configured" | "unsupported"; services: Array<{ name: string; transport: "stdio" | "streamable-http" }> }>;
       testMcpSettingsService?: (name: string) => Promise<{ status: "connected" | "failed" | "changed" | "cancelled" | "unsupported" | "busy"; tool_count?: number }>;

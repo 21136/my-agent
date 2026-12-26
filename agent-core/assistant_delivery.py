@@ -62,7 +62,7 @@ def format_companion_delivery_discipline_overlay(session: Session) -> str | None
     if not companion_home_unbound_desktop(session):
         return None
     lines = [
-        "[小魔王空间 · 正文交付]",
+        "[主对话 · 正文交付]",
         "assistant 的 content 是用户唯一交付气泡；reasoning_content 仅在过程块，禁止写入 content。",
         "禁止在正文开头输出英文加粗计划/状态标题（如 **Clarifying…**、**Planning…**、"
         "**Deciding…**、**Requesting… before proceeding**）；"

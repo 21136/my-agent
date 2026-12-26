@@ -346,7 +346,11 @@ def _matches_deny_glob(relative_posix: str, pattern: str) -> bool:
 
 
 def is_system_denied_path(resolved: Path) -> bool:
-    posix = resolved.resolve().as_posix().replace("\\", "/")
+    return _resolved_system_denied(resolved.resolve())
+
+
+def _resolved_system_denied(resolved: Path) -> bool:
+    posix = resolved.as_posix().replace("\\", "/")
     for prefix in _WINDOWS_SYSTEM_PREFIXES:
         if posix == prefix or posix.startswith(prefix + "/"):
             return True
@@ -364,11 +368,18 @@ def is_path_denied(
     target = resolved.resolve()
     if not _is_within(target, root):
         return True
-    relative = _posix_relative_to(root, target)
+    return resolved_path_denied(target, root, config)
+
+
+def resolved_path_denied(target: Path, root: Path, config: HostScopeConfig) -> bool:
+    """Apply the same policy to already canonical absolute paths during a scan."""
+    if not target.is_relative_to(root):
+        return True
+    relative = target.relative_to(root).as_posix()
     for pattern in config.deny_globs:
         if _matches_deny_glob(relative, pattern):
             return True
-    if config.system_deny and is_system_denied_path(target):
+    if config.system_deny and _resolved_system_denied(target):
         return True
     return False
 

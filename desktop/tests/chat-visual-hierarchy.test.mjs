@@ -11,9 +11,9 @@ function rule(selector) {
   return match[1];
 }
 
-test("chat transcript keeps the wallpaper while softening it beneath reading content", () => {
-  const stage = rule('html[data-theme] .unified-shell[data-main-focus="chat"][data-perspective="project"] .unified-stage');
-  assert.match(stage, /background:\s*color-mix\(in srgb, var\(--ma-bg\)\s+\d+%, transparent\)/);
+test("chat transcript keeps the wallpaper clear behind local reading surfaces", () => {
+  assert.doesNotMatch(css, /\[data-main-focus="chat"\]\[data-perspective="project"\] \.unified-stage\s*\{[^}]*background:\s*color-mix/);
+  assert.match(rule('html[data-theme] .unified-shell[data-perspective="project"][data-main-focus="chat"] #unified-chat .unified-turn-assistant:is(.unified-message-bubble, .unified-message-reading)'), /background:\s*color-mix/);
   const chat = rule('html[data-theme] .unified-shell[data-main-focus="chat"][data-perspective="project"] .unified-chat');
   assert.match(chat, /padding:\s*\d+(?:\.\d+)?rem\s+clamp\(/);
   assert.match(chat, /scroll-padding-block:/);
@@ -25,7 +25,8 @@ test("chat chrome separates navigation, status and composer without changing she
   assert.match(topbar, /border-bottom:\s*1px solid/);
   assert.match(topbar, /backdrop-filter:\s*blur\(/);
   const dock = rule('html[data-theme] .unified-shell[data-main-focus="chat"] .unified-composer-dock');
-  assert.match(dock, /background:\s*color-mix\(/);
+  assert.match(dock, /background:\s*transparent/);
+  assert.match(dock, /backdrop-filter:\s*none/);
   assert.match(dock, /border-top:/);
   const meta = rule('html[data-theme] .unified-shell[data-main-focus="chat"] .unified-composer-meta');
   assert.match(meta, /padding:/);

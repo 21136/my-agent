@@ -88,6 +88,19 @@ def test_recall_word_in_discussion_does_not_force_history_tool_or_confirmation()
         assert len(model.calls) == 1
 
 
+@pytest.mark.parametrize("mode", ["ask", "agent"])
+def test_standalone_recap_blocks_unadvertised_worker_calls(mode, monkeypatch):
+    with temporary_agent_paths() as paths:
+        session = _new_session(paths, "recap-only", mode=mode)
+        model = _ScriptedMainModel([_response(tool="run_project_workers", arguments={})])
+        agent = _with_recall(session, paths, model, lambda *_: pytest.fail("unexpected confirmation"))
+        monkeypatch.setattr(agent.executor, "run", lambda *_: pytest.fail("unexpected tool execution"))
+        result = agent.run_turn("上一轮的结论是什么？", spawn_explore=False)
+        assert "只读" in result.assistant_text
+        assert [t["function"]["name"] for t in model.calls[0]["tools"]] == ["recall_current_dialogue"]
+        assert len(model.calls) == 1
+
+
 def test_recall_word_in_execution_request_keeps_general_tools_for_model_choice():
     with temporary_agent_paths() as paths:
         session = _new_session(paths, "recall-execution", mode="ask")

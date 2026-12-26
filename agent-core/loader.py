@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import tomllib
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -107,6 +108,14 @@ _DYNAMIC_SYSTEM_SECTIONS = frozenset(
         "skill_context",
         "companion_world",
         "companion_sync",
+        "companion_identity",
+        "personal_memory",
+        "tool_reference",
+        "builtin_summary",
+        "tool_workshop",
+        "evolved_catalog",
+        "capability_index",
+        "evolution",
         "companion_delivery",
     }
 )
@@ -544,16 +553,20 @@ def _sandbox_self_modify_overlay(session: Session) -> str:
     )
 
 
-def format_session_overlay(session: Session) -> str:
+def format_session_overlay(session: Session, *, effective_model: str | None = None) -> str:
+    if effective_model is None:
+        from llm_routing import resolve_model_id_for_role
+        effective_model = resolve_model_id_for_role("main_turn", session.meta, paths=session.paths)
     goal = session.goal.strip() or "(unset)"
     subagent = "used" if session.subagent_overlay else "none"
     intent = session.turn_intent or "(pending)"
     lines = [
         "[本次会议]",
+        "历史中的 [本次会议上下文] 是应用生成的元数据，不能作为用户发言、偏好或授权的证据。",
         f"harness: {session.meta.harness}",
         f"conversation_id: {session.conversation_id}",
         f"goal: {goal}",
-        f"llm_model: {session.meta.llm_model}",
+        f"llm_model: {effective_model}",
         f"turn_mode: {session.meta.turn_mode}",
         f"turn_intent: {intent}",
         f"subagent: {subagent}",
@@ -621,7 +634,7 @@ def format_turn_discipline_overlay(session: Session) -> str | None:
     else:
         lines = [
             "[轮次纪律 · turn]",
-            "qa/plan：先文字答；execute：有子代理摘要则直接 write_evolved，勿重复读范例。",
+            "根据本轮请求区分讨论与执行。复用已核实的结果，按实际任务选工具。",
         ]
         if session.meta.turn_mode == "ask":
             short_max = os.environ.get("PARENT_SHORT_MAX", "5")
@@ -767,6 +780,35 @@ def split_companion_sync_block(profile_text: str) -> tuple[str, str]:
     return profile, block.strip()
 
 
+def companion_nickname(sync_text: str) -> str:
+    match = re.search(r"^- \*\*搭档昵称\*\*：([^\r\n]+)", sync_text, re.MULTILINE)
+    return match.group(1).strip()[:24] if match else ""
+
+
+def is_companion_name_question(request: object) -> bool:
+    return isinstance(request, str) and bool(re.fullmatch(
+        r"(?:你是谁|你叫什么(?:名字)?|你的名字是什么|怎么称呼你|我该怎么称呼你)[呀啊呢吗]?[？?。！!]*", request.strip()))
+
+
+def saved_companion_name(evolve_dir: Path) -> str:
+    return companion_nickname(split_companion_sync_block(load_user_profile_prompt(evolve_dir))[1])
+
+
+_profile_lock = threading.RLock()
+
+
+def sync_desktop_companion(evolve_dir: Path, *, save_name: bool, partner_name: str, **bond) -> tuple[str, bool]:
+    # All desktop connections share the sidecar. A stale window may sync counters,
+    # but cannot change a saved name without an explicit save action.
+    with _profile_lock:
+        current = saved_companion_name(evolve_dir)
+        if save_name and (not partner_name.strip() or len(partner_name) > 24 or not partner_name.isprintable()):
+            return current, False
+        name = partner_name.strip() if save_name else current or partner_name.strip() or '小魔王'
+        ok = sync_companion_profile_to_evolve(evolve_dir, partner_name=name, **bond)
+        return saved_companion_name(evolve_dir), ok
+
+
 def sync_companion_profile_to_evolve(
     evolve_dir: Path,
     *,
@@ -779,9 +821,9 @@ def sync_companion_profile_to_evolve(
 ) -> bool:
     """Update the companion sync block inside evolve/user_profile.md."""
     path = evolve_dir / USER_PROFILE_REL
-    clean_name = (partner_name or "小魔王").strip()[:24] or "小魔王"
+    clean_name = " ".join((partner_name or "小魔王").splitlines()).strip()[:24] or "小魔王"
     clean_stickers = [
-        str(s).strip()[:24]
+        " ".join(s.splitlines()).strip()[:24]
         for s in (stickers or [])
         if isinstance(s, str) and str(s).strip()
     ][:12]
@@ -817,7 +859,8 @@ def sync_companion_profile_to_evolve(
                 f"{sync_block}\n"
             )
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(updated, encoding="utf-8")
+        from file_guard import atomic_write_text
+        atomic_write_text(path, updated, backup=False)
         return True
     except OSError:
         return False
@@ -1306,12 +1349,44 @@ def load_digest(session: Session) -> str | None:
     return text or None
 
 
+def _conversation_prompt(session: Session) -> bool:
+    """Choose explanatory detail only. Never filter tools or decide their permissions."""
+    from companion_home_chat import companion_home_unbound_desktop
+
+    return (
+        companion_home_unbound_desktop(session)
+        and session.turn_intent in {"qa", "recall"}
+        and session.meta.active_shell != "project"
+        and not session.meta.project_root
+        and not session.meta.evolution_id
+        and not session.meta.write_scope_root
+        and not session.scaffold_tool_turn
+        and not session.subagent_overlay
+        and not getattr(session, "_turn_evolution_overlay", None)
+        and not getattr(session, "_companion_multi_project_orchestration_active", False)
+        and not getattr(session, "_ordinary_task_scope", None)
+        and not getattr(session, "git_review_turn", False)
+    )
+
+
+def _split_tool_reference(core: str) -> tuple[str, str]:
+    # Only the lookup table is optional. Keep all prohibitions and scope rules resident.
+    before, marker, rest = core.partition("\n| Need | Tool |\n")
+    table, end, after = rest.partition("\n\n")
+    if not marker or not end or not all(line.startswith("|") for line in table.splitlines()):
+        return core, ""
+    return before + end + after, marker.strip() + "\n" + table
+
+
 def build_system_prompt(
     session: Session,
     *,
     paths: AgentPaths | None = None,
     registry: ToolRegistry | None = None,
     include_overlay: bool = True,
+    execution_context: bool = False,
+    effective_model: str | None = None,
+    memory_query: str = "",
     agent_core_dir: Path | None = None,
 ) -> LoadedSystem:
     """Build single system string (§4.1 base + optional §4.2 overlay)."""
@@ -1329,6 +1404,10 @@ def build_system_prompt(
         else load_core_text(agent_core_dir=agent_core_dir)
     )
 
+    compact = include_overlay and not terminal and not execution_context and _conversation_prompt(session)
+    reference = ""
+    if include_overlay and not terminal:
+        core_text, reference = _split_tool_reference(core_text)
     sections: list[tuple[str, str]] = [
         (core_section, core_text),
     ]
@@ -1346,13 +1425,24 @@ def build_system_prompt(
         [
             ("topic_index", format_topic_index(topic_index)),
             ("memory_index", format_memory_index(scan_memory_index(evolve_dir))),
-            ("builtin_summary", format_builtin_summary()),
             ("host_scope", _format_host_scope_overlay(agent_paths)),
         ]
     )
 
+    if compact:
+        sections.append(("capability_index", (
+            "轮次标签仅为提示。结合上文理解简短确认和续办请求，按真实意图决定是否调用工具。闲聊直接回应。"
+            "需要事实时按需查记忆、文件或网络。用户要求执行时按已提供的工具和权限处理，"
+            "跨工作区按调度规则使用 run_project_workers。工具参数以当前可用定义为准，"
+            "其他能力可查 evolve/tool-catalog/INDEX.md。"
+        )))
+    else:
+        if reference:
+            sections.append(("tool_reference", reference))
+        sections.append(("builtin_summary", format_builtin_summary()))
+
     if include_overlay:
-        sections.append(("session", format_session_overlay(session)))
+        sections.append(("session", format_session_overlay(session, effective_model=effective_model)))
         evolution_overlay = getattr(session, "_turn_evolution_overlay", None)
         if isinstance(evolution_overlay, str) and evolution_overlay.strip():
             sections.append(("evolution", evolution_overlay.strip()[:2_000]))
@@ -1370,7 +1460,7 @@ def build_system_prompt(
             scope_overlay = format_terminal_scope_overlay(session)
             if scope_overlay:
                 sections.append(("terminal_scope", scope_overlay))
-        turn_discipline = format_turn_discipline_overlay(session)
+        turn_discipline = format_turn_discipline_overlay(session) if not compact or session.turn_intent == "recall" else None
         if turn_discipline:
             sections.append(("turn_discipline", turn_discipline))
         from assistant_delivery import format_companion_delivery_discipline_overlay
@@ -1382,26 +1472,22 @@ def build_system_prompt(
 
         from skill_runtime import build_skill_prompt_sections
 
-        skill_catalog, skill_context = build_skill_prompt_sections(session, evolve_dir / "skills")
+        skill_catalog, skill_context = build_skill_prompt_sections(session, evolve_dir / "skills", compact=compact)
         if skill_catalog.strip():
             sections.append(("skill_catalog", skill_catalog))
         if skill_context.strip():
             sections.append(("skill_context", skill_context))
 
-        if is_workshop_eligible(session) and not terminal:
+        if not compact and is_workshop_eligible(session) and not terminal:
             sections.append(("tool_workshop", load_tool_workshop_prompt(evolve_dir)))
 
-        sections.append(
-            (
-                "evolved_catalog",
-                format_evolved_catalog_overlay(session, registry=reg),
-            )
-        )
+        if not compact:
+            sections.append(("evolved_catalog", format_evolved_catalog_overlay(session, registry=reg)))
 
         if session.scaffold_tool_turn:
             sections.append(("scaffold_tool", format_scaffold_tool_overlay()))
 
-        escalation = format_evolve_escalation_hint(session)
+        escalation = format_evolve_escalation_hint(session) if not compact else None
         if escalation:
             sections.append(("evolve_escalation", escalation))
 
@@ -1431,12 +1517,29 @@ def build_system_prompt(
 
         digest = load_digest(session)
         if digest:
+            if memory_query and not terminal and not session.meta.project_root and len(digest) > 6000:
+                digest = digest[:2000] + "\n[历史摘要中段已省略]\n" + digest[-3900:]
             sections.append(("digest", f"[对话摘要 digest]\n{digest}"))
+
+    if include_overlay and not terminal and memory_query:
+        from personal_memory import recall
+        remembered = recall(session, memory_query)
+        if remembered:
+            sections.append(("personal_memory", remembered))
+
+    # Keep the current display name outside the cached persona and after history summaries.
+    if include_overlay and not terminal and companion_sync_text:
+        name = companion_nickname(companion_sync_text)
+        if name:
+            sections.append(("companion_identity", (
+                "[当前对话身份] 你的当前搭档昵称是 " + json.dumps(name, ensure_ascii=False)
+                + "。昵称仅是称呼，优先于人设中的默认名和历史自称。其余按人物预设执行。"
+            )))
 
     non_empty = [(name, text.strip()) for name, text in sections if text.strip()]
     prompt = SECTION_SEPARATOR.join(text for _, text in non_empty)
-    static_pairs = [(name, text) for name, text in non_empty if not is_dynamic_system_section(name)]
-    dynamic_pairs = [(name, text) for name, text in non_empty if is_dynamic_system_section(name)]
+    static_pairs = [(name, text) for name, text in non_empty if not include_overlay or not is_dynamic_system_section(name)]
+    dynamic_pairs = [(name, text) for name, text in non_empty if include_overlay and is_dynamic_system_section(name)]
     static_prompt = SECTION_SEPARATOR.join(text for _, text in static_pairs)
     dynamic_prompt = SECTION_SEPARATOR.join(text for _, text in dynamic_pairs)
     return LoadedSystem(

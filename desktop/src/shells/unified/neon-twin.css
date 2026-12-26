@@ -653,47 +653,47 @@ html[data-theme] .unified-chat::-webkit-scrollbar-track { background: transparen
 }
 /* Keep chat wallpapers on the fixed-height main surface, never on the scrolling transcript. */
 html[data-theme="light"] .unified-shell[data-main-focus="chat"] .unified-main:has(.unified-presence-stage) {
-  background-image:
-    linear-gradient(rgb(246 245 251 / 0.08), rgb(246 245 251 / 0.08)),
-    url("./assets/presence-light.png");
+  background-image: url("./assets/presence-light.png");
+  box-shadow: inset 0 0 0 100vmax rgb(246 245 251 / clamp(0, var(--chat-wallpaper-veil, 0), 0.6));
   background-position: center;
   background-size: cover;
   background-repeat: no-repeat;
 }
 
 html[data-theme="dark"] .unified-shell[data-main-focus="chat"] .unified-main:has(.unified-presence-stage) {
-  background-image:
-    linear-gradient(rgb(11 10 18 / 0.12), rgb(11 10 18 / 0.12)),
-    url("./assets/presence-dark.png");
+  background-image: url("./assets/presence-dark.png");
+  box-shadow: inset 0 0 0 100vmax rgb(11 10 18 / clamp(0, var(--chat-wallpaper-veil, 0), 0.6));
   background-position: center;
   background-size: cover;
   background-repeat: no-repeat;
 }
 
 html[data-theme="light"] .unified-shell[data-main-focus="chat"] .unified-main:has(.unified-turn-user, .unified-turn-assistant) {
-  background-image: url("./assets/chat-background-light.png");
-  background-position: center;
+  background-image: url("./assets/chat-background-breeze-day.png");
+  box-shadow: inset 0 0 0 100vmax rgb(246 245 251 / clamp(0, var(--chat-wallpaper-veil, 0), 0.6));
+  background-position: right center;
   background-size: cover;
   background-repeat: no-repeat;
 }
 
 html[data-theme="dark"] .unified-shell[data-main-focus="chat"] .unified-main:has(.unified-turn-user, .unified-turn-assistant) {
-  background-image: url("./assets/chat-background-dark.png");
-  background-position: center;
+  background-image: url("./assets/chat-background-breeze-night.png");
+  box-shadow: inset 0 0 0 100vmax rgb(11 10 18 / clamp(0, var(--chat-wallpaper-veil, 0), 0.6));
+  background-position: right center;
   background-size: cover;
   background-repeat: no-repeat;
 }
 
-/* Let the fixed main wallpaper show through at full brightness; readability = bubble/process cards only. */
-html[data-theme] .unified-shell[data-main-focus="chat"] .unified-stage,
+/* Defeat the older project-stage veil and keep the wallpaper visible through the transcript. */
+html[data-theme] .unified-shell[data-main-focus="chat"][data-perspective="project"] .unified-stage,
 html[data-theme] .unified-shell[data-main-focus="chat"] .unified-chat {
   background: transparent;
 }
 
 /* Use the full chat column for the composer, leaving only a narrow safety gutter. */
-html[data-theme] .unified-shell[data-main-focus="chat"] .unified-composer-dock {
+html[data-theme] .unified-shell[data-main-focus="chat"][data-perspective="project"] .unified-composer-dock {
   background: transparent;
-  border-top-color: transparent;
+  border-top: 0;
   box-shadow: none;
   backdrop-filter: none;
   padding: 0 clamp(0.75rem, 1.4vw, 1.5rem) 0.8rem;
@@ -767,20 +767,21 @@ html[data-theme] .unified-shell[data-main-focus="chat"] .unified-generated-image
   backdrop-filter: blur(10px);
 }
 
-/* Sandbox visual trial: preserve the open left reading field and keep the companion visible at right. */
-html[data-theme="light"] .unified-shell[data-main-focus="chat"] .unified-main:has(.unified-turn-user, .unified-turn-assistant),
-html[data-theme="dark"] .unified-shell[data-main-focus="chat"] .unified-main:has(.unified-turn-user, .unified-turn-assistant) {
-  background-image:
-    linear-gradient(90deg, rgb(246 249 255 / 0.18) 0%, rgb(246 249 255 / 0.06) 48%, transparent 76%),
-    url("./assets/chat-background-candidate.png");
-  background-position: right center;
-  background-size: cover;
-  background-repeat: no-repeat;
+/* Local contrast only: keep home copy readable without washing out either wallpaper. */
+html[data-theme="light"] .unified-shell[data-main-focus="chat"] .unified-presence-greeting,
+html[data-theme="light"] .unified-shell[data-main-focus="chat"] .unified-presence-routine-pill,
+html[data-theme="light"] .unified-shell[data-main-focus="chat"] .unified-presence-chip {
+  text-shadow: 0 1px 3px rgb(255 255 255 / 0.92), 0 0 12px rgb(255 255 255 / 0.72);
 }
-
-/* Dropped the old 901–1500px calc(100% + 220px) rule: it shifts the wallpaper off-canvas and
-   shows a white/empty strip when the window is narrowed into that width band. Wide (>1500) and
-   default right center are unchanged from before that trial offset existed. */
+html[data-theme="dark"] .unified-shell[data-main-focus="chat"] .unified-presence-greeting,
+html[data-theme="dark"] .unified-shell[data-main-focus="chat"] .unified-presence-routine-pill,
+html[data-theme="dark"] .unified-shell[data-main-focus="chat"] .unified-presence-chip {
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.9), 0 0 12px rgb(0 0 0 / 0.68);
+}
+html[data-theme] .unified-shell[data-main-focus="chat"] .unified-presence-chip {
+  background: color-mix(in srgb, var(--ma-surface) 94%, transparent);
+  backdrop-filter: blur(10px);
+}
 
 /* One comfortable, slightly-left lane aligns turns and composer without touching the edge. */
 html[data-theme] .unified-shell[data-perspective="project"][data-main-focus="chat"] .unified-chat {
@@ -1083,3 +1084,85 @@ html[data-theme] .incident-repair-action {
 html[data-theme] .incident-repair-action:hover { background: color-mix(in srgb, var(--ma-accent) 15%, var(--ma-surface)); }
 html[data-theme] .incident-repair-action:focus-visible { outline: 2px solid var(--ma-accent); outline-offset: 2px; }
 html[data-theme] .incident-repair-action:disabled { opacity: 0.58; cursor: wait; }
+
+
+/* Persistent activity sidebar: non-modal, quiet and responsive. */
+html[data-theme] .unified-main { min-width: 0; }
+html[data-theme] .work-activity-rail {
+  top: 3.35rem;
+  right: 0.6rem;
+  left: auto;
+  width: clamp(11rem, 15vw, 14.5rem);
+  max-width: min(15rem, calc(100vw - 2rem));
+  max-height: min(38vh, 21rem);
+  border-radius: 12px;
+  border-color: color-mix(in srgb, var(--ma-border) 82%, transparent);
+  background: color-mix(in srgb, var(--ma-surface) 96%, var(--ma-bg));
+  box-shadow: 0 4px 15px color-mix(in srgb, var(--ma-text) 7%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html[data-theme] .unified-main:has(.work-activity-rail:not([hidden])) > .unified-stage {
+  margin-right: clamp(11.6rem, 15.7vw, 15.1rem);
+}
+html[data-theme] .unified-main:has(.work-activity-rail:not([hidden])) > .unified-composer-dock {
+  margin-right: clamp(11.6rem, 15.7vw, 15.1rem);
+}
+html[data-theme] .activity-section {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.55rem 0.65rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--ma-border) 50%, transparent);
+}
+html[data-theme] .activity-row {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.2rem 0.45rem;
+  padding: 0.42rem 0;
+  border-top: 1px solid color-mix(in srgb, var(--ma-border) 38%, transparent);
+}
+html[data-theme] .activity-title {
+  min-width: 0;
+  color: var(--ma-text);
+  font-size: 0.73rem;
+  font-weight: 620;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+html[data-theme] .activity-idle {
+  padding: 0.6rem 0.25rem;
+  color: var(--ma-text-muted);
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+html[data-theme] .activity-count {
+  align-self: start;
+  min-width: 1.25rem;
+  padding: 0.08rem 0.36rem;
+  border: 1px solid color-mix(in srgb, var(--ma-accent) 34%, var(--ma-border));
+  border-radius: 999px;
+  color: var(--ma-text-muted);
+  font-size: 0.63rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+html[data-theme="light"] .work-activity-rail {
+  background: color-mix(in srgb, var(--ma-surface) 98%, white);
+  box-shadow: 0 4px 14px color-mix(in srgb, #334155 8%, transparent);
+}
+html[data-theme="dark"] .work-activity-rail {
+  background: color-mix(in srgb, var(--ma-surface) 96%, #11121a);
+  box-shadow: 0 5px 18px color-mix(in srgb, #000 24%, transparent);
+}
+@media (max-width: 800px) {
+  html[data-theme] .work-activity-rail { display: none !important; }
+  html[data-theme] .unified-main:has(.work-activity-rail:not([hidden])) > .unified-stage,
+  html[data-theme] .unified-main:has(.work-activity-rail:not([hidden])) > .unified-composer-dock {
+    margin-right: 0;
+  }
+  html[data-theme] .work-activity-compact-toggle:not([hidden]) {
+    z-index: 10;
+    right: 0.65rem;
+  }
+}
