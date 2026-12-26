@@ -1635,6 +1635,8 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
 
     def request_cancel(self) -> None:
         self.cancel_event.set()
+        import context_background
+        context_background.cancel(self.session)
         cancel_explore = getattr(self.executor, "cancel_active_explore", None)
         if callable(cancel_explore):
             try:
@@ -2248,6 +2250,7 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                                                 effective_model=model, memory_query=memory_query)
             dynamic_system = loaded_system.dynamic_prompt
 
+        compact_deferred = False
         for round_index in range(max_rounds):
             checkpoint = self._work_instruction_checkpoint
             if callable(checkpoint):
@@ -2289,21 +2292,41 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
             # Only a compaction forced by the model's real ceiling truncates recent
             # tool output afterwards; a soft-budget compaction keeps it intact.
             near_context_ceiling = is_over_hard_compact_limit(full_system, self.session, model=model)
-            if should_auto_compact(full_system, self.session, model=model):
-                self._emit_turn_event(
-                    {
-                        "type": "turn.notice",
-                        "level": "info",
-                        "text": "正在压缩对话摘要…",
-                    }
-                )
-            compact_result = maybe_auto_compact(
-                self.session,
-                full_system,
-                self.llm,
-                on_summarize_begin=self._compact_summarize_wall_begin,
-                on_summarize_end=self._compact_summarize_wall_end,
-            )
+            import context_background as background
+            pending = getattr(self.session, '_summary_job', None)
+            waiting = pending and near_context_ceiling and not pending.future.done()
+            if waiting:
+                self._compact_summarize_wall_begin()
+            try:
+                compact_result = background.poll(self.session, model, hard=near_context_ceiling, stop=self.cancel_event)
+            finally:
+                if waiting:
+                    self._compact_summarize_wall_end()
+            if pending and not compact_result and not getattr(self.session, '_summary_job', None):
+                compact_deferred = True
+                self._emit_turn_event(session_memory_event(self.session))
+            needs_summary = (not compact_result and (near_context_ceiling or not compact_deferred)
+                             and not getattr(self.session, '_summary_job', None)
+                             and should_auto_compact(full_system, self.session, model=model))
+            if needs_summary and not near_context_ceiling and evolution_chat is None and background.eligible(self.session, self.llm):
+                if background.schedule(self.session, self.llm, model):
+                    self._emit_turn_event(session_memory_event(self.session))
+            elif needs_summary:
+                self._emit_turn_event({"type": "turn.notice", "level": "info", "text": "正在压缩对话摘要…"})
+                try:
+                    compact_result = maybe_auto_compact(
+                        self.session, full_system, self.llm, model=model,
+                        on_summarize_begin=self._compact_summarize_wall_begin,
+                        on_summarize_end=self._compact_summarize_wall_end,
+                    )
+                except Exception:
+                    self.session._compact_status = "压缩异常，请核对会话状态"
+                    raise
+                if compact_result and not compact_result.compacted:
+                    compact_deferred = True
+                    self.session._compact_status = compact_result.message
+                    self._emit_turn_event({"type": "turn.notice", "level": "warn", "text": compact_result.message})
+                    self._emit_turn_event(session_memory_event(self.session))
             if compact_result and compact_result.compacted:
                 self._emit_turn_event(
                     {
@@ -2343,12 +2366,14 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                     pass
                 _refresh_dynamic_system()
                 full_system = loaded_system.prompt
+            if getattr(self, '_check_summary_after_turn', False):
+                self._summary_pressure_input = (full_system, model, compact_deferred)
             pending_image_request = getattr(self, "_pending_chat_image_batch_request", None)
             include_session_images = (
                 bool(getattr(model_entry, "supports_image_input", False))
                 and pending_image_request is None
             )
-            if compact_result and compact_result.compacted:
+            if (compact_result and compact_result.compacted) or near_context_ceiling:
                 working, trimmed = build_llm_messages_with_optional_trim(
                     self.session,
                     full_system,
@@ -2361,7 +2386,7 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                         {
                             "type": "turn.notice",
                             "level": "info",
-                            "text": "压缩后上下文仍较大，已截短 tool 输出以便续聊。",
+                            "text": "上下文较大，已精简工具输出以便续聊。",
                         }
                     )
             else:
@@ -5007,6 +5032,7 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
         force_skip_plan_spawn: bool = False,
         on_external_user_message_persisted: Callable[[Session], None] | None = None,
     ) -> TurnResult:
+        self.session._recall_sources = []
         if self._self_evolution_chat_turn is not None:
             return self._run_self_evolution_chat_turn(user_text, on_external_user_message_persisted)
 
@@ -5263,14 +5289,32 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                 tool_rounds=0,
                 finish_reason="skill_load_blocked",
             )
+        import context_background as background
+        owner = self.session
+        self._check_summary_after_turn = background.eligible(owner, self.llm)
+        self._summary_pressure_input = None
         try:
-            return self._run_turn_impl(
+            result = self._run_turn_impl(
                 user_text,
                 spawn_explore=spawn_explore,
                 force_skip_plan_spawn=force_skip_plan_spawn,
                 on_external_user_message_persisted=on_external_user_message_persisted,
             )
+            if (self._summary_pressure_input and self.session is owner and result.finish_reason == "stop"
+                    and not self.cancel_event.is_set()
+                    and not getattr(owner, '_summary_job', None)):
+                from context import should_auto_compact, session_memory_event
+                system, model, deferred = self._summary_pressure_input
+                try:
+                    if not deferred and should_auto_compact(system, owner, model=model):
+                        if background.schedule(owner, self.llm, model):
+                            self._emit_turn_event(session_memory_event(owner))
+                except Exception:
+                    owner._summary_status = '后台摘要检查失败，保留原文'
+            return result
         finally:
+            self._summary_pressure_input = None
+            self._check_summary_after_turn = False
             self._active_current_dialogue_recall_context = None
             self._clear_skill_turn()
 

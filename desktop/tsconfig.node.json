@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "target": "ES2022",
+    "target": "ES2022", "rewriteRelativeImportExtensions": true,
     "module": "ESNext",
     "moduleResolution": "bundler",
     "strict": true,

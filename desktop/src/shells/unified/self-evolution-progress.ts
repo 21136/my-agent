@@ -258,7 +258,7 @@ export function renderSelfEvolutionProgress(input: SelfEvolutionSnapshot | SelfE
   const speech = milestones.length
     ? `<ul class="self-evolution-progress__milestones" aria-label="关键进展">${milestones.slice(-3).map(item => `<li>${escapeHtml(item.text)}</li>`).join("")}</ul>` : "";
   const greeting = snapshot.phase === "awaiting_review" ? "✦ 我改造自己的进度" : "✦ 我在改造自己";
-  return `<section class="self-evolution-progress" aria-label="自我改造任务进度"><div class="self-evolution-progress__heading"><strong>${greeting}</strong><span>${phase}</span></div><div class="self-evolution-progress__body" role="status" aria-live="polite" aria-atomic="true">${speech}</div>${renderSelfEvolutionReview(snapshot)}</section>`;
+  return `<section class="self-evolution-progress" data-star-phase="${escapeHtml(snapshot.phase)}" data-star-status="${escapeHtml(snapshot.status)}" aria-label="自我改造任务进度"><span class="self-evolution-progress__star-core" aria-hidden="true"><i></i><b></b></span><div class="self-evolution-progress__heading"><strong>${greeting}</strong><span>${phase}</span></div><div class="self-evolution-progress__body" role="status" aria-live="polite" aria-atomic="true">${speech}</div>${renderSelfEvolutionReview(snapshot)}</section>`;
 }
 
 export interface SelfEvolutionDiffIdentity extends SelfEvolutionIdentity {

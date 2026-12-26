@@ -4,6 +4,7 @@ export interface ChatAppearance {
   wallpaperVeil: number;
   bubbleOpacity: number;
   localBlur: boolean;
+  starFx: "off" | "low" | "medium" | "high";
 }
 
 export const CHAT_WALLPAPER_VEIL_MAX = 0.6;
@@ -13,6 +14,7 @@ export const CHAT_APPEARANCE_DEFAULT: Readonly<ChatAppearance> = Object.freeze({
   wallpaperVeil: 0,
   bubbleOpacity: 0.93,
   localBlur: true,
+  starFx: "medium",
 });
 
 function finiteNumber(value: unknown, fallback: number): number {
@@ -26,7 +28,9 @@ export function normalizeChatAppearance(value: unknown): ChatAppearance {
   const source = value && typeof value === "object" ? value as Partial<Record<keyof ChatAppearance, unknown>> : {};
   const wallpaperVeil = Math.min(CHAT_WALLPAPER_VEIL_MAX, Math.max(0, finiteNumber(source.wallpaperVeil, CHAT_APPEARANCE_DEFAULT.wallpaperVeil)));
   const bubbleOpacity = Math.min(CHAT_BUBBLE_OPACITY_MAX, Math.max(CHAT_BUBBLE_OPACITY_MIN, finiteNumber(source.bubbleOpacity, CHAT_APPEARANCE_DEFAULT.bubbleOpacity)));
-  return { wallpaperVeil: Math.round(wallpaperVeil * 100) / 100, bubbleOpacity: Math.round(bubbleOpacity * 100) / 100, localBlur: typeof source.localBlur === "boolean" ? source.localBlur : CHAT_APPEARANCE_DEFAULT.localBlur };
+  const starFx = source.starFx === "off" || source.starFx === "low" || source.starFx === "medium" || source.starFx === "high"
+    ? source.starFx : CHAT_APPEARANCE_DEFAULT.starFx;
+  return { wallpaperVeil: Math.round(wallpaperVeil * 100) / 100, bubbleOpacity: Math.round(bubbleOpacity * 100) / 100, localBlur: typeof source.localBlur === "boolean" ? source.localBlur : CHAT_APPEARANCE_DEFAULT.localBlur, starFx };
 }
 
 export function readChatAppearance(): ChatAppearance {
@@ -43,6 +47,7 @@ export function applyChatAppearance(shellEl: HTMLElement, value: unknown): ChatA
   shellEl.style.setProperty("--chat-wallpaper-veil", String(appearance.wallpaperVeil));
   shellEl.style.setProperty("--chat-bubble-opacity", String(appearance.bubbleOpacity));
   shellEl.style.setProperty("--chat-bubble-blur", appearance.localBlur ? "10px" : "0px");
+  if (typeof document !== "undefined" && document.documentElement) document.documentElement.dataset.starFx = appearance.starFx;
   return appearance;
 }
 
@@ -63,6 +68,7 @@ export function renderChatAppearanceControls(value: unknown = readChatAppearance
     <label class="settings-appearance-range"><span><strong>消息气泡不透明度</strong><small>最低 80%，让背景适度透出</small></span><output data-chat-bubble-opacity-value>${Math.round(appearance.bubbleOpacity * 100)}%</output></label>
     <input type="range" data-chat-bubble-opacity min="0.8" max="1" step="0.01" value="${appearance.bubbleOpacity}" aria-label="消息气泡不透明度" aria-valuetext="${Math.round(appearance.bubbleOpacity * 100)}%" />
     <label class="settings-appearance-toggle"><span><strong>局部毛玻璃</strong><small>仅对聊天消息气泡应用轻度模糊</small></span><input type="checkbox" data-chat-local-blur${appearance.localBlur ? " checked" : ""} /></label>
+    <label class="settings-star-fx"><span><strong>星海幻想特效</strong><small>关闭、低、中、高四档</small></span><select data-chat-star-fx aria-label="星海幻想特效强度"><option value="off"${appearance.starFx === "off" ? " selected" : ""}>关闭</option><option value="low"${appearance.starFx === "low" ? " selected" : ""}>低</option><option value="medium"${appearance.starFx === "medium" ? " selected" : ""}>中</option><option value="high"${appearance.starFx === "high" ? " selected" : ""}>高</option></select></label>
   </section>`;
 }
 
@@ -77,6 +83,7 @@ export function bindChatAppearance(shellEl: HTMLElement, settingsEl: HTMLElement
     settingsEl.querySelectorAll<HTMLInputElement>("[data-chat-bubble-opacity]").forEach(input => { input.value = String(current.bubbleOpacity); input.setAttribute("aria-valuetext", `${Math.round(current.bubbleOpacity * 100)}%`); });
     settingsEl.querySelectorAll<HTMLElement>("[data-chat-bubble-opacity-value]").forEach(output => { output.textContent = `${Math.round(current.bubbleOpacity * 100)}%`; });
     settingsEl.querySelectorAll<HTMLInputElement>("[data-chat-local-blur]").forEach(input => { input.checked = current.localBlur; });
+    settingsEl.querySelectorAll<HTMLSelectElement>("[data-chat-star-fx]").forEach(select => { select.value = current.starFx; });
   };
   const onInput = (event: Event) => {
     const input = event.target;
@@ -88,9 +95,15 @@ export function bindChatAppearance(shellEl: HTMLElement, settingsEl: HTMLElement
   };
   const onChange = (event: Event) => {
     const input = event.target;
-    if (!(input instanceof HTMLInputElement) || !input.matches("[data-chat-local-blur]")) return;
-    current = writeChatAppearance(shellEl, { ...current, localBlur: input.checked });
-    syncControls();
+    if (input instanceof HTMLInputElement && input.matches("[data-chat-local-blur]")) {
+      current = writeChatAppearance(shellEl, { ...current, localBlur: input.checked });
+      syncControls();
+      return;
+    }
+    if (input instanceof HTMLSelectElement && input.matches("[data-chat-star-fx]")) {
+      current = writeChatAppearance(shellEl, { ...current, starFx: input.value as ChatAppearance["starFx"] });
+      syncControls();
+    }
   };
   settingsEl.addEventListener("input", onInput);
   settingsEl.addEventListener("change", onChange);

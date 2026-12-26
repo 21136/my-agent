@@ -34,7 +34,14 @@ def _session(tmp_path: Path, session_id: str, *, project_id: str = "") -> Sessio
     return Session(session_id, session_dir, "build feature", meta, [], paths)
 
 
-def test_compact_refreshes_day_summary_and_project_hint(tmp_path: Path):
+def test_compact_refreshes_day_summary_and_project_hint(tmp_path: Path, monkeypatch):
+    # This checks a same-day refresh, not the separate elapsed-day sealing path.
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 5, 10, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr("day_journal_compact.datetime", FixtureClock)
     session = _session(tmp_path, "sess-compact", project_id="proj-a")
     journal = DayJournal(tmp_path / "data" / "day-journal")
     record_dialogue_segment(

@@ -5177,3 +5177,10 @@ html[data-theme] .unified-shell[data-main-focus="chat"] .unified-composer-meta .
   box-shadow: none;
   overflow-wrap: anywhere;
 }
+
+.unified-token-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .2rem .55rem; }
+.unified-token-summary { min-width: 0; }
+.unified-memory-details { position: relative; display: inline-block; max-width: 100%; text-align: left; }
+.unified-memory-details > summary { cursor: pointer; color: inherit; font-size: .68rem; opacity: .88; }
+.unified-memory-details[open] { flex-basis: 100%; }
+.unified-memory-details > p { margin: .2rem 0; max-width: min(34rem, 82vw); overflow-wrap: anywhere; white-space: normal; font-size: .68rem; font-weight: 400; color: var(--ma-text-muted); }

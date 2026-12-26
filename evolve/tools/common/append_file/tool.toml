@@ -1,0 +1,31 @@
+[tool]
+name = "append_file"
+description = "向已有托管 UTF-8 文本末尾追加原文，不自动换行"
+version = "1.0.0"
+status = "active"
+topics = ["common"]
+
+[entry]
+type = "python"
+path = "main.py"
+
+[schema.input]
+type = "object"
+required = ["path", "content"]
+[schema.input.properties.path]
+type = "string"
+description = "完整托管路径，例如 host:desktop/测试"
+[schema.input.properties.content]
+type = "string"
+[schema.input.properties.dry_run]
+type = "boolean"
+default = false
+
+[schema.output]
+type = "object"
+
+[policy]
+confirm = true
+dry_run_supported = true
+allow_approve_all = false
+timeout_sec = 15

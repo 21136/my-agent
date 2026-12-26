@@ -1,0 +1,86 @@
+.unified-shell #workspace-batch {
+  position: relative;
+  min-width: 0;
+  border: 1px solid color-mix(in srgb, var(--ma-accent) 24%, var(--ma-border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ma-surface) 92%, var(--ma-bg));
+  color: var(--ma-text);
+}
+.workspace-orbit-summary {
+  padding: .48rem .72rem;
+  cursor: pointer;
+  color: var(--ma-text);
+  font-size: .78rem;
+  font-weight: 650;
+}
+.workspace-orbit-map {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.25rem), 1fr));
+  gap: .6rem;
+  padding: .75rem;
+  border-top: 1px solid color-mix(in srgb, var(--ma-border) 55%, transparent);
+  background:
+    radial-gradient(circle at 12% 22%, color-mix(in srgb, var(--ma-accent) 10%, transparent) 0 1px, transparent 2px),
+    radial-gradient(circle at 78% 64%, color-mix(in srgb, var(--ma-accent) 8%, transparent) 0 1px, transparent 2px);
+}
+.workspace-orbit-node-wrap { min-width: 0; display: grid; gap: .35rem; align-content: start; }
+.workspace-orbit-node {
+  min-width: 0; width: 100%; display: grid; justify-items: center; gap: .18rem;
+  padding: .5rem .35rem; border: 1px solid color-mix(in srgb, var(--ma-accent) 28%, var(--ma-border));
+  border-radius: 10px; color: var(--ma-text); background: color-mix(in srgb, var(--ma-surface) 90%, transparent);
+  font: inherit; cursor: pointer; text-align: center; overflow-wrap: anywhere;
+  transition: border-color .18s ease, background-color .18s ease, transform .18s ease;
+}
+.workspace-orbit-node:hover, .workspace-orbit-node:focus-visible, .workspace-orbit-node[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--ma-accent) 65%, var(--ma-border));
+  background: color-mix(in srgb, var(--ma-accent) 9%, var(--ma-surface));
+}
+.workspace-orbit-node:focus-visible { outline: 2px solid var(--ma-accent); outline-offset: 2px; }
+.workspace-orbit-node-star { color: var(--ma-accent); font-size: 1.15rem; line-height: 1; text-shadow: 0 0 9px color-mix(in srgb, var(--ma-accent) 48%, transparent); }
+.workspace-orbit-node strong { min-width: 0; max-width: 100%; font-size: .76rem; }
+.workspace-orbit-node-state { color: var(--ma-text-muted); font-size: .65rem; }
+.workspace-orbit-node-wrap[data-workspace-state="running"] .workspace-orbit-node-star { color: #5ccde8; }
+.workspace-orbit-node-wrap[data-workspace-state="returned"] .workspace-orbit-node-star { color: #55bd91; }
+.workspace-orbit-node-wrap[data-workspace-state="unknown"] .workspace-orbit-node-star { color: #e6ad57; }
+.workspace-orbit-detail {
+  min-width: 0; padding: .55rem .65rem; border: 1px solid var(--ma-border); border-radius: 9px;
+  color: var(--ma-text); background: color-mix(in srgb, var(--ma-surface) 97%, var(--ma-bg));
+  font-size: .7rem;
+}
+.workspace-orbit-detail[hidden] { display: none !important; }
+.workspace-orbit-detail dl { display: grid; gap: .2rem; margin: .35rem 0 0; }
+.workspace-orbit-detail dl > div { display: flex; justify-content: space-between; gap: .5rem; }
+.workspace-orbit-detail dt { color: var(--ma-text-muted); }
+.workspace-orbit-detail dd { margin: 0; text-align: right; }
+.workspace-orbit-empty, .workspace-orbit-note { margin: .35rem .7rem .5rem; color: var(--ma-text-muted); font-size: .68rem; line-height: 1.4; }
+
+.self-evolution-progress { position: relative; overflow: hidden; isolation: isolate; }
+.self-evolution-progress__star-core {
+  --core-size: 2.5rem;
+  position: absolute; z-index: -1; top: .42rem; right: .65rem;
+  width: var(--core-size); height: var(--core-size); display: grid; place-items: center;
+  color: color-mix(in srgb, var(--ma-accent, #9b7bff) 72%, #80e7ff); pointer-events: none;
+}
+.self-evolution-progress__star-core::before, .self-evolution-progress__star-core::after,
+.self-evolution-progress__star-core i, .self-evolution-progress__star-core b {
+  content: ""; position: absolute; left: 50%; top: 50%; display: block; border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.self-evolution-progress__star-core::before { width: 100%; height: 100%; border: 1px solid currentColor; opacity: .3; animation: orbit-core 14s linear infinite; }
+.self-evolution-progress__star-core::after { width: 72%; height: 72%; border: 1px dashed currentColor; opacity: .48; animation: orbit-core-reverse 9s linear infinite; }
+.self-evolution-progress__star-core i { width: 42%; height: 42%; background: radial-gradient(circle at 35% 30%, #fff 0 7%, currentColor 32%, color-mix(in srgb, currentColor 25%, transparent) 72%); box-shadow: 0 0 14px 5px color-mix(in srgb, currentColor 38%, transparent); animation: orbit-core-breathe 3.2s ease-in-out infinite; }
+.self-evolution-progress__star-core b { width: 115%; height: 1px; background: linear-gradient(90deg, transparent, currentColor 40% 60%, transparent); opacity: .55; transform: translate(-50%, -50%) rotate(35deg); }
+.self-evolution-progress[data-star-phase="blocked"] .self-evolution-progress__star-core,
+.self-evolution-progress[data-star-phase="failed"] .self-evolution-progress__star-core { color: #ff8c8c; }
+.self-evolution-progress[data-star-phase="awaiting_review"] .self-evolution-progress__star-core { color: #ffe38a; }
+html[data-star-fx="off"] .self-evolution-progress__star-core { display: none; }
+html[data-star-fx="low"] .self-evolution-progress__star-core { opacity: .35; --core-size: 1.65rem; }
+html[data-star-fx="high"] .self-evolution-progress__star-core { opacity: .9; --core-size: 3.15rem; }
+@keyframes orbit-core { to { transform: translate(-50%, -50%) rotate(360deg); } }
+@keyframes orbit-core-reverse { to { transform: translate(-50%, -50%) rotate(-360deg); } }
+@keyframes orbit-core-breathe { 50% { transform: translate(-50%, -50%) scale(1.24); filter: brightness(1.35); } }
+@media (prefers-reduced-motion: reduce) {
+  .workspace-orbit-node { transition: none; }
+  .self-evolution-progress__star-core::before, .self-evolution-progress__star-core::after, .self-evolution-progress__star-core i { animation: none; }
+}

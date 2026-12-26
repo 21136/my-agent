@@ -49,7 +49,7 @@ _KNOWN_INNER_TOOLS = frozenset({
     "patch_file",
     "run_command",
     "write_evolve",
-    "copy_move",
+    "create_directory", "create_file", "append_file", "rename_entry", "copy_move",
     "move_to_trash",
     "append_text",
     "run_service",

@@ -10,41 +10,53 @@ function esc(value: string): string {
 export function renderShellDevPanel(mainUrl: string, previewUrl: string): string {
   const main = esc(mainUrl.trim() || "http://127.0.0.1:5173/");
   const preview = esc(previewUrl.trim() || "http://127.0.0.1:5174/");
-  return `<div class="shell-dev-page" data-dual-lane-panel>
-    <header class="dual-lane-heading">
-      <div class="shell-dev-heading-copy">
-        <h1 id="shell-dev-page-heading">双车道</h1>
-        <p class="shell-dev-hint">开实验会话不换进程，直接改实验树。</p>
+  return `<div class="shell-dev-page shell-dev-evolution-space" data-dual-lane-panel data-space-phase="loading">
+    <nav class="shell-dev-space-nav" aria-label="进化空间导航">
+      <h1 class="sr-only" id="shell-dev-page-heading">进化空间</h1><span class="shell-dev-space-kicker">当前会话 · 实验进度</span>
+      <div class="shell-dev-space-nav-actions">
+        <button type="button" class="unified-btn" data-shell-dev-refresh-status title="刷新状态">刷新</button>
+        <button type="button" class="unified-btn unified-btn-accent dual-lane-back-chat" data-shell-dev-back-chat title="standalone 时返回聊天">回到对话</button>
       </div>
-      <div class="dual-lane-heading-actions">
-        <button type="button" class="unified-btn unified-btn-accent dual-lane-back-chat" data-shell-dev-back-chat title="离开双车道，回到对话">回到对话</button>
-        <button type="button" class="unified-btn dual-lane-refresh" data-shell-dev-refresh-status title="刷新状态">刷新</button>
-      </div>
-    </header>
+    </nav>
 
-    <section class="dual-lane-cards" aria-label="双车道" data-shell-dev-dual-status>
-      <article class="dual-lane-card" data-lane="stable">
-        <header class="dual-lane-card-head">
-          <h2>稳定</h2>
-          <p class="dual-lane-status" data-shell-dev-stable-status>读取中…</p>
+    <section class="shell-dev-space-core" aria-label="进化空间阶段与轨道">
+      <div class="shell-dev-space-orbit shell-dev-space-orbit--outer" aria-hidden="true"></div>
+      <div class="shell-dev-space-orbit shell-dev-space-orbit--inner" aria-hidden="true"></div>
+      <span class="shell-dev-space-star" aria-hidden="true">✦</span>
+      <div class="shell-dev-space-phase-wrap">
+        <img data-space-portrait width="54" height="54" alt="" /><span>当前阶段</span><strong data-space-phase-label>读取中…</strong>
+      </div>
+      <button type="button" class="unified-btn shell-dev-space-chat-review" data-space-chat-review>回到当前对话审阅</button>
+      <ol class="shell-dev-space-milestones" data-space-milestones aria-label="真实进度里程碑"></ol>
+    </section>
+
+    <section class="shell-dev-orbit-map" aria-label="稳定区与实验区" data-shell-dev-dual-status>
+      <article class="dual-lane-card shell-dev-orbit-node" data-lane="stable">
+        <header class="dual-lane-card-head shell-dev-orbit-node-head">
+          <span class="shell-dev-orbit-node-symbol" aria-hidden="true">◉</span>
+          <div><h2>稳定区</h2><p class="dual-lane-status" data-shell-dev-stable-status>读取中…</p></div>
         </header>
-        <button type="button" class="unified-btn dual-lane-peer-cta" data-shell-dev-sync-stable title="把当前稳定版刷进实验树；实验区有未提交改动时会拒绝">用稳定刷实验</button>
-        <details class="dual-lane-details" data-shell-dev-stable-details>
-          <summary>详情</summary>
+        <button type="button" class="unified-btn dual-lane-peer-cta" data-shell-dev-sync-stable title="把当前稳定版同步进实验区">同步到实验</button>
+        <details class="dual-lane-details shell-dev-tech-details" data-shell-dev-stable-details>
+          <summary>技术细节</summary>
           <dl class="dual-lane-card-grid">
             <div><dt>分支</dt><dd data-shell-dev-stable-branch>?</dd></div>
             <div><dt>HEAD</dt><dd data-shell-dev-stable-head>?</dd></div>
-            <div><dt>脏文件</dt><dd data-shell-dev-stable-dirty>?</dd></div>
+            <div><dt>未提交项</dt><dd data-shell-dev-stable-dirty>?</dd></div>
             <div><dt>领先实验</dt><dd data-shell-dev-stable-ahead>?</dd></div>
             <div class="dual-lane-card-wide"><dt>地址</dt><dd data-shell-dev-main-url>${main}</dd></div>
           </dl>
+          <pre class="shell-dev-file-list" data-shell-dev-stable-files aria-label="稳定区文件列表"></pre>
+          <button type="button" class="unified-btn shell-dev-restore-snapshot" data-shell-dev-restore-snapshot hidden>恢复快照</button>
         </details>
       </article>
 
-      <article class="dual-lane-card" data-lane="sandbox">
-        <header class="dual-lane-card-head">
-          <h2>实验</h2>
-          <p class="dual-lane-status" data-shell-dev-sandbox-status>读取中…</p>
+      <div class="shell-dev-orbit-connector" aria-hidden="true"><span>同步</span></div>
+
+      <article class="dual-lane-card shell-dev-orbit-node" data-lane="sandbox">
+        <header class="dual-lane-card-head shell-dev-orbit-node-head">
+          <span class="shell-dev-orbit-node-symbol" aria-hidden="true">✧</span>
+          <div><h2>实验区</h2><p class="dual-lane-status" data-shell-dev-sandbox-status>读取中…</p></div>
         </header>
         <button type="button" class="unified-btn unified-btn-accent dual-lane-peer-cta" data-shell-dev-sandbox-session title="仍用当前连接。新会话只能写实验树，改坏也不会弄断这次聊天">开实验会话</button>
         <button type="button" class="unified-btn dual-lane-peer-cta" data-shell-dev-restart-sandbox title="关掉实验 sidecar 再拉起，让刚改的 agent-core 生效">重载实验运行时</button>
@@ -52,15 +64,17 @@ export function renderShellDevPanel(mainUrl: string, previewUrl: string): string
         <button type="button" class="unified-btn dual-lane-peer-cta" data-self-evolution-auto-launch hidden disabled title="启动受保护的自动改造流程">启动自动改造</button>
         <p class="shell-dev-feedback" role="status" aria-live="polite" aria-atomic="true" data-self-evolution-auto-feedback></p>
         <p class="shell-dev-dual-blockers" role="status" aria-live="polite" data-shell-dev-dual-blockers hidden></p>
-        <details class="dual-lane-details" data-shell-dev-sandbox-details>
-          <summary>详情</summary>
+        <details class="dual-lane-details shell-dev-tech-details" data-shell-dev-sandbox-details>
+          <summary>技术细节</summary>
           <dl class="dual-lane-card-grid">
             <div><dt>分支</dt><dd data-shell-dev-sandbox-branch>?</dd></div>
             <div><dt>HEAD</dt><dd data-shell-dev-sandbox-head>?</dd></div>
-            <div><dt>脏文件</dt><dd data-shell-dev-sandbox-dirty>?</dd></div>
+            <div><dt>未提交项</dt><dd data-shell-dev-sandbox-dirty>?</dd></div>
             <div><dt>领先稳定</dt><dd data-shell-dev-commits-ahead>?</dd></div>
             <div class="dual-lane-card-wide"><dt>地址</dt><dd data-shell-dev-url>${preview}</dd></div>
           </dl>
+          <pre class="shell-dev-file-list" data-shell-dev-sandbox-files aria-label="实验区文件列表"></pre>
+          <pre class="shell-dev-file-list shell-dev-experiment-history" data-space-history aria-label="最近实验提交"></pre>
         </details>
       </article>
     </section>
@@ -68,9 +82,9 @@ export function renderShellDevPanel(mainUrl: string, previewUrl: string): string
     <p class="shell-dev-sync-hint" role="status" aria-live="polite" data-shell-dev-sync-hint>正在读取状态…</p>
     <p class="shell-dev-feedback" role="status" aria-live="polite" data-shell-dev-feedback></p>
 
-    <section class="dual-lane-preview" aria-label="预览">
+    <section class="dual-lane-preview shell-dev-preview-space" aria-label="预览轨道">
       <div class="dual-lane-preview-heading">
-        <strong>预览</strong>
+        <strong>预览轨道</strong>
         <div class="shell-dev-actions shell-dev-actions-primary" role="group" aria-label="预览操作">
           <button type="button" class="unified-btn" data-shell-dev-reload>重新加载</button>
           <details class="shell-dev-preview-more">
@@ -87,11 +101,11 @@ export function renderShellDevPanel(mainUrl: string, previewUrl: string): string
     </section>
 
     <details class="shell-dev-help shell-dev-notes" data-shell-dev-help>
-      <summary>使用说明</summary>
-      <p>开实验会话：助手写实验树。刷实验：同步稳定进实验。合入稳定：按项目流程合入。临时切主壳只改预览地址，不等于源码合入。</p>
+      <summary>工作流与使用说明</summary>
+      <p>开实验会话只写实验树；同步到实验把稳定版送入实验区；合入稳定仍按项目流程执行。临时切主壳只改预览地址，不等于源码合入。</p>
     </details>
     <details class="shell-dev-diagnostics" data-shell-dev-diagnostics>
-      <summary>高级诊断（默认收起）</summary>
+      <summary>技术诊断（默认收起）</summary>
       <section class="shell-dev-evolution" aria-label="当前会话演化状态">
         <div class="shell-dev-evolution-heading">
           <strong>固定测试 Host 演化</strong>

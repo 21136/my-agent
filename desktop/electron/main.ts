@@ -1,3 +1,6 @@
+import { holderAlive, waitForLockRelease } from "./sidecar-lock-retry";
+import { rememberSnapshot } from "./sandbox-undo";
+import { safeFile } from "./sandbox-working-snapshot";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { createAutoEvolutionLauncher, ONE_CLICK_FAILURES, oneClickChildSpawnOptions } from "./self-evolution-one-click";
@@ -1065,21 +1068,28 @@ async function ensureSidecar(): Promise<void> {
   }
 
   let result = await startSidecar();
-  if (!result.ok && result.lockConflict) {
+  let autoRetry = true;
+  while (!result.ok && result.lockConflict) {
     if (oneClickChildRoot) throw new Error(ONE_CLICK_FAILURES.occupied);
-    const uiLabel = lockUiLabel(result.lockConflict.ui);
-    await dialog.showMessageBox({
-      type: "warning",
-      title: "会话被占用",
-      message: `${uiLabel} 正在占用会话 (pid ${result.lockConflict.pid})`,
-      detail: "请先关闭占用中的界面后再启动桌面（不支持接管会话 · TM-9）。",
-      buttons: ["退出"],
-      defaultId: 0,
-      cancelId: 0,
-    });
-    quitting = true;
-    finalizeAppExit();
-    return;
+    const { ui, pid } = result.lockConflict;
+    const released = autoRetry && ui === "electron" && await waitForLockRelease(pid, holderAlive, sleep, () => quitting);
+    autoRetry = false;
+    if (quitting) return;
+    if (!released) {
+      await dismissOpeningSplash();
+      const answer = await dialog.showMessageBox({
+        type: "warning", title: "会话暂时无法打开",
+        message: `上次检查时，${lockUiLabel(ui)} 占用了会话（PID ${pid}）`,
+        detail: "如果刚关闭了上一个窗口，请稍等几秒后重试。重试只会重新检查，不会强制结束其他会话。",
+        buttons: ["重新检查", "退出"], defaultId: 0, cancelId: 1,
+      });
+      if (answer.response !== 0 || quitting) {
+        quitting = true;
+        finalizeAppExit();
+        return;
+      }
+    }
+    result = await startSidecar();
   }
   if (!result.ok) {
     throw new Error(result.message ?? "Failed to start Python sidecar");
@@ -2391,6 +2401,10 @@ const managedSelectedMergeHandler = createManagedSelectedMergeHandler<IpcMainInv
 });
 ipcMain.handle("shell-dev:managed-selected-merge", (event, ...args: unknown[]) => managedSelectedMergeHandler(event, ...args));
 
+let snapshotUndo: ReturnType<typeof rememberSnapshot> | undefined;
+function canSnapshot(status: SandboxAdoptStatus) {
+  return !fixedHostContext && status.sandboxActive && !!status.snapshotId && status.stableDirtyProduct.length > 0;
+}
 ipcMain.handle("shell-dev:sandbox-adopt-status", async (event) => {
   if (!assertShellDevWorkbenchSender(event)) {
     return { ok: false, message: "workbench unavailable" };
@@ -2399,7 +2413,8 @@ ipcMain.handle("shell-dev:sandbox-adopt-status", async (event) => {
   try {fixedAdoptionJournal?.assertIdle();} catch(error){status.fatalBlockers.unshift(error instanceof Error?error.message:String(error));status.readyToMerge=false;}
   const blocker = sandboxAdoptionHostBlocker({ mutableDevelopmentHost: Boolean(process.env.VITE_DEV_SERVER_URL), testHost: Boolean(evolutionTestHostContext), fixedHostVerified:Boolean(fixedHostContext) });
   if (blocker) { status.fatalBlockers.unshift(blocker); status.readyToMerge = false; }
-  return status;
+  return { ...status, workingSnapshotAvailable: !blocker && canSnapshot(status),
+    canUndoWorkingSnapshot: !blocker && !!snapshotUndo && snapshotUndo.root === status.sandboxRoot && snapshotUndo.head === status.sandboxHead };
 });
 
 function showSandboxAdoptResultDialog(result: {
@@ -2432,6 +2447,7 @@ const requestSandboxAdoption = createSandboxAdoptRequestHandler(sandboxAdoptionS
       "目标：" + status.currentBranch + "；来源：" + status.sandboxBranch,
       "稳定目录：" + status.repoRoot, "实验目录：" + status.sandboxRoot,
       "已有实验提交：" + (status.commitsAhead ?? "未知") + " 个；待保存实验文件：" + status.sandboxDirtyProduct.length + " 个。",
+      ...(snapshotUndo ? ["注意：整区合入也可能包含从稳定区同步的未提交文件。若只想采用单项，请取消并在对话中审阅。"] : []),
       "本次会备份并精确恢复稳定区 " + status.stableDirtyProduct.length + " 项本地改动及其暂存状态。",
       "本次备份保留至你验收后处理；不自动删除任何 stash。其它稳定区本地改动不自动提交、不自动备份。",
       "出现冲突将停止，不自动选边；只有恢复和同步都成功才报告完成。",
@@ -2494,7 +2510,7 @@ ipcMain.handle("shell-dev:reset-main-lane", async (event) => {
   } catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
 });
 
-ipcMain.handle("shell-dev:sync-sandbox", async (event, options?: { allowTheirsMerge?: boolean }) => {
+ipcMain.handle("shell-dev:sync-sandbox", async (event, options?: { workingSnapshot?: boolean; restoreSnapshot?: boolean }) => {
   if (!assertShellDevWorkbenchSender(event)) return { ok: false, message: "仅允许稳定版工作台的可信主页面发起同步。" };
   const hostBlocker = sandboxAdoptionHostBlocker({
     mutableDevelopmentHost: Boolean(process.env.VITE_DEV_SERVER_URL),
@@ -2502,14 +2518,47 @@ ipcMain.handle("shell-dev:sync-sandbox", async (event, options?: { allowTheirsMe
     fixedHostVerified: Boolean(fixedHostContext),
   });
   if (hostBlocker) return { ok: false, message: hostBlocker };
+  if (adoptionInProgress || quitting || sidecarRestarting) return { ok: false, message: "当前有其他操作，请稍后再试。" };
+  adoptionInProgress = true;
   try {
-    const sync = typeof (sandboxAdoptionService as { syncSandboxWithStable?: typeof syncSandboxWithStable }).syncSandboxWithStable === "function"
-      ? (sandboxAdoptionService as { syncSandboxWithStable: typeof syncSandboxWithStable }).syncSandboxWithStable.bind(sandboxAdoptionService)
-      : syncSandboxWithStable;
-    return await sync({ allowTheirsMerge: Boolean(options?.allowTheirsMerge) });
+    fixedAdoptionJournal?.assertIdle();
+    const status = await sandboxAdoptionService.getStatus();
+    if (!status.sandboxActive || !status.snapshotId) return { ok: false, message: status.fatalBlockers[0] || "无法确认实验区状态。" };
+    const restore = options?.restoreSnapshot === true;
+    if (restore || options?.workingSnapshot === true) {
+      const parent = workbenchWindow;
+      if (fixedHostContext || !parent || parent.isDestroyed()) return { ok: false, message: "当前环境已禁用工作树快照。" };
+      const undo = snapshotUndo;
+      if (restore ? !undo || undo.root !== status.sandboxRoot || undo.head !== status.sandboxHead : !canSnapshot(status)) {
+        return { ok: false, message: "快照状态已变化，请刷新。" };
+      }
+      const files = restore ? undo!.files : status.stableDirtyProduct;
+      const answer = await dialog.showMessageBox(parent, {
+        type: "question", title: "进化空间", cancelId: 0, defaultId: 0,
+        buttons: ["取消", restore ? "撤销上次同步" : "同步未提交改动"],
+        message: restore ? "将实验文件恢复到上次同步前？" : "将稳定区未提交的产品改动同步到实验区？",
+        detail: ["不提交代码，不移动分支。冲突时停止。本次运行仅保留最近一次快照用于撤销。",
+          `目标：${status.sandboxRoot}`, `核对范围（${files.length} 项）`, ...files].join("\n"),
+      });
+      if (answer.response !== 1 || quitting || !assertShellDevWorkbenchSender(event)) return { ok: false, message: "已取消，未写入。" };
+      if (restore && undo) {
+        const fresh = await sandboxAdoptionService.getStatus();
+        if (fresh.snapshotId !== status.snapshotId || fresh.fatalBlockers.some(line => line !== "没有待合入的实验改动。")) {
+          return { ok: false, message: "工作区已变化或存在阻塞，未撤销。" };
+        }
+        undo.restore();
+        snapshotUndo = undefined;
+        return { ok: true, message: `已恢复 ${files.length} 项实验文件。` };
+      }
+      return await sandboxAdoptionService.syncSandboxWithStable({ workingSnapshot: true, expectedSnapshotId: status.snapshotId,
+        onApplied: changes => {
+          if (changes.length) snapshotUndo = rememberSnapshot(status.sandboxRoot, status.sandboxHead, changes, safeFile);
+        } });
+    }
+    return await sandboxAdoptionService.syncSandboxWithStable({});
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
-  }
+  } finally { adoptionInProgress = false; }
 });
 ipcMain.handle("shell-dev:promote-preview", async (event) => {
   if(fixedHostContext) return {ok:false,message:"固定控制工作台不能采用可变预览 URL 作为可信主页面。"};
@@ -2856,6 +2905,7 @@ async function runSidecarStartup(): Promise<void> {
     }
   }
   await ensureSidecar();
+  if (quitting) return;
   // Start the legacy lane on demand: it and the opt-in desktop must not share a session lock.
   if (legacySandboxLaneAllowed() && !oneClickAutoAvailable()) void ensureSandboxSidecar().catch((error) => console.warn("[sandbox-sidecar] optional start failed:", error));
   if (evolutionTestHostContext) {
@@ -2988,6 +3038,7 @@ app.whenReady().then(async () => {
     }
     // Play through the splash if startup is faster; otherwise it holds the last frame until readiness.
     await splashWork;
+    if (quitting) return;
     await revealColdStartWorkbench();
   } catch (err) {
     await handleSidecarStartupFailure(err);

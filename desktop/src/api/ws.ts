@@ -385,6 +385,11 @@ export type ServerEvent =
       keep_turns?: number;
       token_usage?: number;
       token_limit?: number;
+      compact_count?: number;
+      compact_status?: string;
+      recall_sources?: string[];
+      compact_background?: string;
+      compact_experiment?: string;
     }
   | { type: "turn.start"; intent: string; intent_label: string; run_id?: string }
   | {
@@ -3329,7 +3334,7 @@ declare global {
       ensureSandboxSidecar?: () => Promise<{ ok: boolean; host?: string; port?: number; message?: string }>;
       restartSandboxSidecar?: () => Promise<{ ok: boolean; host?: string; port?: number; message?: string }>;
       getSandboxSidecar?: () => Promise<SidecarConnectionInfo | null>;
-      syncSandboxWorktree?: () => Promise<{ ok: boolean; message: string; detail?: string }>;
+      syncSandboxWorktree?: (options?: { workingSnapshot?: boolean; restoreSnapshot?: boolean }) => Promise<{ ok: boolean; message: string; detail?: string }>;
       resetShellDevMainLane?: () => Promise<{ ok: boolean; message: string; mainUrl?: string }>;
       switchSidecarCandidate?: (root: string) => Promise<Record<string, unknown>>;
       switchToCli: () => Promise<void>;

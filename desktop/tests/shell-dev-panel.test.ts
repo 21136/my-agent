@@ -7,13 +7,17 @@ import { renderShellDevPanel } from "../src/shells/unified/shell-dev-panel.ts";
 test("shell-dev rail maps to dedicated main focus", () => {
   assert.equal(isRailTab("shell-dev"), true);
   assert.equal(mainFocusForRail("shell-dev"), "shell-dev");
-  assert.equal(RAIL_TAB_LABELS["shell-dev"].label, "双车道");
+  assert.equal(RAIL_TAB_LABELS["shell-dev"].label, "进化空间");
 });
 
 test("product dual-lane default shows status + peer CTAs, details collapsed", () => {
   const html = renderShellDevPanel("http://127.0.0.1:5173/", "http://127.0.0.1:5174/");
   assert.match(html, /data-dual-lane-panel/);
-  assert.match(html, /id="shell-dev-page-heading">双车道</);
+  assert.match(html, /id="shell-dev-page-heading">进化空间</);
+  assert.match(html, /data-space-phase="loading"/);
+  assert.match(html, /data-space-phase-label/);
+  assert.match(html, /<ol[^>]*data-space-milestones/);
+  assert.match(html, /data-space-chat-review/);
   assert.match(html, /data-lane="stable"/);
   assert.match(html, /data-lane="sandbox"/);
 
@@ -22,7 +26,11 @@ test("product dual-lane default shows status + peer CTAs, details collapsed", ()
   assert.match(html, /data-shell-dev-sandbox-status/);
   assert.match(html, /data-shell-dev-sync-stable/);
   assert.match(html, /data-shell-dev-one-click/);
-  assert.match(html, /用稳定刷实验/);
+  assert.match(html, /同步到实验/);
+  assert.match(html, /data-shell-dev-stable-files/);
+  assert.match(html, /data-shell-dev-sandbox-files/);
+  assert.match(html, /data-space-history/);
+  assert.match(html, /data-shell-dev-restore-snapshot[^>]*hidden/);
   assert.match(html, /开实验会话/);
   assert.match(html, /data-shell-dev-back-chat/);
   assert.match(html, /回到对话/);
@@ -35,7 +43,7 @@ test("product dual-lane default shows status + peer CTAs, details collapsed", ()
   // Git fields live under details, not as always-visible admin grid.
   assert.match(html, /data-shell-dev-stable-details/);
   assert.match(html, /data-shell-dev-sandbox-details/);
-  assert.match(html, /<summary>详情<\/summary>/);
+  assert.match(html, /<summary>技术细节<\/summary>/);
   assert.match(html, /data-shell-dev-stable-branch/);
   assert.match(html, /data-shell-dev-sandbox-branch/);
   assert.match(html, /data-shell-dev-stable-head/);
@@ -71,12 +79,12 @@ test("product dual-lane default shows status + peer CTAs, details collapsed", ()
 
 test("preview is a peer section with primary + overflow chrome", () => {
   const html = renderShellDevPanel("http://127.0.0.1:5173/", "http://127.0.0.1:5174/");
-  const cardsIdx = html.indexOf("dual-lane-cards");
+  const cardsIdx = html.indexOf("shell-dev-orbit-map");
   const previewIdx = html.indexOf("dual-lane-preview");
   const slotIdx = html.indexOf("data-shell-dev-web-slot");
   assert.ok(cardsIdx >= 0 && previewIdx > cardsIdx, "lane cards before preview section");
   assert.ok(slotIdx > previewIdx, "web slot inside preview peer section");
-  assert.match(html, /aria-label="预览"/);
+  assert.match(html, /aria-label="预览轨道"/);
   assert.match(html, /data-shell-dev-reload/);
   assert.match(html, /shell-dev-preview-more/);
   assert.match(html, /data-shell-dev-popout/);
@@ -92,9 +100,9 @@ test("preview is a peer section with primary + overflow chrome", () => {
 test("help and advanced diagnostics stay separate and review starts closed", () => {
   const html = renderShellDevPanel("http://127.0.0.1:5173/", "http://127.0.0.1:5174/");
   assert.match(html, /data-shell-dev-help/);
-  assert.match(html, /<summary>使用说明<\/summary>/);
+  assert.match(html, /<summary>工作流与使用说明<\/summary>/);
   assert.match(html, /data-shell-dev-diagnostics/);
-  assert.match(html, /<summary>高级诊断（默认收起）<\/summary>/);
+  assert.match(html, /<summary>技术诊断（默认收起）<\/summary>/);
   assert.doesNotMatch(html, /<details[^>]*open[^>]*data-shell-dev-help/);
   assert.doesNotMatch(html, /<details[^>]*open[^>]*data-shell-dev-diagnostics/);
 
@@ -114,12 +122,12 @@ test("help and advanced diagnostics stay separate and review starts closed", () 
   }
   assert.doesNotMatch(advanced, /data-shell-dev-adopt-merge/);
   assert.doesNotMatch(advanced, /<details[^>]*open[^>]*data-managed-review-panel/);
-  // Short product hint — no ops jargon wall.
-  const hintMatch = html.match(/<p class="shell-dev-hint">([\s\S]*?)<\/p>/);
-  assert.ok(hintMatch);
-  assert.equal(hintMatch[1].includes("旧整支合入按钮仅用于隔离夹具"), false);
-  assert.ok(hintMatch[1].length < 40, `hint too long: ${hintMatch[1]}`);
-  assert.match(hintMatch[1], /实验会话|合入/);
+  // Workflow note stays concise without reintroducing a duplicate visible header.
+  const workflow = html.match(/<details class="shell-dev-help shell-dev-notes"[\s\S]*?<p>([\s\S]*?)<\/p>/);
+  assert.ok(workflow);
+  assert.match(workflow[1], /开实验会话[\s\S]*同步到实验[\s\S]*合入稳定/);
+  assert.equal((html.match(/id="shell-dev-page-heading"/g) ?? []).length, 1);
+  assert.match(html, /class="sr-only" id="shell-dev-page-heading"/);
 });
 
 test("dual-lane expands the existing tool region while keeping chat and composer mounted", () => {

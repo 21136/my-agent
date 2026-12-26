@@ -453,7 +453,7 @@ def terminal_host_write_block_reason(
     """TM-20: read-only host blocks write tools."""
     if meta.harness != "terminal" or meta.terminal_scope_kind != "host":
         return None
-    write_tools = {"write_text", "append_text", "patch_file", "copy_move"}
+    write_tools = {"write_text", "append_text", "patch_file", "create_directory", "create_file", "append_file", "rename_entry", "copy_move"}
     if tool_name != "run_evolved" or evolved_name not in write_tools:
         return None
     config = load_host_scope(agent_paths)

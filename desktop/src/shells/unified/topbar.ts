@@ -67,14 +67,20 @@ export function renderTopbar(
 const DESTINATIONS = [
   ["docs", "文档"],
   ["music", "听歌"],
-  ["shell-dev", "双车道"],
+  ["shell-dev", "进化空间"],
   ["settings", "设置"],
 ] as const;
+
+const NAV_GLYPHS = {
+  docs: '<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14M5 9l4 1m-4 3 4 1m6-4 4-1m-4 5 4-1"/>',
+  music: '<path d="M9 17V6l12-3v11M9 10l12-3"/><ellipse cx="5.5" cy="18" rx="3.5" ry="2.8"/><ellipse cx="17.5" cy="15" rx="3.5" ry="2.8"/>',
+  'shell-dev': '<path d="M6 17V7m0 8c0-6 12-2 12-8M6 2l3 3-3 3-3-3zM18 2l3 3-3 3-3-3zM6 16l3 3-3 3-3-3z"/>',
+};
 
 function renderTopbarShortcuts(handlers: TopbarHandlers): string {
   if (!handlers.onSelectTool) return "";
   return `<nav class="unified-topbar-shortcuts" aria-label="主导航">${DESTINATIONS.map(([id, label]) =>
-    `<button type="button" class="unified-btn unified-btn-ghost unified-topbar-shortcut" id="unified-tool-${id}" ${id === "docs" ? `data-panel="docs"` : ""} aria-label="${label}">${id === "settings" ? `<svg class="unified-topbar-settings-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M9.7 2.8h4.6l.6 2.1a7.7 7.7 0 0 1 1.6.9l2.1-.6 2.3 4-1.5 1.5a7.2 7.2 0 0 1 0 1.8l1.5 1.5-2.3 4-2.1-.6a7.7 7.7 0 0 1-1.6.9l-.6 2.1H9.7l-.6-2.1a7.7 7.7 0 0 1-1.6-.9l-2.1.6-2.3-4 1.5-1.5a7.2 7.2 0 0 1 0-1.8l-1.5-1.5 2.3-4 2.1.6a7.7 7.7 0 0 1 1.6-.9l.6-2.1Z"/><circle cx="12" cy="11.6" r="3.1"/></svg><span class="unified-topbar-shortcut-label">${label}</span>` : label}</button>`
+    `<button type="button" class="unified-btn unified-btn-ghost unified-topbar-shortcut" id="unified-tool-${id}" ${id === "docs" ? `data-panel="docs"` : ""} title="${label}" aria-label="${label}">${id === "settings" ? `<svg class="unified-topbar-settings-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M9.7 2.8h4.6l.6 2.1a7.7 7.7 0 0 1 1.6.9l2.1-.6 2.3 4-1.5 1.5a7.2 7.2 0 0 1 0 1.8l1.5 1.5-2.3 4-2.1-.6a7.7 7.7 0 0 1-1.6.9l-.6 2.1H9.7l-.6-2.1a7.7 7.7 0 0 1-1.6-.9l-2.1.6-2.3-4 1.5-1.5a7.2 7.2 0 0 1 0-1.8l-1.5-1.5 2.3-4 2.1.6a7.7 7.7 0 0 1 1.6-.9l.6-2.1Z"/><circle cx="12" cy="11.6" r="3.1"/></svg><span class="unified-topbar-shortcut-label">${label}</span>` : `<svg class="star-nav-glyph" aria-hidden="true" width="19" height="19" viewBox="0 0 24 24">${NAV_GLYPHS[id]}</svg><span class="star-nav-text">${label}</span>`}</button>`
   ).join("")}</nav>`;
 }
 

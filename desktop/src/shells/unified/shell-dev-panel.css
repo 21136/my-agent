@@ -803,3 +803,109 @@ html[data-theme] .unified-shell[data-perspective="project"]:has(#unified-shell-d
 .unified-tool-region:has(#unified-shell-dev:not([hidden])) .dual-lane-back-chat {
   display: none !important;
 }
+
+
+/* Evolution space: orbital workflow, evidence hooks stay data-driven. */
+.shell-dev-evolution-space {
+  --space-glow: color-mix(in srgb, var(--ma-accent) 22%, transparent);
+  position: relative;
+  isolation: isolate;
+  gap: clamp(.7rem, 1.15vw, 1.1rem);
+  padding-block: clamp(.75rem, 1.4vw, 1.35rem);
+  background:
+    radial-gradient(ellipse 42% 25% at 50% 4%, color-mix(in srgb, var(--ma-accent) 8%, transparent), transparent 82%),
+    transparent;
+}
+.shell-dev-space-nav {
+  display: flex; align-items: center; justify-content: space-between; gap: .75rem;
+  min-height: 2rem; padding: 0 .1rem;
+}
+.shell-dev-space-kicker {
+  color: var(--ma-text-muted); font-size: .75rem; font-weight: 700; letter-spacing: .11em;
+}
+.shell-dev-space-nav-actions { display: flex; align-items: center; gap: .45rem; }
+.shell-dev-space-core {
+  position: relative; min-height: 9.4rem; display: grid; place-items: center; overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--ma-accent) 24%, var(--ma-border));
+  border-radius: 18px;
+  background: radial-gradient(ellipse at 50% 50%, color-mix(in srgb, var(--ma-accent) 10%, var(--ma-surface)) 0%, color-mix(in srgb, var(--ma-surface) 72%, transparent) 52%, transparent 82%);
+}
+.shell-dev-space-orbit {
+  position: absolute; left: 50%; top: 50%; width: min(43vw, 31rem); height: 4.2rem;
+  border: 1px solid color-mix(in srgb, var(--ma-accent) 20%, transparent); border-radius: 50%;
+  transform: translate(-50%, -50%) rotate(-8deg); pointer-events: none;
+}
+.shell-dev-space-orbit--inner { width: min(29vw, 20rem); height: 2.5rem; transform: translate(-50%, -50%) rotate(12deg); border-style: dashed; opacity: .68; }
+.shell-dev-space-star {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -52%);
+  color: color-mix(in srgb, var(--ma-accent) 75%, #ffe6a6); font-size: 2.5rem; line-height: 1;
+  text-shadow: 0 0 14px var(--space-glow), 0 0 28px var(--space-glow);
+}
+.shell-dev-space-phase-wrap {
+  position: relative; z-index: 1; display: grid; justify-items: center; gap: .14rem;
+  padding: .4rem .8rem; text-align: center;
+}
+.shell-dev-space-phase-wrap > span { color: var(--ma-text-muted); font-size: .65rem; letter-spacing: .08em; text-transform: uppercase; }
+.shell-dev-space-phase-wrap > strong { max-width: 11rem; font-size: .9rem; text-shadow: 0 1px 8px var(--ma-bg); }
+.shell-dev-space-chat-review { position: absolute; z-index: 2; right: .75rem; bottom: .65rem; min-height: 2rem; border-radius: 999px; }
+.shell-dev-space-milestones {
+  position: absolute; z-index: 2; left: .8rem; bottom: .6rem; display: flex; flex-wrap: wrap; gap: .3rem .75rem;
+  max-width: min(58%, 34rem); margin: 0; padding-left: 1.15rem; color: var(--ma-text-muted); font-size: .68rem;
+}
+.shell-dev-space-milestones:empty { display: none; }
+.shell-dev-orbit-map {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(2.5rem, 5rem) minmax(0, 1fr);
+  align-items: stretch; gap: .55rem;
+}
+.shell-dev-orbit-node {
+  min-width: 0; gap: .5rem; padding: clamp(.7rem, 1.15vw, 1rem);
+  border-radius: 16px; background: color-mix(in srgb, var(--ma-surface) 92%, transparent);
+  box-shadow: 0 5px 20px color-mix(in srgb, var(--ma-text) 5%, transparent);
+}
+.shell-dev-orbit-node[data-lane="stable"] { border-color: color-mix(in srgb, #59c8c1 44%, var(--ma-border)); }
+.shell-dev-orbit-node[data-lane="sandbox"] { border-color: color-mix(in srgb, #aa8cff 48%, var(--ma-border)); }
+.shell-dev-orbit-node-head { flex-direction: row; align-items: center; gap: .65rem; min-height: 2.6rem; }
+.shell-dev-orbit-node-head h2 { font-size: .92rem; }
+.shell-dev-orbit-node-head > div { min-width: 0; }
+.shell-dev-orbit-node-symbol {
+  flex: none; display: grid; place-items: center; width: 2.35rem; height: 2.35rem;
+  border: 1px solid color-mix(in srgb, var(--ma-accent) 34%, var(--ma-border)); border-radius: 50%;
+  color: var(--ma-accent); background: color-mix(in srgb, var(--ma-accent) 9%, var(--ma-surface));
+  box-shadow: 0 0 18px color-mix(in srgb, var(--ma-accent) 15%, transparent);
+}
+.shell-dev-orbit-node .dual-lane-peer-cta { min-height: 2.3rem; border-radius: 10px; box-shadow: none; }
+.shell-dev-orbit-connector { display: grid; align-content: center; justify-items: center; color: var(--ma-text-muted); font-size: .65rem; }
+.shell-dev-orbit-connector::before { content: ""; width: 100%; height: 1px; background: linear-gradient(90deg, color-mix(in srgb, #59c8c1 70%, transparent), color-mix(in srgb, #aa8cff 70%, transparent)); }
+.shell-dev-orbit-connector span { margin-top: .25rem; padding: .14rem .4rem; border: 1px solid var(--ma-border); border-radius: 999px; background: var(--ma-surface); }
+.shell-dev-tech-details { margin-top: .15rem; padding: .4rem .15rem 0; }
+.shell-dev-file-list {
+  box-sizing: border-box; width: 100%; max-height: 12rem; overflow: auto; margin: .45rem 0 0; padding: .55rem .65rem;
+  border: 1px solid color-mix(in srgb, var(--ma-border) 72%, transparent); border-radius: 9px;
+  color: var(--ma-text-muted); background: color-mix(in srgb, var(--ma-bg) 60%, var(--ma-surface));
+  font: .7rem/1.45 var(--ma-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.shell-dev-restore-snapshot[hidden] { display: none !important; }
+.shell-dev-preview-space { border-radius: 16px; background: color-mix(in srgb, var(--ma-surface) 84%, transparent); }
+html[data-theme="dark"] .shell-dev-evolution-space {
+  --space-glow: color-mix(in srgb, #9d88ff 27%, transparent);
+  background: radial-gradient(ellipse 45% 22% at 50% 0%, #8b6cff14, transparent 84%), transparent;
+}
+html[data-theme="light"] .shell-dev-evolution-space {
+  --space-glow: color-mix(in srgb, #4c80b8 20%, transparent);
+  background: radial-gradient(ellipse 45% 22% at 50% 0%, #7eb7e811, transparent 84%), transparent;
+}
+@media (max-width: 760px) {
+  .shell-dev-space-core { min-height: 9rem; }
+  .shell-dev-space-orbit { width: 70vw; }
+  .shell-dev-space-orbit--inner { width: 48vw; }
+  .shell-dev-space-milestones { max-width: calc(100% - 1rem); bottom: .5rem; font-size: .62rem; }
+  .shell-dev-space-chat-review { top: .5rem; bottom: auto; right: .5rem; min-height: 1.8rem; padding-inline: .55rem; font-size: .7rem; }
+  .shell-dev-orbit-map { grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+  .shell-dev-orbit-connector { min-height: 1.4rem; grid-template-columns: 1fr auto 1fr; gap: .45rem; }
+  .shell-dev-orbit-connector::before { height: 1px; }
+  .shell-dev-orbit-connector::after { content: ""; width: 100%; height: 1px; background: linear-gradient(90deg, color-mix(in srgb, #59c8c1 70%, transparent), color-mix(in srgb, #aa8cff 70%, transparent)); }
+  .shell-dev-orbit-connector span { margin: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shell-dev-space-orbit { animation: none !important; }
+}

@@ -1,5 +1,7 @@
 # 整理（organize）
 
+> 托管区用 `run_evolved`：`create_directory` 建目录（可选 parents=true），`create_file` 新建空文件或文本，`append_file` 追加 UTF-8 文本，`rename_entry` 同目录改名，`file_info` 查属性。示例：`run_evolved({"tool_name":"create_file","arguments":{"path":"host:desktop/测试/README.md","content":"说明"}})`。用实际托管 ID，父目录须存在；追加必传 content，改名传 new_name（单个名称）。不覆盖，不用纯文本冒充 Office 或 PDF。dry_run 仅预览。
+
 > L1 · Phase 23 M4。调用：`run_evolved` · `tool_name=<名>`（须 `active`）。
 
 | 工具 | 作用 |

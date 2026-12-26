@@ -60,7 +60,7 @@ _PYTHON_SCRIPT_RE = re.compile(r"python(?:3)?\s+([^\s`]+\.py)", re.IGNORECASE)
 _CODING_TOOLS = frozenset(
     {"run_python", "run_command", "run_tests", "run_demo", "patch_file"}
 )
-_WRITE_TOOLS = frozenset({"write_text", "append_text", "copy_move", "move_to_trash"})
+_WRITE_TOOLS = frozenset({"write_text", "append_text", "create_directory", "create_file", "append_file", "rename_entry", "copy_move", "move_to_trash"})
 _PROJECT_TEST_TOOLS = frozenset({"structured_test", "run_project_tests"})
 # verification / release：只读验收执行，不算「写业务代码」（Phase 59 · UI-5966）
 _VERIFY_STAGE_EXEC_TOOLS = frozenset(

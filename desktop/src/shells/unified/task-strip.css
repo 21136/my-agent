@@ -24,3 +24,7 @@
 #workspace-batch li {display:flex;justify-content:space-between;gap:.45rem;line-height:1.7}
 #workspace-batch li span:first-child {overflow-wrap:anywhere}
 #workspace-batch li span:last-child {white-space:nowrap}
+
+#task-strip.is-reminder-dismissed:not([hidden]) {
+  border-color: color-mix(in srgb, var(--ma-border) 82%, var(--ma-text-muted));
+}

@@ -1,0 +1,60 @@
+/* A single navigation instrument over the sky; no full-width surface. */
+.star-nav-glyph { fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
+.unified-shell[data-main-focus=chat] {
+  --cel-ink: #243263;
+  --cel-ice: #f3fbff;
+  --cel-rim: #fffdf4;
+  --cel-glass: linear-gradient(145deg,#ffffffed,#d9eaffdf 65%,#e3e2ffeb);
+  --cel-line: #8faff0;
+  --cel-name: #334696;
+  --cel-shadow: 0 4px 14px #1c327c22;
+}
+html[data-theme=dark] .unified-shell[data-main-focus=chat] {
+  --cel-ink: #edf4ff;
+  --cel-ice: #222747;
+  --cel-rim: #b3ccff88;
+  --cel-glass: linear-gradient(145deg,#323960ed,#141831ee 68%,#3a2e59e8);
+  --cel-line: #9380da;
+  --cel-name: #d2e3ff;
+  --cel-shadow: 0 4px 18px #05052266;
+}
+.unified-shell[data-main-focus=chat] #unified-topbar {
+  & .chat-space-name {
+    position:relative; padding: .25rem .85rem .32rem 2.6rem; max-width:14rem;
+    background:linear-gradient(95deg,#273977b8, #38438388 72%,transparent);
+    border-radius: 2rem 0 0 2rem; color:white; font: bold 1.05rem/1.5 KaiTi,STKaiti,serif;
+    letter-spacing:.07em; text-shadow:0 1px 4px #172557; box-shadow:none; backdrop-filter:none;
+  }
+  & .chat-space-name::before { content:''; position:absolute; inset:0 auto 0 0; width:2.7rem; background:url('./assets/star-crescent.svg') center/contain no-repeat; filter:drop-shadow(0 0 4px #86baff); }
+  & .chat-space-name::after { content:''; position:absolute; inset:auto 0 2px 2rem; height:1px; background:linear-gradient(90deg,transparent,#fff1bb,transparent); }
+  & .unified-topbar-shortcuts { padding:2px 6px; gap:3px; background:var(--cel-glass); border:1px solid var(--cel-rim); border-radius:30px; box-shadow:var(--cel-shadow); }
+  & .unified-topbar-shortcut { display:inline-flex; align-items:center; justify-content:center; gap:6px; color:var(--cel-ink); background:none; border:none; border-radius:24px; box-shadow:none; backdrop-filter:none; padding:0 .58rem; font-weight:600; }
+  & .unified-topbar-shortcut:hover { background:var(--cel-ice); color:var(--cel-name); }
+  & :is(.chat-theme-switch,#unified-request-current-work,.unified-topbar-more > summary) { background:var(--cel-glass); color:var(--cel-ink); border:1px solid var(--cel-rim); border-radius:50%; box-shadow:var(--cel-shadow), inset 0 0 0 2px #9faff52b; }
+  & .unified-approval-active { color:#942d24; background:linear-gradient(115deg,#fff8e7,#ffe4de); border:1px solid #e36b57; border-radius:10px; box-shadow:0 2px 10px #722d1433; }
+  & .unified-approval-active button { color:white; background:#b3352e; border-radius:6px; }
+}
+@media(max-width:1050px) {
+  #unified-topbar .star-nav-text {display:none}
+  .unified-shell[data-main-focus=chat] #unified-topbar .unified-topbar-shortcut { padding:0; width:2rem; }
+}
+@media(max-width:580px) {
+  .unified-shell[data-main-focus=chat] #unified-topbar { flex-wrap:wrap; row-gap:4px; }
+  .unified-shell[data-main-focus=chat] #unified-topbar .unified-topbar-shortcuts { padding:1px 3px; gap:0; }
+}
+/* Keep rich parts independent: never wrap media, emoji or code in a second bubble. */
+html[data-theme] .unified-shell[data-main-focus=chat] #unified-chat {
+  & .unified-pet-row[data-pet-state] .unified-pet-avatar {
+    border-radius:50%; overflow:visible; box-shadow:0 0 0 2px var(--cel-rim),0 0 0 4px #778defaa,0 0 14px #81e6ff;
+  }
+  & .unified-pet-avatar :is(picture,img) { border-radius:50%; }
+  & .unified-pet-row:is([data-pet-state=done],[data-pet-state=idle]) .unified-pet-state { display:none; }
+  & .unified-pet-name { width:fit-content; max-width:100%; padding:0 .88rem 0 .7rem; margin:0 0 -1px; border:1px solid var(--cel-rim); border-bottom:none; border-radius:12px 18px 0 0; background:var(--cel-glass); }
+  & .unified-pet-name-label { background:none; color:var(--cel-name); font-weight:700; letter-spacing:.08em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  & .unified-pet-name-label::before { content:'✧'; margin-right:.35em; }
+  & .msg-text { position:relative; box-shadow:inset 0 0 0 1px var(--cel-rim),0 0 0 1px var(--cel-line),var(--cel-shadow); }
+  & .unified-turn-assistant .msg-text { border-radius:2px 18px 18px 14px; }
+  & .msg-text::after { content:''; position:absolute; width:7px; height:7px; bottom:2px; right:2px; rotate:45deg; background:var(--cel-ice); border:1px solid var(--cel-line); box-shadow:0 0 0 2px var(--cel-rim); pointer-events:none; }
+  & .unified-turn-user .msg-text::after { left:2px; right:auto; }
+  & .msg-text::before { content:''; position:absolute; inset:1px 16px auto 12px; height:1px; background:linear-gradient(90deg,#69dfffaa,transparent 48%,#ad93ff88); pointer-events:none; }
+}

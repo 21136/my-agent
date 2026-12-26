@@ -43,7 +43,7 @@ test("work activity history doc link opens reader with visible markdown", {
     logLevel: "silent",
   });
   const themeCss = readFileSync(path.join(desktopRoot, "src/styles/theme.css"), "utf8");
-  const shellCss = ["unified.css", "neon-twin.css", "sidebar-v2.css", "single-chat-tools.css", "composer-companion.css", "current-work-overview.css", "message-reading.css"]
+  const shellCss = ["unified.css", "neon-twin.css", "sidebar-v2.css", "single-chat-tools.css", "composer-companion.css", "current-work-overview.css", "message-reading.css", "work-beacon.css", "work-timeline.css", "workspace-orbit.css"]
     .map((file) => readFileSync(path.join(desktopRoot, "src/shells/unified", file), "utf8"))
     .join("\n");
   const candidate = readFileSync(
@@ -80,7 +80,7 @@ test("work activity history doc link opens reader with visible markdown", {
       };
       const handlers = new Set();
       const client = new Proxy(
-        { onEvent(handler) { handlers.add(handler); return () => handlers.delete(handler); }, listSessionsMerged: async () => [] },
+        { onEvent(handler) { handlers.add(handler); return () => handlers.delete(handler); }, connect: async () => {}, listSessionsMerged: async () => [] },
         { get: (target, key) => (key in target ? target[key] : (..._args) => (String(key).startsWith("on") ? () => {} : undefined)) },
       );
       window.emitSynthetic = (event) => { for (const handler of handlers) handler(event); };

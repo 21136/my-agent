@@ -222,3 +222,8 @@ html[data-theme] .unified-shell[data-perspective="project"][data-rail="settings"
   .settings-pane .settings-appearance-range,
   .settings-pane .settings-appearance-toggle { align-items: flex-start; }
 }
+
+.settings-star-fx { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.settings-star-fx > span { display: grid; gap: 3px; }
+.settings-star-fx small { color: var(--ma-text-muted); }
+.settings-star-fx select { min-width: 7rem; padding: 0.42rem 0.55rem; border: 1px solid var(--ma-border); border-radius: 8px; color: var(--ma-text); background: var(--ma-surface); font: inherit; }

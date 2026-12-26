@@ -77,13 +77,13 @@ test('unified topbar hides memory entry while preserving navigation and proposal
   });
 
   assert.doesNotMatch(container.innerHTML, /unified-open-memory|unified-topbar-memory-btn|记忆 8|待审 2/);
-  for (const [id, label] of [['docs', '文档'], ['music', '听歌'], ['shell-dev', '双车道'], ['settings', '设置']]) {
+  for (const [id, label] of [['docs', '文档'], ['music', '听歌'], ['shell-dev', '进化空间'], ['settings', '设置']]) {
     assert.match(container.innerHTML, new RegExp(`id="unified-tool-${id}"[^>]*`));
     if (id === "settings") {
       assert.match(container.innerHTML, /id="unified-tool-settings"[^>]*aria-label="设置"[^>]*>[\s\S]*?<svg class="unified-topbar-settings-icon"/);
       assert.match(container.innerHTML, /<span class="unified-topbar-shortcut-label">设置<\/span>/);
     } else {
-      assert.match(container.innerHTML, new RegExp(`id="unified-tool-${id}"[^>]*>${label}<\/button>`));
+      assert.match(container.innerHTML, new RegExp(`id="unified-tool-${id}"[^>]*aria-label="${label}"[^>]*><svg class="star-nav-glyph"[^>]*>.*?</svg><span class="star-nav-text">${label}</span></button>`));
     }
     container.click(`unified-tool-${id}`);
   }

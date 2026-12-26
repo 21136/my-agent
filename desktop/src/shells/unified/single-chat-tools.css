@@ -99,18 +99,18 @@ html[data-theme="dark"] .unified-tool-region { --settings-line: #302a41; --setti
 }
 
 /* Keep the conversation scenery behind settings, not behind individual form rows. */
-.app-frame:has(.unified-shell[data-main-focus="settings"]) > #app-chrome:not(:has(.app-chrome-route:not(.hidden))) {
+.app-frame:has(.unified-shell:is([data-main-focus="settings"], [data-main-focus="shell-dev"])) > #app-chrome:not(:has(.app-chrome-route:not(.hidden))) {
   display: none;
 }
-.unified-shell[data-main-focus="settings"] {
+.unified-shell:is([data-main-focus="settings"], [data-main-focus="shell-dev"]) {
   --panel-gap: clamp(12px, 3vw, 60px);
 }
 
-.unified-shell.is-tool-fullpage[data-main-focus="settings"] .unified-stage {
+.unified-shell.is-tool-fullpage:is([data-main-focus="settings"], [data-main-focus="shell-dev"]) .unified-stage {
   background: url("./assets/chat-background-breeze-day.png") right center / cover no-repeat;
   padding: min(4vh, 42px) var(--panel-gap);
 }
-.unified-shell.is-tool-fullpage[data-main-focus="settings"] .unified-tool-region {
+.unified-shell.is-tool-fullpage:is([data-main-focus="settings"], [data-main-focus="shell-dev"]) .unified-tool-region {
   width: min(100%, 1180px);
   margin-inline: auto;
   border-radius: 22px;
@@ -119,12 +119,12 @@ html[data-theme="dark"] .unified-tool-region { --settings-line: #302a41; --setti
   box-shadow: 0 12px 44px #10184126;
 }
 @media (min-width: 1300px) {
-  .unified-shell.is-tool-fullpage[data-main-focus="settings"] .unified-tool-region {
+  .unified-shell.is-tool-fullpage:is([data-main-focus="settings"], [data-main-focus="shell-dev"]) .unified-tool-region {
     width: min(77vw, 1180px);
     margin-inline: max(0px, calc(39vw - 590px)) auto;
   }
 }
-[data-main-focus="settings"] .unified-tool-heading { padding: 10px 22px; font-weight: 600; }
+:is([data-main-focus="settings"], [data-main-focus="shell-dev"]) .unified-tool-heading { padding: 10px 22px; font-weight: 600; }
 #unified-settings .settings-pane { width: 100%; min-width: 0; padding: clamp(16px, 2.2vw, 32px); }
 #unified-settings .page-heading { padding-bottom: 16px; }
 @media (min-width: 721px) {
@@ -151,7 +151,7 @@ html[data-theme="dark"] .unified-tool-region { --settings-line: #302a41; --setti
   background: url("./assets/chat-background-breeze-day.png") right 32% / cover no-repeat;
   grid-template-columns: 42px minmax(0, 1fr);
 }
-html[data-theme="dark"] .unified-shell.is-tool-fullpage[data-main-focus="settings"] .unified-stage,
+html[data-theme="dark"] .unified-shell.is-tool-fullpage:is([data-main-focus="settings"], [data-main-focus="shell-dev"]) .unified-stage,
 #unified-settings .theme-mini.is-dark { background-image: url('./assets/chat-background-breeze-night.png'); }
 #unified-settings .theme-mini-side { padding: 14px 0 0 8px; background: none; border: none; }
 #unified-settings .mini-nav-dot { display: none; }
@@ -160,6 +160,30 @@ html[data-theme="dark"] .unified-shell.is-tool-fullpage[data-main-focus="setting
 #unified-settings .is-dark .mini-name { color: white; text-shadow: 0 0 5px #14132d; }
 #unified-settings .mini-bubble { box-shadow: 0 2px 8px #16134418; padding: 6px 8px; }
 @media (max-width: 720px) {
-  .unified-shell.is-tool-fullpage[data-main-focus="settings"] .unified-stage { padding: 8px; }
-  [data-main-focus="settings"] .unified-tool-heading { padding: 8px 16px; }
+  .unified-shell.is-tool-fullpage:is([data-main-focus="settings"], [data-main-focus="shell-dev"]) .unified-stage { padding: 8px; }
+  :is([data-main-focus="settings"], [data-main-focus="shell-dev"]) .unified-tool-heading { padding: 8px 16px; }
+}
+
+/* Keep the progress rail in flow: a long verification result must not cover the controls. */
+.unified-shell.is-tool-fullpage[data-main-focus="shell-dev"] .unified-stage > .unified-tool-region:not([hidden]):has(#unified-shell-dev:not([hidden])) {
+  width: min(100%, 1120px); background: color-mix(in srgb, var(--ma-surface) 92%, transparent);
+  border: 1px solid var(--ma-border); overflow: hidden;
+}
+.shell-dev-space-nav .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.shell-dev-evolution-space .shell-dev-orbit-node-head::before { display: none; }
+.shell-dev-evolution-space .shell-dev-orbit-map { align-items: start; }
+.shell-dev-orbit-map .shell-dev-orbit-connector { align-self: center; }
+.shell-dev-evolution-space .shell-dev-orbit-node { display: flex; flex-flow: row wrap; align-items: center; }
+.shell-dev-orbit-node :is(.shell-dev-orbit-node-head, .shell-dev-tech-details, .shell-dev-feedback, .shell-dev-dual-blockers) { flex: 1 1 100%; min-width: 0; }
+.shell-dev-orbit-node button.dual-lane-peer-cta { width: auto; flex: 1 1 auto; padding: .38rem .72rem; font-size: .8rem; }
+.shell-dev-evolution-space [hidden], .shell-dev-evolution-space .shell-dev-feedback:empty { display: none !important; }
+.shell-dev-evolution-space .shell-dev-space-core { grid-template-columns: minmax(0,1fr); padding: .85rem; gap: .6rem; }
+.shell-dev-space-phase-wrap img { border-radius: 50%; box-shadow: 0 0 0 3px var(--ma-surface), 0 0 24px var(--space-glow); }
+.shell-dev-space-core .shell-dev-space-star { left: 69%; top: 32%; font-size: 1.4rem; }
+.shell-dev-space-core .shell-dev-space-milestones { position: relative; inset: auto; display: grid; gap: .35rem; width: min(100%, 42rem); max-width: 100%; max-height: 9rem; overflow: auto; overflow-wrap: anywhere; font-size: .8rem; }
+.shell-dev-space-core .shell-dev-space-milestones:empty { display: none; }
+.shell-dev-space-core .shell-dev-space-chat-review { position: relative; inset: auto; order: 2; }
+@media (prefers-reduced-motion: no-preference) {
+  .shell-dev-evolution-space:is([data-space-phase="editing"], [data-space-phase="checking"], [data-space-phase="observing"]) .shell-dev-space-star { animation: space-glimmer 1.8s ease-in-out infinite alternate; }
+  @keyframes space-glimmer { from { opacity: .42; } to { opacity: 1; transform: translate(-50%,-60%) scale(1.2); } }
 }

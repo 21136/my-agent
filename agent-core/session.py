@@ -189,6 +189,7 @@ class SessionMeta:
     evolution_id: str = ""
     pending_feedback: list[dict[str, Any]] = field(default_factory=list)
     compact_before_index: int = 0
+    context_evidence: list[int] = field(default_factory=list, kw_only=True)
     evolve_offer_pending: bool = False
     evolve_offer_used: bool = False
     turn_mode: TurnMode = DEFAULT_TURN_MODE
@@ -227,6 +228,7 @@ class SessionMeta:
             "workspace_evolved_approved": self.workspace_evolved_approved,
             "pending_feedback": list(self.pending_feedback),
             "compact_before_index": self.compact_before_index,
+            "context_evidence": list(self.context_evidence),
             "evolve_offer_pending": self.evolve_offer_pending,
             "evolve_offer_used": self.evolve_offer_used,
             "turn_mode": self.turn_mode,
@@ -398,6 +400,8 @@ class SessionMeta:
             evolution_id=evolution_id,
             pending_feedback=pending_feedback,
             compact_before_index=int(payload.get("compact_before_index", 0) or 0),
+            context_evidence=([i for i in payload["context_evidence"][:256] if type(i) is int and i >= 0]
+                              if isinstance(payload.get("context_evidence"), list) else []),
             evolve_offer_pending=bool(payload.get("evolve_offer_pending", False)),
             evolve_offer_used=bool(payload.get("evolve_offer_used", False)),
             turn_mode=turn_mode,

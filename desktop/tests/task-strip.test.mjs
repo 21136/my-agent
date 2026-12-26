@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
-import { taskView } from '../src/shells/unified/task-strip.ts';
+import { mountTaskStrip, taskView } from '../src/shells/unified/task-strip.ts';
 
 const ctx = { sessionId:'s', busy:false, agentMode:true, confirming:false, cancelling:false, allowed:true, runId:'' };
 const goal = { type:'goal.state', session_id:'s', goal_id:'test-1', status:'stopped', goal_text:'剧本 <img src=x>', next_step:'核对记录', pause_reason:'user',
@@ -20,12 +20,63 @@ test('task controls are session-bound and do not override safety pauses or appro
   assert.ok(taskView({...replyOnly,multi_project_unverified:true},ctx));
   assert.ok(taskView({...replyOnly,acceptance_command:'check'},ctx));
   assert.deepEqual(taskView(goal,ctx).actions,['status','resume','abandon']);
+  assert.equal(taskView(goal,ctx).canDismissReminder,true);
+  assert.equal(taskView({...goal,status:'active'},ctx).canDismissReminder,true,'idle acceptance/continue tasks can quiet their reminder');
+  assert.equal(taskView({...goal,status:'active'}, {...ctx,busy:true}).canDismissReminder,false,'a running task cannot dismiss its live status');
+  assert.equal(taskView(goal,{...ctx,confirming:true}).canDismissReminder,false,'approval state remains visible and cannot be dismissed as a reminder');
   for (const changes of [{session_id:'other'},{session_id:''},{goal_id:'wrong\nid'},{status:'done'},{pause_reason:'abandoned'}]) assert.equal(taskView({...goal,...changes},ctx),null);
   for (const changes of [{busy:true},{confirming:true},{cancelling:true},{agentMode:false}]) assert.deepEqual(taskView(goal,{...ctx,...changes}).actions,[]);
   for (const changes of [{multi_project_unverified:true},{status:'paused',pause_reason:'authorization_required'},{checkpoint_steps:[{step:1,tool:'t',status:'uncertain'}]}]) assert.ok(!taskView({...goal,...changes},ctx).actions.includes('resume'));
   assert.equal(taskView({...goal,status:'active'}, {...ctx,busy:true,runId:'r'}).canStop,true);
   assert.equal(taskView({...goal,status:'active'}, {...ctx,busy:true,cancelling:true,runId:'r'}).canStop,false);
 });
+
+test('task strip exposes persistent reminder restore/query and execution overrides dismissal', () => {
+  const oldWindow = globalThis.window;
+  const oldDocument = globalThis.document;
+  const values = new Map();
+  globalThis.window = { localStorage: { getItem: key => values.get(key) ?? null, setItem: (key,value) => values.set(key,value) } };
+  globalThis.document = { activeElement: null };
+  const listeners = new Map();
+  const el = {
+    hidden: true, innerHTML: '', dataset: {},
+    classList: { toggle() {} },
+    addEventListener: (type, handler) => listeners.set(type, handler),
+    contains: () => false,
+    replaceChildren() { this.innerHTML = ''; },
+  };
+  const context = { ...ctx };
+  const api = mountTaskStrip(el, () => context, () => {}, () => {}, value => String(value));
+  try {
+    api.accept(goal);
+    assert.equal(el.hidden, false);
+    listeners.get('click')({target:{closest:()=>({dataset:{task:'dismiss-reminder'}})}});
+    assert.equal(el.hidden, true,'dismiss closes the whole strip');
+    assert.equal(api.hasDismissedReminder(), true);
+    api.restoreReminder();
+    assert.equal(el.hidden, false,'menu restore reveals the task strip');
+    assert.equal(api.hasDismissedReminder(), false);
+    listeners.get('click')({target:{closest:()=>({dataset:{task:'dismiss-reminder'}})}});
+    assert.equal(el.hidden, true);
+    context.busy = true;
+    api.paint();
+    assert.equal(el.hidden, false,'busy execution overrides dismissal');
+    context.busy = false;
+    context.confirming = true;
+    api.paint();
+    assert.equal(el.hidden, false,'approval overrides dismissal');
+    context.confirming = false;
+    api.paint();
+    assert.equal(el.hidden, true,'after execution/approval the saved dismissal applies again');
+    api.restoreReminder();
+    assert.equal(api.hasDismissedReminder(), false);
+    assert.equal(el.hidden, false);
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window; else globalThis.window = oldWindow;
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+  }
+});
+
 const edge=process.env.ISOLATED_TEST_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 test('unified shell displays receipts, preserves draft and binds recovery to the visible goal', {skip:!existsSync(edge),timeout:30000},async()=>{
   const bundle=await build({entryPoints:[fileURLToPath(new URL('../src/shells/unified/index.ts',import.meta.url))],bundle:true,write:false,outdir:'unused',platform:'browser',format:'iife',globalName:'Shell',define:{'import.meta.url':'"https://isolated.invalid/entry.js"'},loader:{'.png':'dataurl','.jpg':'dataurl','.svg':'dataurl','.woff2':'dataurl'},logLevel:'silent'});
@@ -40,7 +91,7 @@ test('unified shell displays receipts, preserves draft and binds recovery to the
       window.myAgentDesktop={setBilibiliViewState:async()=>{},setShellDevViewState:async()=>{}};
       window.calls=[];
       const client=new Proxy({onEvent:f=>{window.emitFake=f;return ()=>{}},sendExecutionStop:id=>calls.push(id),connect:async()=>{},listSessionsMerged:async()=>[],sendMessage:(text,_,opts)=>{calls.push([text,opts.sessionId]);return {requestId:crypto.randomUUID(),sessionId:opts.sessionId}}},{get:(o,k)=>k in o?o[k]:(...args)=>String(k).startsWith('on')?()=>{}:undefined});
-      window.disposeShell=Shell.mountUnifiedShell(document.querySelector('#root'),client);
+      window.testClient=client;window.disposeShell=Shell.mountUnifiedShell(document.querySelector('#root'),client);
       emitFake({type:'session.banner',session_id:'s',topics:[],turn_mode:'agent',turn_mode_label:'',phase:'S4'});emitFake(g);emitFake({...g,session_id:'other',status:'done'});
     },goal);
     const strip=page.locator('#task-strip');
@@ -79,6 +130,25 @@ test('unified shell displays receipts, preserves draft and binds recovery to the
     },goal);
     assert.equal(await batch.isVisible(),false);
     assert.match(await strip.innerText(),/已停止/);
+    await strip.locator('[data-task=dismiss-reminder]').click();
+    assert.equal(await strip.isHidden(),true,'closing the reminder hides the entire task strip');
+    await page.evaluate(g=>emitFake({...g,goal_id:'test-2',goal_text:'另一任务'}),goal);
+    assert.equal(await strip.isVisible(),true,'a different task has independent reminder state');
+    await page.evaluate(g=>emitFake(g),goal);
+    assert.equal(await strip.isHidden(),true,'the dismissed reminder stays hidden when returning to this task');
+    await page.evaluate(g=>{
+      disposeShell();
+      disposeShell=Shell.mountUnifiedShell(document.querySelector('#root'),testClient);
+      emitFake({type:'session.banner',session_id:'s',topics:[],turn_mode:'agent',turn_mode_label:'',phase:'S4'});
+      emitFake(g);
+    },goal);
+    assert.equal(await page.locator('#task-strip').isHidden(),true,'dismissal persists across shell remount');
+    await page.evaluate(g=>{
+      emitFake({type:'execution.state',state:'running',run_id:'r2',sequence:1});
+      emitFake({...g,run_id:'r2',status:'active'});
+    },goal);
+    assert.equal(await page.locator('#task-strip').isVisible(),true,'same-task execution always re-shows a dismissed strip');
+    assert.equal(await page.locator('#task-strip [data-task=dismiss-reminder]').count(),0,'a live task cannot dismiss its running status');
     await page.evaluate(()=>emitFake({type:'session.banner',session_id:'other',topics:[],turn_mode:'agent',turn_mode_label:'',phase:'S4'}));
     assert.equal(await strip.isVisible(),false);
     assert.deepEqual(errors,[]);

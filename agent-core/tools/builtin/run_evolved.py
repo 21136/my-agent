@@ -37,6 +37,11 @@ WRITE_EVOLVE_TOP_KEYS: tuple[str, ...] = (
 
 # Models sometimes copy the write_evolve shape and put path/content next to tool_name.
 _FILE_TOOL_TOP_KEYS: dict[str, tuple[str, ...]] = {
+    "create_file": ("path", "content", "dry_run"),
+    "append_file": ("path", "content", "dry_run"),
+    "rename_entry": ("path", "new_name", "dry_run"),
+    "file_info": ("path", "dry_run"),
+    "create_directory": ("path", "parents", "dry_run"),
     "write_text": ("path", "file", "content", "on_conflict"),
     "patch_file": ("path", "file", "replacement", "find", "start_line", "end_line", "base_hash", "hunks", "replacements", "encoding", "dry_run", "patch_id"),
     "append_text": ("path", "file", "content"),
@@ -133,6 +138,10 @@ def run(
 
     tool_args = coalesce_tool_arguments(arguments)
 
+    if tool_name.strip() in {"create_directory", "create_file", "append_file", "rename_entry", "file_info"}:
+        flags = [obj["dry_run"] for obj in (arguments, tool_args) if "dry_run" in obj]
+        if any(not isinstance(flag, bool) for flag in flags) or len(set(flags)) > 1:
+            return _fail("dry_run 必须是布尔值且内外一致", ToolErrorCode.VALIDATION_ERROR, started)
     dry_run_explicit = "dry_run" in arguments or "dry_run" in tool_args
     dry_run = bool(arguments.get("dry_run", False))
     if not dry_run and isinstance(tool_args.get("dry_run"), bool):

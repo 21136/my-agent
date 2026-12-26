@@ -1,0 +1,46 @@
+/* Only use the free wallpaper gutter. On smaller windows the turn and composer carry the signal. */
+.work-beacon { display:none; }
+@media (min-width: 1460px) and (min-height: 500px) {
+  .unified-shell[data-main-focus=chat]:not(.is-current-work-overlay) .work-beacon:not([hidden]) {
+    position:absolute; z-index:4; right:1.6%; bottom:17%; display:flex; align-items:center;
+    gap:10px; width:min(16vw,280px); padding:12px; border-radius:24px 8px 24px 8px;
+    border:1px solid var(--signal); background:linear-gradient(125deg,#121c43f5,#27264bef);
+    color:white; box-shadow:0 8px 25px #09133144,inset 0 1px 0 #ffffff38; cursor:pointer;
+    text-align:left; font:inherit;
+  }
+}
+.unified-shell { --signal:#c6a1ff; }
+.unified-shell:is([data-work-phase=read],[data-work-phase=code],[data-work-phase=tool],[data-work-phase=reply]) { --signal:#60e8ff; }
+.unified-shell:is([data-work-phase=web],[data-work-phase=search]) { --signal:#80bcff; }
+.unified-shell:is([data-work-phase=approval],[data-work-phase=stopping]) { --signal:#ffca69; }
+.unified-shell:is([data-work-phase=test],[data-star-state=done]) { --signal:#54e6b6; }
+.unified-shell[data-star-state=error] { --signal:#ff818f; }
+.work-beacon:focus-visible { outline:3px solid var(--ma-accent); outline-offset:3px; }
+.work-copy { flex:1; min-width:0; }
+.work-copy > * { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.work-copy strong { font-size:14px; }
+.work-copy small { color:#d7dbff; font-size:12px; margin-top:4px; }
+.work-beacon time { color:var(--signal); font:12px monospace; }
+.work-core { position:relative; display:grid; place-items:center; flex:none; width:40px; height:40px; color:var(--signal); }
+.work-core i { position:absolute; inset:0; border:1px solid currentColor; border-radius:50%; transform:rotate(40deg) scaleY(.58); }
+.work-core i+i { transform:rotate(-40deg) scaleY(.58); border-style:dashed; }
+.work-core b { font: bold 16px monospace; text-shadow:0 0 9px currentColor; }
+.work-trace { width:fit-content; max-width:100%; box-sizing:border-box; margin:.25rem 0 .45rem; border-radius:14px; background:var(--ma-surface); color:var(--ma-text); font-size:.8rem; box-shadow:var(--cel-shadow); }
+.work-trace[open] { width:min(100%,39rem); padding-bottom:.45rem; }
+.work-trace summary { cursor:pointer; padding:.48rem .8rem; overflow-wrap:anywhere; }
+.work-trace .work-timeline { margin:0 .45rem .35rem; }
+.work-trace .work-timeline-steps { max-height:min(28vh,18rem); overflow:auto; }
+.work-trace button { margin-left:.6rem; background:none; color:var(--ma-accent); font:inherit; border:0; cursor:pointer; }
+#workspace-batch:not([hidden]) { max-height:30vh; overflow:auto; }
+html[data-theme] .unified-shell[data-main-focus=chat] .unified-main:has(.work-activity-rail:not([hidden])) > :is(.unified-stage,.unified-composer-dock) { margin-right:0; }
+html[data-theme] .unified-shell[data-main-focus=chat] #work-activity-rail { left:.6rem; right:auto; }
+@media (prefers-reduced-motion:no-preference) {
+  html:is([data-star-fx=medium],[data-star-fx=high]) .work-core i { animation:work-orbit 5s linear infinite; }
+  html:is([data-star-fx=medium],[data-star-fx=high]) .work-core i+i { animation-direction:reverse; animation-duration:3s; }
+  html:is([data-star-fx=medium],[data-star-fx=high]) .unified-shell:is([data-work-phase]:not([data-work-phase=idle]),[data-star-state=done],[data-star-state=error]) #unified-composer-dock #unified-composer {
+    border-color:var(--signal); animation:work-charge 2.3s ease-in-out infinite;
+  }
+}
+@keyframes work-orbit { to { rotate:360deg; } }
+@keyframes work-charge { 0%,100% { box-shadow:0 0 6px var(--signal); } 50% { box-shadow:0 0 19px var(--signal), inset 0 0 0 1px var(--signal); } }
+.unified-main:has(> #work-activity-history:not(.hidden)) > :is(#work-activity-compact-toggle, #work-activity-rail, .work-beacon) { visibility:hidden; }

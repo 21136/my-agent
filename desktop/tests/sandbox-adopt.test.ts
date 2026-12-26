@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import * as adoption from "../electron/sandbox-adopt.ts";
+import { syncStableWorkingSnapshot } from "../electron/sandbox-working-snapshot.ts";
 
 const fixtures = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../artifacts/dual-version-adoption-20261023/git-fixtures");
 mkdirSync(fixtures, { recursive: true });
@@ -326,6 +327,78 @@ test("getStatus reports stableAheadOfSandbox and needsSandboxSync", async () => 
   assert.equal(status.needsSandboxSync, true);
   assert.equal(status.commitsAhead, 0);
   assert.ok(Array.isArray(status.syncBlockers));
+});
+
+test("working snapshot three-way merges stable dirt without touching HEAD or either index", async () => {
+  const f = fixture();
+  const base = Array.from({ length: 12 }, (_, i) => `line ${i}`).join("\n") + "\n";
+  put(f.root, "desktop/main.txt", base); git(f.root, "add", "desktop/main.txt"); git(f.root, "commit", "-m", "snapshot base");
+  git(f.sandbox, "merge", "--ff-only", "stable");
+  put(f.root, "desktop/main.txt", base.replace("line 1\n", "stable first\n"));
+  put(f.root, "docs/base.md", "stable uncommitted doc\n");
+  put(f.sandbox, "desktop/main.txt", base.replace("line 10\n", "sandbox last\n"));
+  put(f.sandbox, "agent-core/other.py", "staged sandbox\n"); git(f.sandbox, "add", "agent-core/other.py");
+  const stableHead = git(f.root, "rev-parse", "HEAD"), sandboxHead = git(f.sandbox, "rev-parse", "HEAD");
+  const stableIndex = git(f.root, "diff", "--cached"), sandboxIndex = git(f.sandbox, "diff", "--cached");
+  const status = await f.service.getStatus();
+  const applied: Array<{file:string;before:Buffer|undefined;after:Buffer|undefined;beforeMode?:number}> = [];
+  const result = await f.service.syncSandboxWithStable({
+    workingSnapshot: true, expectedSnapshotId: status.snapshotId,
+    onApplied: changed => applied.push(...changed),
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.files, ["desktop/main.txt", "docs/base.md"]);
+  assert.equal(applied.length, 2);
+  assert.ok(Buffer.isBuffer(applied[0].before)); assert.ok(Buffer.isBuffer(applied[0].after));
+  const merged = readFileSync(path.join(f.sandbox, "desktop/main.txt"), "utf8");
+  assert.match(merged, /^line 0\nstable first\n/); assert.match(merged, /sandbox last\nline 11\n$/);
+  assert.equal(readFileSync(path.join(f.root, "desktop/main.txt"), "utf8"), base.replace("line 1\n", "stable first\n"));
+  assert.equal(git(f.root, "rev-parse", "HEAD"), stableHead);
+  assert.equal(git(f.sandbox, "rev-parse", "HEAD"), sandboxHead);
+  assert.equal(git(f.root, "diff", "--cached"), stableIndex);
+  assert.equal(git(f.sandbox, "diff", "--cached"), sandboxIndex);
+});
+
+test("working snapshot filters harness artifacts and rejects stale consent", async () => {
+  const f = fixture();
+  put(f.root, "desktop/main.txt", "stable product\n");
+  put(f.root, "desktop/tests/capture.png", "fake harness bytes");
+  const stale = await f.service.getStatus();
+  assert.ok(stale.fatalBlockers.includes("没有待合入的实验改动。"), "working snapshot can run with no experiment commit or dirty file");
+  put(f.root, "desktop/main.txt", "changed after confirmation\n");
+  const result = await f.service.syncSandboxWithStable({ workingSnapshot: true, expectedSnapshotId: stale.snapshotId });
+  assert.equal(result.ok, false); assert.match((result.blockers ?? []).join(" "), /变化|重新检查/);
+  assert.equal(readFileSync(path.join(f.sandbox, "desktop/main.txt"), "utf8"), "base\n");
+  assert.equal(existsSync(path.join(f.sandbox, "desktop/tests/capture.png")), false);
+  const fresh = await f.service.getStatus();
+  const synced = await f.service.syncSandboxWithStable({ workingSnapshot: true, expectedSnapshotId: fresh.snapshotId });
+  assert.equal(synced.ok, true, JSON.stringify(synced));
+  assert.deepEqual(synced.files, ["desktop/main.txt"], "harness screenshots never enter product snapshot sync");
+  assert.equal(existsSync(path.join(f.sandbox, "desktop/tests/capture.png")), false);
+});
+
+test("working snapshot preflights all files and leaves every sandbox file alone on conflict", async () => {
+  const f = fixture();
+  put(f.root, "desktop/main.txt", "stable conflict\n");
+  put(f.root, "docs/base.md", "stable independent\n");
+  put(f.sandbox, "desktop/main.txt", "sandbox conflict\n");
+  const head = git(f.sandbox, "rev-parse", "HEAD"), index = git(f.sandbox, "diff", "--cached");
+  const result = await f.service.syncSandboxWithStable({ workingSnapshot: true, expectedSnapshotId: (await f.service.getStatus()).snapshotId });
+  assert.equal(result.ok, false);
+  assert.equal(readFileSync(path.join(f.sandbox, "desktop/main.txt"), "utf8"), "sandbox conflict\n");
+  assert.equal(readFileSync(path.join(f.sandbox, "docs/base.md"), "utf8"), "base\n");
+  assert.equal(git(f.sandbox, "rev-parse", "HEAD"), head); assert.equal(git(f.sandbox, "diff", "--cached"), index);
+});
+
+test("snapshot rollback only restores files whose writes completed", async () => {
+  const f = fixture();
+  put(f.root, "desktop/main.txt", "stable desktop\n"); put(f.root, "docs/base.md", "stable docs\n");
+  const result = await syncStableWorkingSnapshot(f.root, f.sandbox, {
+    beforeWrite: (_file, index) => { if (index === 1) throw new Error("injected second-file failure"); },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(readFileSync(path.join(f.sandbox, "desktop/main.txt"), "utf8"), "base\n");
+  assert.equal(readFileSync(path.join(f.sandbox, "docs/base.md"), "utf8"), "base\n");
 });
 
 test("syncSandboxWithStable fast-forwards a clean sandbox", async () => {

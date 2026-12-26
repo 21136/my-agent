@@ -7,7 +7,7 @@ type SyncResult = {
 type AdoptionDesktopApi = {
   mergeSandboxIntoStable?: () => Promise<AdoptResult>;
   getSandboxAdoptStatus?: () => Promise<Record<string, unknown>>;
-  syncSandboxWorktree?: (options?: { allowTheirsMerge?: boolean }) => Promise<SyncResult>;
+  syncSandboxWorktree?: (options?: { allowTheirsMerge?: boolean; workingSnapshot?: boolean; restoreSnapshot?: boolean }) => Promise<SyncResult>;
 };
 
 export function shortHead(value: unknown): string {
@@ -19,21 +19,17 @@ export function countList(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
 }
 
-function shortenDualLaneBlocker(line: string): string {
-  const trimmed = line.trim();
-  if (!trimmed) return "";
-  const productPrefix = /^实验区有未提交 product 改动[^：]*：/;
-  if (productPrefix.test(trimmed)) {
-    const tail = trimmed.replace(productPrefix, "");
-    const fileHints = tail.split(/[,，]/).map((part) => part.trim()).filter(Boolean);
-    const count = fileHints.length || (tail.match(/\?\?/g)?.length ?? 0);
-    const n = count > 0 ? count : "若干";
-    return `实验区有未提交改动（${n} 个文件）；展开「详情」查看清单。`;
-  }
-  if (/^稳定区/.test(trimmed) && trimmed.length > 96) {
-    return trimmed.slice(0, 93) + "…";
-  }
-  return trimmed.length > 140 ? `${trimmed.slice(0, 137)}…` : trimmed;
+function syncIssues(status: Record<string, unknown>): string[] {
+  const issues = Array.isArray(status.syncBlockers) ? status.syncBlockers.map(String) : [];
+  if (status.workingSnapshotAvailable !== true) return issues.map(line => line.startsWith("实验分支比稳定版多 ")
+    ? "两个版本都有独立提交，无法直接同步。请先审阅实验提交，不会自动覆盖。" : line);
+  return issues.filter(line => !line.startsWith("稳定区未提交的改动尚未同步") && !line.startsWith("实验区有未提交 product 改动"));
+}
+
+function summarizeBlocker(line: string, stable: number, sandbox: number): string {
+  if (line.startsWith("实验区有未提交 product 改动")) return `实验区有 ${sandbox} 项未提交改动，请展开实验详情核对。`;
+  if (line.startsWith("稳定区未提交的改动尚未同步")) return `稳定区有 ${stable} 项未提交改动，请展开稳定详情核对。`;
+  return line.trim();
 }
 
 /** Pure formatter for product dual-lane cards (status line + details). */
@@ -45,12 +41,12 @@ export function formatDualLaneStrip(status: Record<string, unknown> | undefined)
   stableTone: "ok" | "warn" | "blocked" | ""; sandboxTone: "ok" | "warn" | "blocked" | "";
   openDetails: boolean;
 } {
-  if (!status) {
+  if (!status || status.ok === false || !status.stableHead || !status.sandboxHead) {
     return {
       stableHead: "—", sandboxHead: "—", stableBranch: "—", sandboxBranch: "—",
       commitsAhead: "—", stableAhead: "—",
       sandboxDirty: "—", stableDirty: "—",
-      hint: "请在桌面工作台打开双车道。",
+      hint: String(status?.message || (status?.fatalBlockers as string[] | undefined)?.[0] || "暂时无法读取两个版本，请检查实验环境后刷新。"),
       blockers: "", showBlockers: false,
       stableStatus: "未连接", sandboxStatus: "未连接",
       stableTone: "blocked", sandboxTone: "blocked",
@@ -69,7 +65,7 @@ export function formatDualLaneStrip(status: Record<string, unknown> | undefined)
   const stableDirtyCount = countList(status.stableDirtyProduct);
   const sandboxDirty = String(sandboxDirtyCount);
   const stableDirty = String(stableDirtyCount);
-  const syncBlockers = Array.isArray(status.syncBlockers) ? status.syncBlockers.map(String) : [];
+  const syncBlockers = syncIssues(status);
   const fatalBlockers = Array.isArray(status.fatalBlockers) ? status.fatalBlockers.map(String) : [];
   // Prefer sync-oriented blockers for the cards; also surface fatal adopt blockers that are not the benign "nothing to merge".
   const adoptNoise = new Set(["没有待合入的实验改动。"]);
@@ -93,7 +89,7 @@ export function formatDualLaneStrip(status: Record<string, unknown> | undefined)
     sandboxStatus = `落后稳定 ${stableAheadNum} · ${sandboxHead}`;
     stableTone = "warn";
     sandboxTone = "warn";
-    hint = `稳定领先 ${stableAheadNum}，可刷实验。`;
+    hint = `稳定领先 ${stableAheadNum}，可同步到实验。`;
   } else if (commitsAheadNum > 0) {
     stableStatus = `可合入 · ${stableHead}`;
     sandboxStatus = `领先稳定 ${commitsAheadNum} · ${sandboxHead}`;
@@ -115,12 +111,12 @@ export function formatDualLaneStrip(status: Record<string, unknown> | undefined)
     sandboxStatus = `有未提交 ${sandboxDirtyCount} · ${sandboxHead}`;
     sandboxTone = "warn";
     if (!(status.needsSandboxSync === true && stableAheadNum > 0) && !(commitsAheadNum > 0)) {
-      hint = `实验有 ${sandboxDirtyCount} 个未提交；刷入前会拦。`;
+      hint = `实验有 ${sandboxDirtyCount} 个未提交；展开详情可核对文件。`;
     }
   }
 
   if (blockers.length) {
-    hint = blockers[0];
+    hint = `稳定区 ${stableDirtyCount} 项未提交 · 实验区 ${sandboxDirtyCount} 项未提交`;
     if (syncBlockers.length) sandboxTone = "blocked";
     if (usefulFatal.length) sandboxTone = "blocked";
   } else if (aligned) {
@@ -131,6 +127,9 @@ export function formatDualLaneStrip(status: Record<string, unknown> | undefined)
     sandboxTone = "ok";
   }
 
+  if (status.workingSnapshotAvailable === true && !blockers.length) {
+    hint = "可同步稳定区的未提交产品文件。保留实验改动，遇到冲突停止。" + (stableAheadNum > 0 ? `另有 ${stableAheadNum} 个稳定提交不在本次快照内。` : "");
+  }
   const openDetails = false;
 
   return {
@@ -143,7 +142,7 @@ export function formatDualLaneStrip(status: Record<string, unknown> | undefined)
     sandboxDirty,
     stableDirty,
     hint,
-    blockers: blockers.map(shortenDualLaneBlocker).filter(Boolean).join("\n"),
+    blockers: [...new Set(blockers.map(line => summarizeBlocker(line, stableDirtyCount, sandboxDirtyCount)).filter(Boolean))].join("\n"),
     showBlockers: blockers.length > 0,
     stableStatus,
     sandboxStatus,
@@ -171,7 +170,7 @@ export function createShellDevAdoptionController(
     const before = shortHead(result.beforeSandboxHead);
     const after = shortHead(result.afterSandboxHead || result.beforeSandboxHead);
     const heads = result.beforeSandboxHead ? `实验 HEAD ${before} → ${after}` : "";
-    return [result.message, heads, result.detail, ...(result.blockers || [])].filter(Boolean).join("\n");
+    return [...new Set([result.message, result.beforeSandboxHead !== result.afterSandboxHead && result.afterSandboxHead ? heads : "", result.detail, ...(result.blockers || [])].filter(Boolean))].join("\n");
   }
 
   async function refreshStatus(): Promise<Record<string, unknown> | undefined> {
@@ -238,46 +237,23 @@ export function createShellDevAdoptionController(
     } catch (error) { feedback("检查失败：" + String(error), "error"); }
   }
 
-  async function syncFromStable(options: { allowTheirsMerge?: boolean } = {}): Promise<void> {
+  async function transfer(restore: boolean): Promise<void> {
     if (busy) return;
-    if (!api?.syncSandboxWorktree) { feedback("请在 Electron 桌面工作台中使用「用稳定刷实验」。", "error"); return; }
+    if (!api?.syncSandboxWorktree) { feedback("请在桌面工作台中同步。", "error"); return; }
     busy = true; setBusy(true);
     try {
-      feedback("正在检查稳定→实验同步状态…", "busy");
-      const status = api.getSandboxAdoptStatus ? await api.getSandboxAdoptStatus() : undefined;
-      if (status) onStatus?.(status);
-      if (status) {
-        const hard = Array.isArray(status.syncBlockers)
-          ? status.syncBlockers.map(String).filter((b) => !b.includes("fast-forward 不可用") && !b.includes("-X theirs"))
-          : [];
-        if (hard.length && !options.allowTheirsMerge) {
-          feedback(hard.join("\n"), "error");
-          return;
-        }
-        const ahead = status.stableAheadOfSandbox;
-        if (status.needsSandboxSync === true && Number(ahead) > 0) {
-          feedback(`即将把稳定 ${shortHead(status.stableHead)} 刷进实验（当前实验 ${shortHead(status.sandboxHead)}，稳定领先 ${ahead}）…`, "busy");
-        }
-      }
-      let result = await api.syncSandboxWorktree(options);
-      if (result.needsTheirsConfirm && !options.allowTheirsMerge) {
-        feedback(formatSync(result) + "\n再次点击「用稳定刷实验」将以稳定版为准（-X theirs）。也可先合入实验改动。", "error");
-        onStatus?.(status);
-        // Stash a one-shot flag on the controller via busy release; UI may call syncFromStable({allowTheirsMerge:true}).
-        (syncFromStable as { pendingTheirs?: boolean }).pendingTheirs = true;
-        return;
-      }
+      feedback(restore ? "正在核对撤销范围…" : "正在核对两个版本…", "busy");
+      const status = await refreshStatus();
+      if (!status || status.ok === false) { feedback("未读取到版本状态，未执行操作。", "error"); return; }
+      const hard = syncIssues(status);
+      if (!restore && hard.length) { feedback(hard.join("\n"), "error"); return; }
+      const result = await api.syncSandboxWorktree(restore ? { restoreSnapshot: true }
+        : status.workingSnapshotAvailable === true ? { workingSnapshot: true } : {});
       feedback(formatSync(result), result.ok ? "ok" : "error");
-      (syncFromStable as { pendingTheirs?: boolean }).pendingTheirs = false;
       await refreshStatus();
-    } catch (error) { feedback("刷入未完成：" + (error instanceof Error ? error.message : String(error)), "error"); }
+    } catch (error) { feedback("请刷新核对操作结果：" + String(error), "error"); }
     finally { busy = false; setBusy(false); }
   }
-
-  async function sync(): Promise<void> {
-    const pending = Boolean((syncFromStable as { pendingTheirs?: boolean }).pendingTheirs);
-    await syncFromStable(pending ? { allowTheirsMerge: true } : {});
-  }
-
-  return { merge, oneClick, inspect, sync, refreshStatus, syncFromStable };
+  const sync = () => transfer(false);
+  return { merge, oneClick, inspect, sync, refreshStatus, syncFromStable: sync, restore: () => transfer(true) };
 }

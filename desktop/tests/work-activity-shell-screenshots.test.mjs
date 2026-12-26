@@ -37,7 +37,7 @@ test("real unified shell mount keeps work activity in left whitespace without ch
     logLevel: "silent",
   });
   const themeCss = readFileSync(path.join(desktopRoot, "src/styles/theme.css"), "utf8");
-  const shellCss = ["unified.css", "neon-twin.css", "sidebar-v2.css", "single-chat-tools.css", "composer-companion.css", "current-work-overview.css", "message-reading.css"]
+  const shellCss = ["unified.css", "neon-twin.css", "sidebar-v2.css", "single-chat-tools.css", "composer-companion.css", "current-work-overview.css", "message-reading.css", "message-parts.css", "work-beacon.css", "work-timeline.css", "workspace-orbit.css"]
     .map(file => readFileSync(path.join(desktopRoot, "src/shells/unified", file), "utf8")).join("\n");
   const candidate = readFileSync(path.join(desktopRoot, "src/shells/unified/assets/chat-background-candidate.png")).toString("base64");
   const css = `${themeCss}\n${shellCss.replaceAll('url("./assets/chat-background-candidate.png")', `url("data:image/png;base64,${candidate}")`)}`;
@@ -66,7 +66,7 @@ test("real unified shell mount keeps work activity in left whitespace without ch
         document.documentElement.dataset.theme = "light";
         window.myAgentDesktop = { setBilibiliViewState: async () => {}, setShellDevViewState: async () => {} };
         const handlers = new Set();
-        const client = new Proxy({ onEvent(handler) { handlers.add(handler); return () => handlers.delete(handler); }, listSessionsMerged: async () => [] }, {
+        const client = new Proxy({ onEvent(handler) { handlers.add(handler); return () => handlers.delete(handler); }, connect: async () => {}, listSessionsMerged: async () => [] }, {
           get: (target, key) => key in target ? target[key] : (..._args) => String(key).startsWith("on") ? () => {} : undefined,
         });
         window.emitSynthetic = event => { for (const handler of handlers) handler(event); };
@@ -80,6 +80,7 @@ test("real unified shell mount keeps work activity in left whitespace without ch
         window.emitSynthetic({ type: "turn.start", run_id: run, intent: "execute", intent_label: "执行" });
         for (let i = 0; i < 7; i++) {
           window.emitSynthetic({ type: "tool.start", run_id: run, call_id: `fixture-call-${i}`, tool: "file_read", summary: `读取历史动作 ${i}` });
+          if (i === 0 && document.querySelector('.unified-shell').dataset.workPhase !== 'read') throw new Error('accepted file_read did not activate work beacon');
           window.emitSynthetic({ type: "tool.end", run_id: run, call_id: `fixture-call-${i}`, tool: "file_read", ok: true, summary: `读取历史动作 ${i}`, path: i === 6 ? "desktop/src/shells/unified/index.ts" : undefined });
         }
         window.emitSynthetic({ type: "tool.start", run_id: run, call_id: "fixture-fail", tool: "file_write", summary: "保存文件" });
@@ -87,11 +88,13 @@ test("real unified shell mount keeps work activity in left whitespace without ch
         window.emitSynthetic({ type: "turn.end", run_id: run, ok: true, finish_reason: "stop" });
         window.emitSynthetic({ type: "session.history", session_id: `isolated-${label}`, items: history });
       }, { label, history: syntheticHistory });
+      assert.equal(await page.locator('.work-beacon').isVisible(), false, 'turn.end clears the work beacon');
+      assert.equal(await page.locator('.work-trace[open]').count(), 0, 'historical timelines start folded');
       const assistant = page.locator("#unified-chat .unified-turn-assistant").first();
       const assistantStyles = await assistant.evaluate(el => { const s = getComputedStyle(el); return { borderWidth: s.borderWidth, borderStyle: s.borderStyle, boxShadow: s.boxShadow, backgroundColor: s.backgroundColor, paddingBlockStart: s.paddingBlockStart, paddingBlockEnd: s.paddingBlockEnd }; });
       assert.equal(assistantStyles.borderStyle, "none", "assistant wrapper is not a second decorative bubble");
       assert.equal(assistantStyles.boxShadow, "none", "assistant reply has no exaggerated outer shadow");
-      assert.notEqual(assistantStyles.backgroundColor, "rgba(0, 0, 0, 0)", "single assistant surface preserves contrast over the existing wallpaper");
+      assert.notEqual(await assistant.locator(".msg-text").first().evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)", "single assistant surface preserves contrast over the existing wallpaper");
       assert.ok(parseFloat(assistantStyles.paddingBlockStart) <= 8 && parseFloat(assistantStyles.paddingBlockEnd) <= 8, "assistant vertical padding stays compact");
       const rail = page.locator("#work-activity-rail");
       const shouldShow = label === "wide";

@@ -1,0 +1,260 @@
+/* Star-sea chat finish — opt-in only. Decorative paint; no geometry or opacity rules. */
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell {
+  --star-ink: #e9e7ff;
+  --star-lilac: #b99aff;
+  --star-cyan: #83e9ff;
+  --star-gold: #ffe6a1;
+  --star-rose: #ff9bd2;
+  --star-deep: #201a3c;
+  --star-glow-soft: 0 0 18px color-mix(in srgb, var(--star-lilac) 20%, transparent);
+  --star-glow-bright: 0 0 24px color-mix(in srgb, var(--star-cyan) 34%, transparent), 0 0 46px color-mix(in srgb, var(--star-lilac) 22%, transparent);
+}
+
+/* Messages: layered aurora edges and a restrained constellation gleam. */
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell :is(#unified-chat .msg-text, #unified-chat .msg-table) {
+  border-color: color-mix(in srgb, var(--star-lilac) 42%, var(--ma-border, #777));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, white 13%, transparent), var(--star-glow-soft);
+  transition: border-color 260ms ease, box-shadow 320ms ease, filter 320ms ease;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell :is(#unified-chat .msg-text, #unified-chat .msg-table) {
+  background-image: radial-gradient(ellipse at 12% 0%, color-mix(in srgb, var(--star-cyan) 12%, transparent), transparent 52%),
+              radial-gradient(ellipse at 92% 100%, color-mix(in srgb, var(--star-lilac) 11%, transparent), transparent 48%);
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell :is(#unified-chat .msg-text, #unified-chat .msg-table):focus-within {
+  border-color: color-mix(in srgb, var(--star-cyan) 72%, var(--star-lilac));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, white 17%, transparent), var(--star-glow-bright);
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell .unified-turn-label {
+  text-shadow: 0 0 12px color-mix(in srgb, var(--star-cyan) 32%, transparent);
+}
+
+/* Companion portrait: celestial orbit rings stay outside the image content. */
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell .unified-pet-avatar {
+  isolation: isolate;
+  overflow: visible;
+  filter: drop-shadow(0 0 9px color-mix(in srgb, var(--star-lilac) 44%, transparent));
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell .unified-pet-avatar::before,
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell .unified-pet-avatar::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  z-index: -1;
+  border: 1px solid color-mix(in srgb, var(--star-cyan) 68%, transparent);
+  border-radius: 50%;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--star-cyan) 26%, transparent), inset 0 0 10px color-mix(in srgb, var(--star-lilac) 18%, transparent);
+  pointer-events: none;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell .unified-pet-avatar::after {
+  inset: -8px -3px;
+  border-color: color-mix(in srgb, var(--star-gold) 58%, transparent);
+  transform: rotate(-28deg) scaleY(.72);
+}
+
+/* Input and crystal send action: preserve existing sizing, fills and disabled state. */
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell #unified-composer {
+  transition: border-color 260ms ease, box-shadow 320ms ease;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell #unified-composer:focus-within {
+  border-color: color-mix(in srgb, var(--star-cyan) 62%, var(--star-lilac));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--star-cyan) 28%, transparent), var(--star-glow-bright);
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell #unified-composer .unified-input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--star-cyan) 78%, white);
+  outline-offset: 3px;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell #unified-composer #unified-send:not(:disabled) {
+  border-color: color-mix(in srgb, var(--star-gold) 68%, var(--star-lilac));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, white 35%, transparent), 0 0 16px color-mix(in srgb, var(--star-lilac) 35%, transparent);
+  transition: border-color 220ms ease, box-shadow 260ms ease, filter 220ms ease;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell #unified-composer #unified-send:not(:disabled):hover,
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell #unified-composer #unified-send:not(:disabled):focus-visible {
+  border-color: var(--star-gold);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, white 48%, transparent), 0 0 21px color-mix(in srgb, var(--star-gold) 38%, transparent), 0 0 34px color-mix(in srgb, var(--star-lilac) 38%, transparent);
+  filter: saturate(1.14) brightness(1.07);
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell #unified-composer #unified-send:focus-visible {
+  outline: 2px solid var(--star-cyan);
+  outline-offset: 3px;
+}
+
+/* Intensity is purely decorative: low = quiet, medium = shimmer, high = orbit. */
+html[data-star-fx="low"]:not([data-star-fx="off"]) .unified-shell :is(#unified-chat .msg-text, #unified-chat .msg-table) { --star-glow-soft: 0 0 10px color-mix(in srgb, var(--star-lilac) 13%, transparent); }
+html[data-star-fx="low"]:not([data-star-fx="off"]) .unified-shell .unified-pet-avatar::after { display: none; }
+html[data-star-fx="low"]:not([data-star-fx="off"]) .unified-shell .unified-pet-avatar::before { animation: none !important; }
+html[data-star-fx="medium"]:not([data-star-fx="off"]) .unified-shell .unified-pet-avatar::before { animation: star-chat-orbit 18s linear infinite; }
+html[data-star-fx="medium"]:not([data-star-fx="off"]) .unified-shell .unified-turn-card:focus-within :is(.unified-turn-user .unified-turn-body, .unified-turn-assistant.unified-message-bubble) { box-shadow: var(--star-glow-bright); }
+html[data-star-fx="high"]:not([data-star-fx="off"]) .unified-shell .unified-pet-avatar::before { animation: star-chat-orbit 10s linear infinite; }
+html[data-star-fx="high"]:not([data-star-fx="off"]) .unified-shell .unified-pet-avatar::after { animation: star-chat-orbit 15s linear infinite reverse; }
+html[data-star-fx="high"]:not([data-star-fx="off"]) .unified-shell #unified-composer:focus-within { animation: star-chat-breathe 3.4s ease-in-out infinite; }
+
+/* Real runtime state on the shell selects distinct, restrained magical cues. */
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-star-state="thinking"] .unified-pet-avatar::before {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--star-lilac) 72%, var(--star-cyan));
+  animation: star-chat-think 7s ease-in-out infinite;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-star-state="coding"] .unified-pet-avatar::before {
+  border-color: var(--star-cyan);
+  box-shadow: 0 0 15px color-mix(in srgb, var(--star-cyan) 50%, transparent);
+  animation: star-chat-code 1.15s ease-in-out infinite;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-star-state="done"] .unified-pet-avatar::before {
+  border-color: var(--star-gold);
+  box-shadow: 0 0 19px color-mix(in srgb, var(--star-gold) 48%, transparent);
+  animation: star-chat-done 1.8s ease-out 2;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-star-state="error"] .unified-pet-avatar::before {
+  border-color: #ff8097;
+  box-shadow: 0 0 16px color-mix(in srgb, #ff526f 42%, transparent);
+  animation: star-chat-error .48s ease-in-out 2;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-star-state="approval"] .unified-pet-avatar::before {
+  border-color: var(--star-gold);
+  border-style: dotted;
+  animation: star-chat-approval 2.2s ease-in-out infinite;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-star-state="idle"] .unified-pet-avatar::before {
+  border-color: color-mix(in srgb, var(--star-cyan) 48%, var(--star-lilac));
+  animation: star-chat-idle 5s ease-in-out infinite;
+}
+
+@keyframes star-chat-orbit { to { transform: rotate(332deg) scaleY(.72); } }
+@keyframes star-chat-think { 50% { transform: rotate(24deg) scaleY(.78); filter: brightness(1.3); } }
+@keyframes star-chat-code { 50% { transform: rotate(9deg) scaleY(.82); filter: brightness(1.5); } }
+@keyframes star-chat-done { 0% { transform: scale(.82); filter: brightness(1.7); } 70% { transform: scale(1.16); filter: brightness(1.2); } 100% { transform: scale(1); } }
+@keyframes star-chat-error { 25% { transform: translateX(-2px); } 75% { transform: translateX(2px); } }
+@keyframes star-chat-approval { 50% { transform: rotate(12deg) scaleY(.84); filter: brightness(1.45); } }
+@keyframes star-chat-idle { 50% { transform: rotate(-8deg) scaleY(.78); filter: brightness(1.15); } }
+@keyframes star-chat-breathe {
+  0%, 100% { box-shadow: 0 0 0 1px color-mix(in srgb, var(--star-cyan) 20%, transparent), var(--star-glow-soft); }
+  50% { box-shadow: 0 0 0 1px color-mix(in srgb, var(--star-cyan) 38%, transparent), var(--star-glow-bright); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-star-fx]:not([data-star-fx="off"]) .unified-shell *,
+  html[data-star-fx]:not([data-star-fx="off"]) .unified-shell *::before,
+  html[data-star-fx]:not([data-star-fx="off"]) .unified-shell *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+html[data-star-fx]:not([data-star-fx=off]) .unified-shell[data-main-focus=chat] {
+  & .unified-pet-avatar picture, & .unified-pet-avatar img { border-radius: inherit; }
+  & #unified-chat .unified-turn-user .msg-text { background-image: linear-gradient(125deg,#ba99ff44,#ffb5e12b 60%,#8fefff36); }
+  & #unified-chat .msg-code-head { background-image: linear-gradient(115deg,#6451d65e,transparent 60%,#4dcfff44); }
+  & #unified-composer {
+    --crystal: #7960ff;
+    background-image: linear-gradient(110deg,#a179ff20,transparent 32%,#75eaff24);
+    box-shadow: 0 0 0 1px #c3a3ff88, 0 4px 23px #6553cd55;
+  }
+  & #unified-composer:has([data-mode=ask]) { --crystal:#167fbf; }
+  & #unified-composer #unified-send {
+    background-image: conic-gradient(from 30deg, var(--crystal), #ae80ff, var(--crystal), #49c5ff, var(--crystal));
+    border-radius: 45% 45% 50% 50%;
+  }
+  & #unified-send span { font-size:0; }
+  & #unified-send span::after { content:'✦'; color:white; font: 23px/1 serif; text-shadow:0 0 6px #fff9; }
+  & .unified-turn-card:not(:last-child) .unified-pet-avatar:is(.unified-pet-avatar)::before,
+  & .unified-turn-card:not(:last-child) .unified-pet-avatar::after { animation:none; border-color:#acbfff88; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  html:is([data-star-fx=medium],[data-star-fx=high]) .unified-shell[data-main-focus=chat] #unified-chat .msg-emoji:hover { animation:star-pop .46s ease-out; }
+  html:is([data-star-fx=medium],[data-star-fx=high]) .unified-shell[data-main-focus=chat] #unified-composer:focus-within { animation:star-chat-breathe 3s ease-in-out infinite; }
+}
+@keyframes star-pop { 40% { transform:translateY(-6px) rotate(8deg) scale(1.12); } }
+
+
+/* Star-core console treatment: composer only, strictly decorative, no reflow. */
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-composer {
+  position: relative;
+  isolation: isolate;
+  border-color: color-mix(in srgb, var(--star-lilac) 48%, var(--ma-border, #777));
+  background-image:
+    radial-gradient(ellipse at 50% 50%, color-mix(in srgb, var(--star-cyan) 9%, transparent), transparent 68%),
+    linear-gradient(112deg, color-mix(in srgb, var(--star-lilac) 11%, transparent), transparent 34%, color-mix(in srgb, var(--star-cyan) 10%, transparent));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, white 12%, transparent), 0 0 0 1px color-mix(in srgb, var(--star-lilac) 20%, transparent), var(--star-glow-soft);
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-composer::before,
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-composer::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  top: 0.55rem;
+  width: 0.48rem;
+  height: 0.48rem;
+  border: 1px solid color-mix(in srgb, var(--star-cyan) 70%, var(--star-lilac));
+  border-radius: 2px;
+  background: radial-gradient(circle at 35% 30%, white 0 8%, var(--star-cyan) 18%, color-mix(in srgb, var(--star-lilac) 70%, transparent) 62%, transparent 72%);
+  box-shadow: 0 0 9px color-mix(in srgb, var(--star-cyan) 55%, transparent), 0 0 17px color-mix(in srgb, var(--star-lilac) 32%, transparent);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-composer::before { inset-inline-start: 0.45rem; }
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-composer::after { inset-inline-end: 0.45rem; }
+
+/* Small sigils label the existing mode controls without changing their hit area. */
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-mode-toggle .unified-mode-seg::before {
+  display: inline-block;
+  margin-inline-end: 0.34em;
+  color: var(--star-cyan);
+  font: 1em/1 Georgia, serif;
+  text-shadow: 0 0 8px color-mix(in srgb, var(--star-cyan) 62%, transparent);
+  vertical-align: -0.04em;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-mode-toggle [data-mode-value="ask"]::before { content: "☾"; }
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-mode-toggle [data-mode-value="agent"]::before { content: "✧"; }
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-mode-toggle .unified-mode-seg[aria-pressed="true"]::before {
+  color: var(--star-gold);
+  text-shadow: 0 0 5px white, 0 0 12px color-mix(in srgb, var(--star-gold) 75%, transparent);
+}
+
+/* The textarea is the gathering well; the send crystal answers on hover/focus. */
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-input {
+  transition: background-color 260ms ease, box-shadow 300ms ease;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-composer:focus-within {
+  border-color: color-mix(in srgb, var(--star-cyan) 70%, var(--star-lilac));
+  box-shadow: inset 0 0 24px color-mix(in srgb, var(--star-lilac) 7%, transparent), 0 0 0 1px color-mix(in srgb, var(--star-cyan) 28%, transparent), 0 0 18px color-mix(in srgb, var(--star-cyan) 24%, transparent), 0 0 38px color-mix(in srgb, var(--star-lilac) 24%, transparent);
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-input:focus {
+  background-color: color-mix(in srgb, var(--star-cyan) 3%, transparent);
+  box-shadow: inset 0 0 18px color-mix(in srgb, var(--star-cyan) 8%, transparent);
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-send:not(:disabled) {
+  border: 1px solid color-mix(in srgb, var(--star-gold) 68%, var(--star-cyan));
+  background-image: conic-gradient(from 28deg, color-mix(in srgb, var(--star-lilac) 82%, #fff), #65ddff, #8e70ff, #ffe7a0, #65ddff, color-mix(in srgb, var(--star-lilac) 82%, #fff));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, white 58%, transparent), 0 0 12px color-mix(in srgb, var(--star-cyan) 34%, transparent), 0 0 24px color-mix(in srgb, var(--star-lilac) 30%, transparent);
+  text-shadow: 0 0 8px white, 0 0 15px var(--star-cyan);
+  transition: border-color 220ms ease, box-shadow 280ms ease, filter 220ms ease;
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-send:not(:disabled):is(:hover, :focus-visible) {
+  border-color: white;
+  box-shadow: inset 0 1px 0 white, 0 0 15px color-mix(in srgb, var(--star-gold) 52%, transparent), 0 0 30px color-mix(in srgb, var(--star-cyan) 40%, transparent);
+  filter: saturate(1.2) brightness(1.12);
+}
+html[data-star-fx]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-send:focus-visible {
+  outline: 2px solid var(--star-cyan);
+  outline-offset: 3px;
+}
+html[data-star-fx="low"]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-composer::before,
+html[data-star-fx="low"]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-composer::after { box-shadow: 0 0 6px color-mix(in srgb, var(--star-cyan) 35%, transparent); }
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-star-fx="medium"]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-composer:focus-within {
+    animation: star-chat-gather 3.8s ease-in-out infinite;
+  }
+  html[data-star-fx="high"]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-composer:focus-within {
+    animation: star-chat-gather 2.5s ease-in-out infinite;
+  }
+  html[data-star-fx="high"]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-composer:focus-within::before { animation: star-chat-crystal 2.1s ease-in-out infinite alternate; }
+  html[data-star-fx="high"]:not([data-star-fx="off"]) .unified-shell[data-main-focus="chat"] #unified-composer:focus-within::after { animation: star-chat-crystal 2.7s ease-in-out infinite alternate-reverse; }
+}
+@keyframes star-chat-gather {
+  0%, 100% { box-shadow: inset 0 0 18px color-mix(in srgb, var(--star-lilac) 5%, transparent), 0 0 0 1px color-mix(in srgb, var(--star-cyan) 23%, transparent), 0 0 17px color-mix(in srgb, var(--star-cyan) 20%, transparent), 0 0 28px color-mix(in srgb, var(--star-lilac) 17%, transparent); }
+  50% { box-shadow: inset 0 0 30px color-mix(in srgb, var(--star-lilac) 11%, transparent), 0 0 0 1px color-mix(in srgb, var(--star-cyan) 46%, transparent), 0 0 23px color-mix(in srgb, var(--star-cyan) 33%, transparent), 0 0 46px color-mix(in srgb, var(--star-lilac) 31%, transparent); }
+}
+@keyframes star-chat-crystal { to { filter: brightness(1.5) saturate(1.25); transform: rotate(135deg) scale(1.18); } }

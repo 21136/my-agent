@@ -1,3 +1,4 @@
+import { syncStableWorkingSnapshot, type StableSnapshotSyncOptions } from "./sandbox-working-snapshot.ts";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -27,11 +28,11 @@ export type SandboxAdoptStatus = {
   needsSandboxCommit: boolean; needsStableStash: boolean; readyToMerge: boolean; recentCommits: string[];
   stableHead: string; sandboxHead: string; snapshotId: string;
 };
-export type SandboxSyncOptions = { allowTheirsMerge?: boolean };
+export type SandboxSyncOptions = { allowTheirsMerge?: boolean; workingSnapshot?: boolean; expectedSnapshotId?: string; onApplied?: StableSnapshotSyncOptions["onApplied"] };
 export type SandboxSyncResult = {
   ok: boolean; message: string; detail?: string; synced?: boolean;
   beforeStableHead?: string; beforeSandboxHead?: string; afterSandboxHead?: string;
-  needsTheirsConfirm?: boolean; blockers?: string[];
+  needsTheirsConfirm?: boolean; blockers?: string[]; files?: string[];
 };
 export type SandboxAdoptPrepareOptions = {
   expectedSnapshotId?: string; autoCommitSandbox?: boolean; sandboxCommitMessage?: string; autoStashStable?: boolean;
@@ -397,6 +398,29 @@ export function createSandboxAdopter(roots: { stableRoot: string; sandboxRoot: s
   async function syncSandboxWithStable(options: SandboxSyncOptions = {}): Promise<SandboxSyncResult> {
     runtime.revalidate?.();
     const status = await getStatus();
+    if (options.workingSnapshot === true) {
+      const beforeStableHead = status.stableHead;
+      const beforeSandboxHead = status.sandboxHead;
+      if (!status.sandboxActive) return { ok: false, message: "Sandbox 尚未就绪。", beforeStableHead, beforeSandboxHead, blockers: status.syncBlockers };
+      const hardFatal = status.fatalBlockers.filter((item) => item !== "没有待合入的实验改动。");
+      if (hardFatal.length) return { ok: false, message: hardFatal[0], detail: hardFatal.slice(1).join("\n"), beforeStableHead, beforeSandboxHead, blockers: hardFatal };
+      if (!options.expectedSnapshotId || options.expectedSnapshotId !== status.snapshotId) {
+        return { ok: false, message: "稳定区或实验区内容已变化，请重新检查并确认快照同步。", beforeStableHead, beforeSandboxHead, blockers: ["确认后文件或索引已变化，请重新检查并确认同步。"] };
+      }
+      const result = await syncStableWorkingSnapshot(stableRoot, sandboxRoot, {
+        expectedSnapshotId: options.expectedSnapshotId,
+        onApplied: options.onApplied,
+        revalidateSnapshot: async () => {
+          runtime.revalidate?.();
+          const fresh = await getStatus();
+          const fatal = fresh.fatalBlockers.filter(item => item !== "没有待合入的实验改动。");
+          if (!fresh.sandboxActive || fatal.length) return "blocked:" + fatal.join(";");
+          return fresh.snapshotId;
+        },
+      });
+      const afterSandboxHead = await scopedGit(sandboxRoot, ["rev-parse", "HEAD"]);
+      return { ...result, beforeStableHead, beforeSandboxHead, afterSandboxHead };
+    }
     const beforeStableHead = status.stableHead;
     const beforeSandboxHead = status.sandboxHead;
     const short = (h: string) => (h || "").slice(0, 7);

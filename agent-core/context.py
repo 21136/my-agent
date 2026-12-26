@@ -48,7 +48,8 @@ DEFAULT_TOOL_TRIM_STEP_TURNS = 8
 # reading must not postpone compaction past the model's real ceiling.
 TOKEN_ESTIMATE_SCALE_MIN = 1.0
 TOKEN_ESTIMATE_SCALE_MAX = 4.0
-_TOOL_PAYLOAD_TRUNC_SUFFIX = "\n…[tool output truncated for context payload]"
+_TOOL_PAYLOAD_TRUNC_SUFFIX = "\n…[tool output middle truncated for context payload]…\n"
+_TOOL_ERROR_LINE_RE = re.compile(r"(?:error|exception|traceback|failed|failure|denied|timeout|fatal|错误|异常|失败|拒绝|超时|错误码)", re.IGNORECASE)
 _PATH_HINT_RE = re.compile(
     r"(?:workspace/[\w./-]+|(?:docs|desktop|agent-core)/[\w./-]+|\b[\w.-]+\."
     r"(?:md|py|ts|tsx|json|toml|css|html|bat))\b",
@@ -67,6 +68,38 @@ DIGEST_TEMPLATE_SECTIONS = (
     "## 关键路径与命令",
     "## 用户约束",
 )
+
+_DIGEST_HEADING_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
+_LEGACY_DIGEST_HEADINGS = ("## 目标",)
+
+
+def _valid_digest_body(body: str, *, allow_legacy: bool = True) -> bool:
+    """Reject empty, structurally incomplete, or visibly clipped summaries.
+
+    Historical callers/tests produced a single-section ``## 目标`` digest;
+    continue accepting that exact legacy shape while requiring all current
+    sections whenever a summary uses the expanded template.
+    """
+    text = body.strip()
+    if not text or "\ufffd" in text or DIGEST_SECTION_HEADER.search(text):
+        return False
+    headings = [match.group(0).strip() for match in _DIGEST_HEADING_RE.finditer(text)]
+    if not headings:
+        # Older integrations supplied short unstructured one-line summaries.
+        # Preserve that non-empty legacy form; once headings are present we
+        # enforce the current section structure (or the historical goal-only form).
+        return allow_legacy and "\n" not in text and not text.endswith(("…", "...", "[truncated]"))
+    if headings[0] != "## 目标":
+        return False
+    if allow_legacy and headings == list(_LEGACY_DIGEST_HEADINGS):
+        return bool(text[len(headings[0]):].strip()) and not text.endswith(("…", "...", "[truncated]"))
+    if any(section not in headings for section in DIGEST_TEMPLATE_SECTIONS):
+        return False
+    if headings != list(DIGEST_TEMPLATE_SECTIONS) or not all(part.strip() for part in _DIGEST_HEADING_RE.split(text)[2::2]):
+        return False
+    if text.rstrip().endswith(("…", "...", "截断", "[truncated]")):
+        return False
+    return True
 
 
 class SummarizeClient(Protocol):
@@ -142,8 +175,7 @@ def trim_tool_payloads_for_llm(
     """Shorten oversized tool bodies for LLM payload only (disk log unchanged)."""
     trimmed_count = 0
     out: list[dict[str, Any]] = []
-    reserve = len(_TOOL_PAYLOAD_TRUNC_SUFFIX)
-    cap = max(1, max_chars - reserve)
+    cap = max(1, max_chars)
     for message in messages:
         if message.get("role") != "tool":
             out.append(message)
@@ -153,14 +185,64 @@ def trim_tool_payloads_for_llm(
             out.append(message)
             continue
         trimmed_count += 1
-        out.append(
-            {
-                **message,
-                "content": content[:cap] + _TOOL_PAYLOAD_TRUNC_SUFFIX,
-            }
-        )
+        out.append({**message, "content": _truncate_tool_output_semantically(content, cap)})
     return out, trimmed_count
 
+
+
+def _tail_text(text: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    fragment = text[-limit:]
+    newline = fragment.find("\n")
+    return fragment[newline + 1:] if newline >= 0 and newline < limit // 3 else fragment
+
+
+def _truncate_tool_output_semantically(text: str, max_chars: int) -> str:
+    """Retain opening context, high-signal error lines and the final outcome."""
+    if len(text) <= max_chars:
+        return text
+    marker = _TOOL_PAYLOAD_TRUNC_SUFFIX
+    if max_chars <= len(marker):
+        return text[:max(0, max_chars)]
+    budget = max_chars - len(marker)
+    lines = text.splitlines(keepends=True)
+    error_lines = [line for line in lines if _TOOL_ERROR_LINE_RE.search(line)]
+    preferred_error_budget = max(budget // 4, min(96, len(error_lines[-1]) if error_lines else 0))
+    error_budget = min(max(0, preferred_error_budget), sum(map(len, error_lines)))
+    error_parts: list[str] = []
+    used_error = 0
+    # Keep the last diagnostic lines first; terminal errors are usually the most useful.
+    for line in reversed(error_lines):
+        available = error_budget - used_error
+        if available <= 0:
+            break
+        if len(line) <= available:
+            error_parts.append(line)
+            used_error += len(line)
+            continue
+        if not error_parts and available >= 12:
+            left = max(4, available // 2 - 1)
+            right = max(4, available - left - 1)
+            error_parts.append(line[:left] + "…" + line[-right:])
+            used_error = available
+        break
+    error_text = "".join(reversed(error_parts))
+    remaining = budget - used_error
+    head_budget = remaining * 2 // 3
+    tail_budget = remaining - head_budget
+    head = text[:head_budget]
+    tail = _tail_text(text, tail_budget)
+    pieces = [head]
+    if error_text and error_text not in head and error_text not in tail:
+        pieces.append(error_text)
+    pieces.append(tail)
+    body = pieces[0] + marker + "".join(pieces[1:])
+    if len(body) > max_chars:
+        body = body[: max(0, max_chars - len(marker))] + marker
+    return body
 
 def trim_aged_tool_payloads(
     messages: list[dict[str, Any]],
@@ -959,7 +1041,7 @@ def build_digest_summarize_prompt(
         "要求：\n"
         f"- 严格使用以下 Markdown 二级标题（缺一不可）：\n{sections}\n"
         "- 「活跃项目」须写明 project_root 与未完成的工作（以 git diff、会话和最近一次验证为准，勿猜）\n"
-        "- 只输出摘要正文，不要前言或结语\n"
+        "- 只输出摘要正文，不要前言或结语；各节不可留空，无内容写（无）。明确区分提议、已确认、已否决和已撤销的决定。\n"
         "- 保留具体路径、命令、文件名与用户明确约束\n"
         "- 若有关键事实需长期保留，在「用户约束」末尾注明：可说「记住」写入 evolve\n"
         f"{merge_rules}"
@@ -993,9 +1075,8 @@ def summarize_messages_for_digest(
     summary in and can replace it. The mechanical fallback only covers ``messages``.
     """
     cfg = config or load_context_config()
-    # If the model yields nothing, carry the prior summary forward unchanged
-    # rather than replace it with an empty template.
-    no_summary_body = prior_digest.strip() or _empty_digest_body(session.goal)
+    # Empty output is never a valid replacement section, even when an older
+    # digest exists; callers must keep the index unchanged on this sentinel.
     primary_model = session.meta.llm_model or resolve_session_model(session.meta.topics)
     effective_timeout = summarize_timeout_sec() if timeout_sec is None else timeout_sec
     strategies: list[DigestFormatOptions] = [
@@ -1005,10 +1086,12 @@ def summarize_messages_for_digest(
     ]
     policy_rejected = False
 
+    from context_evolution import apply_policy
+    summary_input, _ = trim_tool_payloads_for_llm(apply_policy(session, messages))
     for options in strategies:
-        transcript = format_messages_for_digest(messages, options=options)
+        transcript = format_messages_for_digest(summary_input, options=options)
         if not transcript.strip():
-            return no_summary_body, False
+            return "", False
         prompt = build_digest_summarize_prompt(
             goal=session.goal,
             transcript=transcript,
@@ -1031,15 +1114,20 @@ def summarize_messages_for_digest(
                     continue
                 raise
             body = (response.content or "").strip()
-            if not body:
-                return no_summary_body, False
-            return _truncate_digest(body, cfg.digest_max_chars), False
+            finish_reason = getattr(response, "finish_reason", None)
+            if not body or str(finish_reason or "").strip().lower() in {"length", "max_tokens", "token_limit"}:
+                return "", False
+            if not _valid_digest_body(body, allow_legacy=not isinstance(llm, LLMClient)):
+                return "", False
+            if len(body) > cfg.digest_max_chars:
+                return "", False
+            return body, False
 
     if policy_rejected:
         body = _mechanical_digest_body(session, messages)
         return _truncate_digest(body, cfg.digest_max_chars), True
 
-    return no_summary_body, False
+    return "", False
 
 
 def load_active_digest(session: Session) -> str:
@@ -1058,12 +1146,13 @@ def append_digest_section(session: Session, body: str, *, cumulative: bool = Fal
     section_number = count_digest_sections(session.digest_path) + 1
     header = digest_section_header(section_number, cumulative=cumulative)
     block = f"{header}\n\n{body.strip()}\n"
+    from file_guard import atomic_write_text
     if session.digest_path.is_file():
         existing = session.digest_path.read_text(encoding="utf-8").rstrip()
-        session.digest_path.write_text(f"{existing}\n\n{block}", encoding="utf-8")
+        block = f"{existing}\n\n{block}"
     else:
         session.session_dir.mkdir(parents=True, exist_ok=True)
-        session.digest_path.write_text(block, encoding="utf-8")
+    atomic_write_text(session.digest_path, block, agent_root=session.paths.agent_root)
     return section_number
 
 
@@ -1119,9 +1208,42 @@ def compact_context(
     finally:
         if on_summarize_end is not None:
             on_summarize_end()
+    return _commit_compaction(session, cfg, split_index, to_digest, digest_body, mechanical)
+
+
+def _commit_compaction(session, cfg, split_index, to_digest, digest_body, mechanical) -> CompactResult:
+    if not _valid_digest_body(digest_body):
+        return CompactResult(compacted=False, message="摘要为空、结构不完整或被截断，未写入 digest，索引未推进。")
+    from context_ledger import warm_index, evidence_indices, coverage_warning
+    from file_guard import atomic_write_text
+    previous = session.digest_path.read_text(encoding="utf-8") if session.digest_path.is_file() else None
+    old_index = session.meta.compact_before_index
+    old_refs = session.meta.context_evidence
+    refs = evidence_indices(session, split_index)
+    missed = coverage_warning(session, refs, digest_body)
     section_number = append_digest_section(session, digest_body, cumulative=not mechanical)
+    session.meta.context_evidence = refs
     session.meta.compact_before_index = split_index
-    session.save()
+    try:
+        session.save()
+    except Exception:
+        session.meta.compact_before_index = old_index
+        session.meta.context_evidence = old_refs
+        if previous is None:
+            session.digest_path.unlink(missing_ok=True)
+        else:
+            atomic_write_text(session.digest_path, previous, agent_root=session.paths.agent_root, allow_truncate_to_empty=True)
+        raise
+    try:
+        from context_evolution import evaluate
+        report = evaluate(session, to_digest, digest_body, mechanical=mechanical)
+        session._compact_experiment = ('已采用重点摘录' if report.get('selected_policy') == 'evidence'
+                                       else '保留默认策略') if report.get('ok') else '评估未保存'
+    except Exception:
+        session._compact_experiment = '评估失败，摘要已保存'
+    warm_index(session)
+    session._compact_status = ("机械摘要" if mechanical else "摘要已保存") + f" · {len(to_digest)} 条消息"
+
 
     base_message = (
         f"已压缩：摘要 {len(to_digest)} 条消息 → digest.md §压缩 {section_number}；"
@@ -1133,6 +1255,9 @@ def compact_context(
             f" {len(to_digest)} 条 → digest.md §压缩 {section_number}；"
             f"保留最近 {cfg.keep_turns} 轮。"
         )
+    if missed:
+        session._compact_status += f" · {missed} 条重点消息匹配较低，已保留原文索引"
+        base_message += f" {missed} 条重点消息与摘要字面匹配较低，原文可回查。"
     try:
         from day_journal_compact import refresh_day_journal_after_compact, touch_day_projects_after_compact
 
@@ -1159,6 +1284,7 @@ def compact_context(
 
 def session_memory_event(session: Session, *, quick: bool = False) -> dict[str, Any]:
     """WebSocket / CLI payload for thread memory visibility (TURN-FEEDBACK §5)."""
+    from context_background import status as background_status
     compacted = session.digest_path.is_file() or session.meta.compact_before_index > 1
     sections = count_digest_sections(session.digest_path) if session.digest_path.is_file() else 0
     cfg = load_context_config()
@@ -1187,6 +1313,11 @@ def session_memory_event(session: Session, *, quick: bool = False) -> dict[str, 
 
     payload: dict[str, Any] = {
         "type": "session.memory",
+        "compact_count": sections,
+        "compact_background": background_status(session),
+        "compact_experiment": getattr(session, "_compact_experiment", ""),
+        "compact_status": getattr(session, "_compact_status", "已压缩" if compacted else "未压缩"),
+        "recall_sources": list(getattr(session, "_recall_sources", [])),
         "message_count": message_count,
         "memory_mode": "compact" if compacted else "full",
         "memory_mode_label": "已压缩" if compacted else "未压缩",
@@ -1205,12 +1336,13 @@ def maybe_auto_compact(
     llm: SummarizeClient,
     *,
     config: ContextConfig | None = None,
+    model: str | None = None,
     on_summarize_begin: Callable[[], None] | None = None,
     on_summarize_end: Callable[[], None] | None = None,
 ) -> CompactResult | None:
     """Run compact when §8.1 auto threshold is met; returns result or None."""
     cfg = config or load_context_config()
-    if not should_auto_compact(system_prompt, session, config=cfg):
+    if not should_auto_compact(system_prompt, session, model=model, config=cfg):
         return None
     result = compact_context(
         session,
@@ -1221,14 +1353,18 @@ def maybe_auto_compact(
         on_summarize_begin=on_summarize_begin,
         on_summarize_end=on_summarize_end,
     )
-    return result if result.compacted else None
+    return result
 
 
 def _truncate_digest(text: str, max_chars: int) -> str:
     stripped = text.strip()
+    if max_chars <= 0:
+        return ""
     if len(stripped) <= max_chars:
         return stripped
-    return stripped[: max_chars - 1] + "…"
+    if max_chars == 1:
+        return "…"
+    return stripped[: max_chars - 1].rstrip() + "…"
 
 
 def _empty_digest_body(goal: str) -> str:
@@ -1239,6 +1375,8 @@ def _empty_digest_body(goal: str) -> str:
         "## 已做\n"
         "(无)\n\n"
         "## 未决\n"
+        "(无)\n\n"
+        "## 活跃项目\n"
         "(无)\n\n"
         "## 关键路径与命令\n"
         "(无)\n\n"

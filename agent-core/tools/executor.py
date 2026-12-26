@@ -2364,6 +2364,16 @@ class ToolExecutor:
                     self._log_tool_call(name, args, result, confirm="rejected", started=started)
                     return result
         host_confirmation_binding = None
+        managed_binding = None
+        if name == "run_evolved" and evolved_target is not None and evolved_target.name in {"create_directory", "create_file", "append_file", "rename_entry"}:
+            from host_file_path import binding as managed_file_binding
+            from tools.builtin.run_evolved import coalesce_tool_arguments
+            try:
+                managed_binding = managed_file_binding(evolved_target.name, coalesce_tool_arguments(args), paths=self.registry.agent_paths)
+            except Exception as exc:
+                result = tool_fail(name, "host_target_denied", str(exc), duration_ms=_elapsed_ms(started))
+                self._log_tool_call(name, args, result, confirm="rejected", started=started)
+                return result
         host_copy_move_binding = None
         if name == "run_evolved" and evolved_target is not None and evolved_target.name in {"copy_move", "host_copy_move"}:
             from tools.builtin.run_evolved import coalesce_tool_arguments
@@ -2462,6 +2472,14 @@ class ToolExecutor:
                 assert_destination_binding(self.registry.agent_paths, download_image_binding)
             except Exception as exc:
                 result = tool_fail(name, "host_confirmation_stale", f"download host authorization changed during confirmation; no download performed ({type(exc).__name__})", duration_ms=_elapsed_ms(started))
+                self._log_tool_call(name, args, result, confirm="stale", started=started)
+                return result
+        if managed_binding is not None and confirm_decision not in {"n", "cancelled", "timeout", "stale"}:
+            try:
+                if managed_file_binding(evolved_target.name, coalesce_tool_arguments(args), paths=self.registry.agent_paths) != managed_binding:
+                    raise PermissionError("目标已改变")
+            except Exception:
+                result = tool_fail(name, "host_confirmation_stale", "目标或授权已变化，未执行文件操作", duration_ms=_elapsed_ms(started))
                 self._log_tool_call(name, args, result, confirm="stale", started=started)
                 return result
         if host_copy_move_binding is not None and confirm_decision not in {"n", "cancelled", "timeout", "stale"}:

@@ -109,7 +109,7 @@ test("formatDualLaneStrip surfaces stableAhead without legacy gate fields", () =
   assert.equal(strip.sandboxBranch, "experiment/sandbox");
   assert.equal(strip.stableAhead, "2");
   assert.match(strip.hint, /稳定领先 2/);
-  assert.match(strip.hint, /刷实验/);
+  assert.match(strip.hint, /同步到实验/);
   assert.equal(strip.showBlockers, false);
 });
 
@@ -245,7 +245,7 @@ test("formatDualLaneStrip keeps git details collapsed until user expands", () =>
   assert.match(strip.stableStatus, /领先实验 2/);
   assert.match(strip.sandboxStatus, /落后稳定 2/);
   assert.equal(strip.openDetails, false);
-  assert.match(strip.hint, /刷实验/);
+  assert.match(strip.hint, /同步到实验/);
 });
 
 test("matching revisions do not hide uncommitted stable files", () => {
@@ -255,4 +255,20 @@ test("matching revisions do not hide uncommitted stable files", () => {
   });
   assert.match(strip.stableStatus, /未提交/);
   assert.doesNotMatch(strip.sandboxStatus + strip.hint, /已对齐/);
+});
+
+test('snapshot sync uses the native bridge, does not guess counts from a truncated path list', async () => {
+  const status = { stableHead: 'aaa', sandboxHead: 'bbb', workingSnapshotAvailable: true,
+    stableDirtyProduct: [' M desktop/a'], sandboxDirtyProduct: Array.from({length:87}, (_,i) => ` M docs/${i}`),
+    syncBlockers: ['实验区有未提交 product 改动，刷入稳定版前请先提交或清理： M docs/0…'] };
+  const legacy = ui.formatDualLaneStrip({...status, workingSnapshotAvailable:false});
+  assert.match(legacy.blockers, /87 项/);
+  const strip = ui.formatDualLaneStrip(status);
+  assert.equal(strip.sandboxDirty, '87'); assert.equal(strip.showBlockers, false);
+  const requests: unknown[] = [];
+  const controller = ui.createShellDevAdoptionController({getSandboxAdoptStatus: async () => status,
+    syncSandboxWorktree: async request => {requests.push(request); return {ok:true, message:'完成'}; }
+  }, () => {}, () => {});
+  await controller.sync(); await controller.restore();
+  assert.deepEqual(requests, [{workingSnapshot:true}, {restoreSnapshot:true}]);
 });

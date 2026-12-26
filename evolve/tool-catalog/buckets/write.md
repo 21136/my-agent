@@ -1,5 +1,7 @@
 # 写文件（write）
 
+> 托管区用 `run_evolved`：`create_directory` 建目录（可选 parents=true），`create_file` 新建空文件或文本，`append_file` 追加 UTF-8 文本，`rename_entry` 同目录改名，`file_info` 查属性。示例：`run_evolved({"tool_name":"create_file","arguments":{"path":"host:desktop/测试/README.md","content":"说明"}})`。用实际托管 ID，父目录须存在；追加必传 content，改名传 new_name（单个名称）。不覆盖，不用纯文本冒充 Office 或 PDF。dry_run 仅预览。
+
 > L1 · Phase 23 M4 · Phase 30 收敛。  
 > **调用**：日常改 agent root 内已有文件用 `patch_file`；`write_text` 用于 agent root 内新建或几乎整文件重写。host 原位文本编辑使用 `read_file` + `run_evolved(tool_name="patch_file")`，遵循 host scope 与逐次确认。
 

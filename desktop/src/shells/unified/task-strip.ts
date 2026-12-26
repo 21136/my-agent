@@ -37,12 +37,14 @@ export function taskView(goal: GoalStateEvent | null, ctx: TaskContext) {
     if (recoverable && !uncertain && !goal.multi_project_unverified) actions.push('resume');
     if (stopped || paused) actions.push('abandon');
   }
+  const canDismissReminder = !ctx.busy && !ctx.confirming && !ctx.cancelling
+    && (stopped || paused || goal.status === 'failed' || active);
   const hint = goal.multi_project_unverified ? '工作区结果尚未验收，请先逐项核实。'
     : uncertain ? '有操作结果待核对，不会自动重试。'
     : !ctx.agentMode ? '切换到「动手」后可管理任务。'
     : active && !ctx.busy && goal.next_step === '开始执行' ? '当前没有正在运行的步骤。'
     : (paused && Object.hasOwn(reasons, goal.pause_reason ?? '') ? reasons[goal.pause_reason!] : goal.next_step);
-  return { label, actions, hint, steps, canStop: active && ctx.busy && !!ctx.runId && !ctx.cancelling, attention: stopped || paused || goal.status === 'failed' };
+  return { label, actions, hint, steps, canStop: active && ctx.busy && !!ctx.runId && !ctx.cancelling, attention: stopped || paused || goal.status === 'failed' || (active && !ctx.busy), canDismissReminder };
 }
 
 export function mountTaskStrip(el: HTMLElement, context: () => TaskContext,
@@ -51,8 +53,28 @@ export function mountTaskStrip(el: HTMLElement, context: () => TaskContext,
   let goal: GoalStateEvent | null = null;
   let pausePending = false;
   let expanded = false;
+  let reminderDismissed = false;
+  let reminderKey = '';
   let last = '';
   const titles = { status: '查看进度', resume: '核对并恢复', abandon: '放弃任务' };
+  const reminderMemory = new Map<string, boolean>();
+  const storageKey = (sessionId: string, goalId: string) =>
+    `my-agent:task-reminder-dismissed:v1:${encodeURIComponent(sessionId)}:${encodeURIComponent(goalId)}`;
+  function loadReminderState(key: string): boolean {
+    if (!key) return false;
+    try {
+      const stored = window.localStorage.getItem(key);
+      if (stored === '1') return true;
+      if (stored === '0') return false;
+    } catch { /* Storage may be disabled; keep an in-memory session fallback. */ }
+    return reminderMemory.get(key) ?? false;
+  }
+  function saveReminderState(key: string, dismissed: boolean): void {
+    if (!key) return;
+    reminderMemory.set(key, dismissed);
+    try { window.localStorage.setItem(key, dismissed ? '1' : '0'); }
+    catch { /* The UI still works for this mount when persistent storage is unavailable. */ }
+  }
   function paint() {
     const ctx = context();
     if (!ctx.cancelling) pausePending = false;
@@ -63,19 +85,28 @@ export function mountTaskStrip(el: HTMLElement, context: () => TaskContext,
       last = '';
       return;
     }
+    // Acknowledged reminders stay entirely out of the composer until explicitly
+    // restored from a menu. Running, stopping and approval states always win.
+    if (reminderDismissed && !ctx.busy && !ctx.confirming && !ctx.cancelling) {
+      el.hidden = true;
+      return;
+    }
     const button = (action: string, label: string) => `<button type="button" data-task="${action}">${label}</button>`;
+    const reminderAction = view.canDismissReminder ? button('dismiss-reminder', '关闭提醒') : '';
     const rows = view.steps.map(s => `<li><span>${s.step}. ${escape(s.tool)} ${escape(typeof s.file === 'string' ? s.file : '')}</span><b>${stepLabels[s.status]}</b></li>`).join('');
     const b = goal.budgets;
     const usage = b && [b.tool_turns_used,b.tool_turns_limit,b.repair_count].every(Number.isSafeInteger)
       ? `工具轮次 ${b.tool_turns_used} / ${b.tool_turns_limit} · 返工 ${b.repair_count} 次` : '';
     const title = escape(String(goal.goal_text || '当前任务').slice(0, 500));
     const html = `<div class="task-line"><button type="button" data-task="toggle" aria-expanded="${expanded}" aria-controls="task-evidence"><strong role="status">${pausePending && ctx.cancelling ? '正在暂停' : view.label}</strong><span title="${title}">${title}</span><i aria-hidden="true">${expanded ? '▴' : '▾'}</i></button>
-      ${view.canStop ? button('pause', '暂停') + button('stop', '停止当前任务') : ''}${view.actions.map(a => button(a,titles[a])).join('')}</div>
+      ${view.canStop ? button('pause', '暂停') + button('stop', '停止当前任务') : ''}${view.actions.map(a => button(a,titles[a])).join('')}${reminderAction}</div>
       <div id="task-evidence" ${expanded ? '' : 'hidden'}><small>${escape(String(view.hint || ''))} ${usage}</small>${rows ? `<ul aria-label="最近操作回执">${rows}</ul>` : ''}</div>`;
-    if (last === html) return;
+    if (last === html && !el.hidden) return;
     last = html;
     const focused = el.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.task : null;
     el.hidden = false;
+    el.classList.toggle('is-reminder-dismissed', reminderDismissed);
+    el.dataset.reminderDismissed = reminderDismissed ? 'true' : 'false';
     el.innerHTML = html;
     if (focused) el.querySelector<HTMLButtonElement>(`[data-task="${focused}"]`)?.focus({preventScroll:true});
   }
@@ -85,6 +116,13 @@ export function mountTaskStrip(el: HTMLElement, context: () => TaskContext,
     const view = taskView(goal, ctx);
     if (!goal || !view) return;
     if (action === 'toggle') { expanded = !expanded; paint(); return; }
+    if (action === 'dismiss-reminder' && view.canDismissReminder) {
+      reminderDismissed = true;
+      expanded = false;
+      saveReminderState(reminderKey, true);
+      paint();
+      return;
+    }
     if (action === 'pause' && view.canStop) { pausePending = true; stop(goal.goal_id); paint(); return; }
     if (action === 'stop' && view.canStop) { stop(); paint(); return; }
     const key = view.actions.find(a => a === action);
@@ -93,11 +131,25 @@ export function mountTaskStrip(el: HTMLElement, context: () => TaskContext,
     send(`/goal ${key}:${goal.goal_id}`, ctx.sessionId, titles[key]);
     paint();
   });
-  return { paint, isPaused: () => goal?.status === 'paused' && goal.pause_reason === 'user_pause', clear() { goal = null; expanded = false; paint(); },
+  return { paint, isPaused: () => goal?.status === 'paused' && goal.pause_reason === 'user_pause',
+    hasDismissedReminder: () => Boolean(reminderDismissed && taskView(goal, context())?.canDismissReminder),
+    restoreReminder() {
+      if (!reminderKey) return;
+      reminderDismissed = false;
+      saveReminderState(reminderKey, false);
+      last = '';
+      paint();
+    },
+    clear() { goal = null; expanded = false; reminderDismissed = false; reminderKey = ''; paint(); },
     accept(next: GoalStateEvent) {
       const ctx = context();
       if (!next.session_id || next.session_id !== ctx.sessionId || (next.run_id && ctx.runId && next.run_id !== ctx.runId)) return;
-      if (goal?.goal_id !== next.goal_id || goal.status !== next.status) expanded = !!taskView(next, context())?.attention;
+      const nextKey = storageKey(next.session_id, next.goal_id);
+      if (reminderKey !== nextKey) {
+        reminderKey = nextKey;
+        reminderDismissed = loadReminderState(nextKey);
+      }
+      if (goal?.goal_id !== next.goal_id || goal.status !== next.status) expanded = !!taskView(next, context())?.attention && !reminderDismissed;
       goal = next;
       paint();
     } };

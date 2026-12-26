@@ -26,8 +26,17 @@ test("settings exposes one keyboard-accessible category control at compact width
 });
 
 test("dual-lane keeps its standalone return control but hides it beside the canonical shell header", () => {
-  assert.match(devPanel, /data-shell-dev-back-chat[^>]*title="离开双车道，回到对话">回到对话/,
+  assert.match(devPanel, /data-shell-dev-back-chat[^>]*title="standalone 时返回聊天">回到对话/,
     "standalone rendering and the existing event target remain available");
+  assert.match(devPanel, /id="shell-dev-page-heading">进化空间/);
+  assert.match(devPanel, /data-space-phase-label/);
+  assert.match(devPanel, /<ol[^>]*data-space-milestones/);
+  assert.match(devPanel, /data-space-chat-review/);
+  assert.match(devPanel, /<pre[^>]*data-shell-dev-stable-files/);
+  assert.match(devPanel, /<pre[^>]*data-shell-dev-sandbox-files/);
+  assert.match(devPanel, /<pre[^>]*data-space-history/);
+  assert.match(devPanel, /<button[^>]*data-shell-dev-restore-snapshot[^>]*hidden/);
+  assert.match(devPanel, /data-shell-dev-sync-stable[^>]*title="把当前稳定版同步进实验区"[^>]*>同步到实验/);
   assert.match(devCss, /\.unified-tool-region[^{}]*:has\(#unified-shell-dev[^{}]*\)\s+\.dual-lane-back-chat\s*\{[^}]*display:\s*none\s*!important/s,
     "mounted dual-lane must not duplicate the shell header return button");
 });

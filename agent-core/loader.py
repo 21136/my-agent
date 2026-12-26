@@ -110,6 +110,7 @@ _DYNAMIC_SYSTEM_SECTIONS = frozenset(
         "companion_sync",
         "companion_identity",
         "personal_memory",
+        "decision_recall",
         "tool_reference",
         "builtin_summary",
         "tool_workshop",
@@ -501,6 +502,8 @@ def _format_host_scope_overlay(paths: AgentPaths) -> str:
     for root in roots:
         rw = "读写" if root.write else "只读"
         lines.append(f"- host:{root.id} ({rw}) — {root.label} ({root.path.as_posix()})")
+    if any(root.write for root in roots):
+        lines.append('托管区用 `run_evolved`：`create_directory` 建目录（可选 parents=true），`create_file` 新建空文件或文本，`append_file` 追加 UTF-8 文本，`rename_entry` 同目录改名，`file_info` 查属性。 参数放 arguments，path 用 host:<id>/名称，写操作限可写目录，预览不等于执行。')
     return "\n".join(lines)
 
 
@@ -1106,7 +1109,7 @@ def format_capability_hints(
         "其余 evolved 经 `run_evolved`（`status=archived` 不可调，见 docs/ARCHIVED-TOOLS.md）。",
         "- 只读：read_file · list_dir · glob_file_search · grep · git_diff · git_snapshot（本地）；web_search · fetch_url（网络）",
         "- 写/改：已有文件用 patch_file（先 read_file，再用唯一 find）；write_text 只用于新建或几乎整文件重写。"
-        "copy_move / move_to_trash 才 run_evolved，先试 dry_run",
+        "create_directory / create_file / append_file / rename_entry / file_info / copy_move / move_to_trash 用 run_evolved，先试 dry_run",
         "- 执行：run_command（一次性 shell）；长驻 run_evolved → run_service 或 run_command background:true",
         "- 查项目/跨会话：run_evolved → project_catalog；再 read_file data/sessions/<id>/messages.jsonl"
         "（读**其他**会话须 confirm）",
@@ -1516,16 +1519,34 @@ def build_system_prompt(
             )
 
         digest = load_digest(session)
+        sources: list[str] = []
         if digest:
-            if memory_query and not terminal and not session.meta.project_root and len(digest) > 6000:
-                digest = digest[:2000] + "\n[历史摘要中段已省略]\n" + digest[-3900:]
-            sections.append(("digest", f"[对话摘要 digest]\n{digest}"))
+            from context_ledger import digest_budget, fit_digest, recall_digest, evidence_hits
+            from llm_client import resolve_context_limit
+            conversational = bool(memory_query and not terminal and not session.meta.project_root)
+            budget = digest_budget(resolve_context_limit(effective_model or session.meta.llm_model or ""),
+                                   session.token_estimate_scale, conversational=conversational)
+            extra = ""
+            if conversational and not execution_context and not session.meta.evolution_id and not session.meta.write_scope_root:
+                hits = evidence_hits(session, memory_query)
+                extra, sources = recall_digest(session, memory_query, digest, min(1100, budget // 4))
+                if hits:
+                    refs = "、".join(f"#{i}" for i in hits)
+                    sources.append("本地原文索引 " + refs)
+                    extra += f"\n[本地线索] 第 {refs} 条用户消息可能相关，未提供原文。需要核实时请经授权用 recall_current_dialogue 回查，不可据此推断内容。"
+            sections.append(("digest", f"[对话摘要 digest]\n{fit_digest(digest, budget - len(extra))}"))
+            if extra:
+                sections.append(("decision_recall", extra))
+            sources.insert(0, "当前对话摘要")
 
     if include_overlay and not terminal and memory_query:
         from personal_memory import recall
         remembered = recall(session, memory_query)
         if remembered:
             sections.append(("personal_memory", remembered))
+            sources.append("已确认的个人记忆")
+    if include_overlay and memory_query:
+        session._recall_sources = sources
 
     # Keep the current display name outside the cached persona and after history summaries.
     if include_overlay and not terminal and companion_sync_text:

@@ -164,6 +164,13 @@ import "./settings-panel.css";
 import "./music-panel.css";
 import "./shell-dev-panel.css";
 import "./single-chat-tools.css";
+import { bindStarScene } from './star-scene';
+import './celestial.css';
+import { mountWorkBeacon } from './work-beacon';
+import { renderWorkTimeline } from './work-timeline';
+import './work-timeline.css';
+import './workspace-orbit.css';
+import './work-beacon.css';
 
 export type Perspective = "default" | "project" | "night";
 
@@ -1569,7 +1576,34 @@ function refreshGlobalRoleModels(): void {
     checking: "\u68c0\u67e5\u4e2d", awaiting_review: "\u7b49\u4f60\u67e5\u770b", blocked: "\u9047\u5230\u963b\u585e", cancelling: "\u6b63\u5728\u8bf7\u6c42\u505c\u6b62",
     cancelled: "\u5df2\u53d6\u6d88", failed: "\u5931\u8d25", unknown: "\u72b6\u6001\u5f85\u786e\u8ba4", merged: "\u5df2\u5408\u5165",
   };
+  function renderSpaceProgress(): void {
+    const phase = root.querySelector<HTMLElement>("[data-space-phase-label]");
+    const list = root.querySelector<HTMLElement>("[data-space-milestones]");
+    const review = root.querySelector<HTMLButtonElement>("[data-space-chat-review]");
+    if (!phase || !list || !review) return;
+    const current = selfEvolutionProgress.current();
+    const view = current && chat.model.sessionId && current.session_id === chat.model.sessionId ? current : null;
+    phase.textContent = view ? selfEvolutionPhaseLabels[view.phase] ?? selfEvolutionPhaseLabels.unknown : "当前对话暂无改造任务";
+    const space = phase.closest<HTMLElement>("[data-space-phase]");
+    if (space) space.dataset.spacePhase = view?.phase ?? "idle";
+    const portrait = space?.querySelector<HTMLImageElement>("[data-space-portrait]");
+    if (portrait) {
+      const state = !view || view.phase === "cancelled" ? "idle" : view.phase === "editing" ? "coding"
+        : ["failed", "blocked"].includes(view.phase) ? "error"
+        : ["awaiting_review", "merged"].includes(view.phase) ? "done" : "thinking";
+      portrait.src = petAvatarSrc(state, true);
+    }
+    review.hidden = !view;
+    const entries = view?.milestones.slice(-5).map(item => item.text) ?? [];
+    if (view && selfEvolutionHistoryMissing) entries.unshift("仅显示本次连接已收到的进度");
+    list.replaceChildren(...entries.map(text => {
+      const li = document.createElement("li");
+      li.textContent = text;
+      return li;
+    }));
+  }
   function renderSelfEvolutionShell(): void {
+    renderSpaceProgress();
     const view = selfEvolutionProgress.current();
     if (!view || !chat.model.sessionId || view.session_id !== chat.model.sessionId) {
       selfEvolutionEl.hidden = true;
@@ -1597,8 +1631,8 @@ function refreshGlobalRoleModels(): void {
     }
     const latestMilestone = view.milestones.at(-1)?.text || "";
     const detailsOpen = selfEvolutionDetailOpen ? " open" : "";
-    selfEvolutionEl.innerHTML = '<div class="self-evolution-progress" aria-label="\u81ea\u6211\u6539\u9020\u4efb\u52a1\u8fdb\u5ea6">'
-      + '<div class="self-evolution-progress__heading"><strong>\u2726 ' + (view.phase === "awaiting_review" ? "\u6211\u6539\u9020\u81ea\u5df1\u7684\u8fdb\u5ea6" : "\u6211\u5728\u6539\u9020\u81ea\u5df1") + '</strong><span>' + (selfEvolutionPhaseLabels[view.phase] ?? selfEvolutionPhaseLabels.unknown) + '</span></div>'
+    selfEvolutionEl.innerHTML = '<div class="self-evolution-progress" data-star-phase="' + escapeHtml(view.phase) + '" aria-label="\u81ea\u6211\u6539\u9020\u4efb\u52a1\u8fdb\u5ea6">'
+      + '<span class="self-evolution-progress__star-core" aria-hidden="true"><i></i><b></b></span><div class="self-evolution-progress__heading"><strong>\u2726 ' + (view.phase === "awaiting_review" ? "\u6211\u6539\u9020\u81ea\u5df1\u7684\u8fdb\u5ea6" : "\u6211\u5728\u6539\u9020\u81ea\u5df1") + '</strong><span>' + (selfEvolutionPhaseLabels[view.phase] ?? selfEvolutionPhaseLabels.unknown) + '</span></div>'
       + (latestMilestone ? '<div class="self-evolution-progress__body" role="status" aria-live="polite" aria-atomic="true"><span>' + escapeHtml(latestMilestone) + '</span></div>' : '')
       + (selfEvolutionHistoryMissing ? '<p>\u5386\u53f2\u8fdb\u5ea6\u672a\u6062\u590d\uff0c\u53ef\u80fd\u5b58\u5728\u622a\u65ad\u6216\u7f3a\u53e3\uff1b\u5f53\u524d\u4ec5\u663e\u793a\u5feb\u7167\u548c\u672c\u6b21\u8fde\u63a5\u4e2d\u6536\u5230\u7684\u8fdb\u5ea6\u3002</p>' : '')
       + '<details class="self-evolution-shell__details" data-self-evolution-details' + detailsOpen + '>'
@@ -1747,6 +1781,12 @@ function refreshGlobalRoleModels(): void {
   const projectsEl = root.querySelector<HTMLElement>("#unified-projects")!;
   const settingsEl = root.querySelector<HTMLElement>("#unified-settings")!;
   const unbindChatAppearance = bindChatAppearance(shellEl, settingsEl);
+  const stars = bindStarScene(shellEl);
+  const beacon = mountWorkBeacon(shellEl, openWorkActivityHistory);
+  chatEl.addEventListener('click', event => {
+    const button = (event.target as Element).closest<HTMLElement>('[data-work-history]');
+    if (button) openWorkActivityHistory(button);
+  });
   const musicEl = root.querySelector<HTMLElement>("#unified-music")!;
   const shellDevEl = root.querySelector<HTMLElement>("#unified-shell-dev")!;
   const currentWorkEl = root.querySelector<HTMLElement>("#unified-current-work")!;
@@ -1839,6 +1879,7 @@ function refreshGlobalRoleModels(): void {
   let lastLlmCacheRatio: number | undefined;
   let lastTokenUsage: number | undefined;
   let lastTokenLimit: number | undefined;
+  let lastMemoryDetails: { compactCount?: number; compactStatus?: string; recallSources?: string[]; compactBackground?: string; compactExperiment?: string } = {};
 
   function resetTurnCacheStats(): void {
     turnCachePromptTotal = 0;
@@ -1850,7 +1891,7 @@ function refreshGlobalRoleModels(): void {
     turnCachePromptTotal += promptTokens;
     turnCacheCachedTotal += cachedTokens;
     lastLlmCacheRatio = cacheRatio;
-    updateTokenBar(lastTokenUsage, lastTokenLimit);
+    updateTokenBar(lastTokenUsage, lastTokenLimit, lastMemoryDetails);
   }
 
   // project panel elements (only used in project perspective)
@@ -2153,6 +2194,27 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     } catch { setStatus('任务操作未能发送，请检查连接和当前会话。'); }
   }, sendStopRequest, escapeHtml);
 
+  // The topbar is rebuilt on state changes; populate this action on each open.
+  topbarEl.addEventListener('toggle', event => {
+    const menu = event.target;
+    if (!(menu instanceof HTMLDetailsElement) || !menu.open || !menu.matches('.unified-topbar-more')) return;
+    const panel = menu.querySelector('.unified-topbar-more-panel');
+    if (!panel) return;
+    panel.querySelector('[data-restore-task-reminder]')?.remove();
+    if (!taskStrip.hasDismissedReminder()) return;
+    const restore = document.createElement('button');
+    restore.type = 'button';
+    restore.className = 'unified-btn';
+    restore.dataset.restoreTaskReminder = 'true';
+    restore.textContent = '恢复任务提醒';
+    restore.onclick = () => {
+      taskStrip.restoreReminder();
+      menu.open = false;
+      root.querySelector<HTMLElement>('#task-strip [data-task=toggle]')?.focus();
+    };
+    panel.append(restore);
+  }, true);
+
   function syncModeToggleUi(mode?: string): void {
     if (mode === "ask" || mode === "agent") {
       currentTurnMode = mode;
@@ -2197,6 +2259,12 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const workingChanged = lastSidebarWorking !== working;
     lastSidebarWorking = working;
     if (workingChanged) renderSidebarSessions();
+    const approval = Boolean(chat.model.confirmPending);
+    const process = working ? findActiveProcessBlock() : undefined;
+    const tools = process && isLiveProcessBlock(process) ? getProcessTools(process) : [];
+    const view = beacon.update({ working, approval, tools, replying: chat.model.blocks.at(-1)?.kind === 'assistant-streaming', stopping: working && Boolean(chat.model.cancelRequested),
+      startedAt: chat.model.turnActivityStartedAt });
+    stars.sync(working, approval, view.tool);
     projectState.turnInProgress = working;
     projectEls.goalCard.classList.add("hidden");
     projectEls.goalCard.dataset.goalStatus = deriveProjectGoalViewModel(projectState).status;
@@ -2547,34 +2615,64 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     }, 2000);
   }
 
-  function updateTokenBar(usage: number | undefined, limit: number | undefined): void {
+  function updateTokenBar(
+    usage: number | undefined, limit: number | undefined,
+    details: { compactCount?: number; compactStatus?: string; recallSources?: string[]; compactBackground?: string; compactExperiment?: string } = lastMemoryDetails,
+  ): void {
     // Ignore spurious zero from backend before deferred messages.jsonl is loaded.
-    if (usage === 0 && lastTokenUsage !== undefined && lastTokenUsage > 0) {
-      usage = lastTokenUsage;
-    }
+    if (usage === 0 && lastTokenUsage !== undefined && lastTokenUsage > 0) usage = lastTokenUsage;
     if (usage !== undefined) lastTokenUsage = usage;
     if (limit !== undefined) lastTokenLimit = limit;
-    if (usage === undefined || limit === undefined || limit <= 0) {
+    const detailsWereOpen = tokenBar.querySelector<HTMLDetailsElement>(".unified-memory-details")?.open ?? false;
+    lastMemoryDetails = {
+      compactCount: details.compactCount !== undefined
+        ? (Number.isSafeInteger(details.compactCount) && details.compactCount >= 0 ? details.compactCount : undefined)
+        : lastMemoryDetails.compactCount,
+      compactStatus: details.compactStatus !== undefined
+        ? (typeof details.compactStatus === "string" ? details.compactStatus.trim().slice(0, 500) : undefined)
+        : lastMemoryDetails.compactStatus,
+      recallSources: details.recallSources !== undefined
+        ? (Array.isArray(details.recallSources)
+          ? details.recallSources.filter((item): item is string => typeof item === "string").slice(0, 20).map(item => item.slice(0, 200))
+          : undefined)
+        : lastMemoryDetails.recallSources,
+      compactBackground: details.compactBackground !== undefined
+        ? (typeof details.compactBackground === "string" ? details.compactBackground.trim().slice(0, 500) : undefined)
+        : lastMemoryDetails.compactBackground,
+      compactExperiment: details.compactExperiment !== undefined
+        ? (typeof details.compactExperiment === "string" ? details.compactExperiment.trim().slice(0, 500) : undefined)
+        : lastMemoryDetails.compactExperiment,
+    };
+    const hasUsage = usage !== undefined && limit !== undefined && Number.isFinite(usage) && Number.isFinite(limit) && limit > 0;
+    if (!hasUsage && lastMemoryDetails.compactCount === undefined
+        && !lastMemoryDetails.compactStatus && !lastMemoryDetails.recallSources?.length
+        && !lastMemoryDetails.compactBackground && !lastMemoryDetails.compactExperiment) {
       tokenBar.classList.add("hidden");
       syncComposerMetaVisibility();
       return;
     }
-    const ratio = usage / limit;
-    // Keep the room clean: only surface token warning when context is nearing capacity (≥80%).
-    if (ratio < 0.80) {
-      tokenBar.classList.add("hidden");
-      syncComposerMetaVisibility();
-      return;
-    }
-    tokenBar.classList.remove("hidden");
+    const ratio = hasUsage ? Math.max(0, usage! / limit!) : 0;
     let cls = "unified-token-bar";
     if (ratio >= 0.95) cls += " unified-token-red";
     else if (ratio >= 0.85) cls += " unified-token-yellow";
-    const usageK = Math.round(usage / 1000);
-    const limitK = Math.round(limit / 1000);
     tokenBar.className = cls;
-    tokenBar.textContent = `记忆容量 ${Math.round(ratio * 100)}%（${usageK}k / ${limitK}k）`;
-    tokenBar.title = "当前对话上下文占用较高，可随时新开会话";
+    const usageText = hasUsage
+      ? `上下文 ${Math.round(ratio * 100)}%（${Math.round(usage! / 1000)}k / ${Math.round(limit! / 1000)}k）`
+      : "上下文用量暂不可用";
+    const countText = lastMemoryDetails.compactCount === undefined ? "" : ` · 已压缩 ${lastMemoryDetails.compactCount} 次`;
+    const sourceText = lastMemoryDetails.recallSources?.length
+      ? `<p>记忆来源：${lastMemoryDetails.recallSources.map(source => escapeHtml(source)).join("、")}</p>` : "";
+    const compactText = lastMemoryDetails.compactStatus
+      ? `<p>最近压缩：${escapeHtml(lastMemoryDetails.compactStatus)}</p>` : "";
+    const backgroundText = lastMemoryDetails.compactBackground
+      ? `<p>后台压缩：${escapeHtml(lastMemoryDetails.compactBackground)}</p>` : "";
+    const experimentText = lastMemoryDetails.compactExperiment
+      ? `<p>自动策略实验：${escapeHtml(lastMemoryDetails.compactExperiment)}</p>` : "";
+    const detailsHtml = lastMemoryDetails.compactCount !== undefined || compactText || sourceText || backgroundText || experimentText
+      ? `<details class="unified-memory-details"${detailsWereOpen ? " open" : ""}><summary>记忆详情</summary>${lastMemoryDetails.compactCount !== undefined ? `<p>压缩次数：${lastMemoryDetails.compactCount}</p>` : ""}${compactText}${backgroundText}${experimentText}${sourceText}</details>`
+      : "";
+    tokenBar.innerHTML = `<span class="unified-token-summary">${usageText}${countText}</span>${detailsHtml}`;
+    tokenBar.title = "当前会话上下文占用与记忆处理信息";
     syncComposerMetaVisibility();
   }
 
@@ -3986,7 +4084,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       ? `${currentPartnerName()}动态`
       : runtimeToolOpen
         ? "终端与服务"
-        : ({ document: "文档", projects: "项目", settings: "设置", music: "听歌", "shell-dev": "双车道", chat: "工具" } as Partial<Record<MainFocus, string>>)[focus] ?? "工具";
+        : ({ document: "文档", projects: "项目", settings: "设置", music: "听歌", "shell-dev": "进化空间", chat: "工具" } as Partial<Record<MainFocus, string>>)[focus] ?? "工具";
     toolCloseBtn.textContent = pageToolOpen ? "回到对话" : currentWorkShellOpen ? "收起" : "关闭";
     toolCloseBtn.title = pageToolOpen ? "离开这一页，回到对话" : currentWorkShellOpen ? "收起动态面板" : "关闭";
     // Full-page tools own the stage (完整页面). Chat stays mounted but is not left-split.
@@ -4370,12 +4468,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       shellDevLastOpenOk = Boolean(result?.ok);
       if (result?.ok) {
         clearShellDevSlotPlaceholder();
-        shellDevFeedback(
-          result.message
-            || (result.fallbackToMain
-              ? "已显示主壳开发页（单轨）。请用 start-desktop.bat 重启以拉起 5174 预览轨。"
-              : "内嵌缩略预览已就绪；要看全尺寸请点「独立窗口预览」。"),
-        );
+        if (result.fallbackToMain) shellDevFeedback("实验预览未连接，当前显示的是稳定版。", "error");
         return;
       }
       showShellDevSlotPlaceholder(fallbackPreview, fallbackMain);
@@ -4414,6 +4507,13 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       const el = shellDevEl.querySelector<HTMLElement>(sel);
       if (el) el.textContent = value;
     };
+    const restore = shellDevEl.querySelector<HTMLButtonElement>("[data-shell-dev-restore-snapshot]");
+    if (restore) {
+      restore.hidden = status?.canUndoWorkingSnapshot !== true;
+      restore.textContent = "撤销上次同步（本次运行）";
+    }
+    const history = status?.recentCommits;
+    setText("[data-space-history]", Array.isArray(history) ? history.join("\n") || "暂无独立实验提交" : "未读取到提交记录");
     setText("[data-shell-dev-stable-head]", strip.stableHead);
     setText("[data-shell-dev-sandbox-head]", strip.sandboxHead);
     setText("[data-shell-dev-stable-branch]", strip.stableBranch);
@@ -4431,9 +4531,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     };
     setStatus("[data-shell-dev-stable-status]", strip.stableStatus, strip.stableTone);
     setStatus("[data-shell-dev-sandbox-status]", strip.sandboxStatus, strip.sandboxTone);
-    for (const sel of ["[data-shell-dev-stable-details]", "[data-shell-dev-sandbox-details]"]) {
-      const details = shellDevEl.querySelector<HTMLDetailsElement>(sel);
-      if (details) details.open = strip.openDetails;
+    for (const lane of ["stable", "sandbox"]) {
+      const files = status?.[`${lane}DirtyProduct`];
+      setText(`[data-shell-dev-${lane}-files]`, Array.isArray(files) ? files.join("\n") || "没有未提交的产品文件" : "未读取到清单");
     }
     const hintEl = shellDevEl.querySelector<HTMLElement>("[data-shell-dev-sync-hint]");
     if (hintEl) {
@@ -4484,6 +4584,13 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       const mainUrl = (await api?.getShellDevMainUrl?.()) ?? "http://127.0.0.1:5173/";
       const previewUrl = (await api?.getShellDevPreviewUrl?.()) ?? "http://127.0.0.1:5174/";
       shellDevEl.innerHTML = renderShellDevPanel(mainUrl, previewUrl);
+      renderSpaceProgress();
+      shellDevEl.querySelector("[data-space-chat-review]")?.addEventListener("click", () => {
+        selfEvolutionDetailOpen = true;
+        showNowChat();
+        renderSelfEvolutionShell();
+        selfEvolutionEl.scrollIntoView({ block: "nearest" });
+      });
       syncShellDevEvolutionView();
       void bindSelfEvolutionAutoLaunch(
         shellDevEl.querySelector<HTMLButtonElement>("[data-self-evolution-auto-launch]")!,
@@ -4517,7 +4624,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           shellDevFeedback("正在打开实验会话…", "busy");
           await client.createSandboxSession();
           setPerspective("project", "session");
-          shellDevFeedback("已打开实验会话，还是这条连接。直接说要改什么，助手写实验树，5174 能看到。", "ok");
+          showNowChat(true);
         } catch (error) {
           shellDevFeedback(error instanceof Error ? error.message : String(error), "error");
         }
@@ -4601,10 +4708,11 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         managedReviewButton.addEventListener("click", () => { void managedReview.inspect(); });
       }
       const adoption = createShellDevAdoptionController(window.myAgentDesktop, shellDevFeedback, (busy) => {
-        for (const sel of ["[data-shell-dev-adopt-merge]", "[data-shell-dev-one-click]", "[data-shell-dev-sync-stable]", "[data-shell-dev-refresh-status]"]) {
+        for (const sel of ["[data-shell-dev-restore-snapshot]", "[data-shell-dev-adopt-merge]", "[data-shell-dev-one-click]", "[data-shell-dev-sync-stable]", "[data-shell-dev-refresh-status]"]) {
           shellDevEl.querySelectorAll<HTMLButtonElement>(sel).forEach((button) => { button.disabled = busy; });
         }
       }, (status) => { applyShellDevDualLaneStatus(status); });
+      shellDevEl.querySelector("[data-shell-dev-restore-snapshot]")?.addEventListener("click", () => { void adoption.restore(); });
       shellDevEl.querySelector<HTMLButtonElement>("[data-shell-dev-one-click]")?.addEventListener("click", () => { void adoption.oneClick(); });
       shellDevEl.querySelector<HTMLButtonElement>("[data-shell-dev-adopt-merge]")?.addEventListener("click", () => { void adoption.merge(); });
       shellDevEl.querySelector<HTMLButtonElement>("[data-shell-dev-adopt-status]")?.addEventListener("click", () => { void adoption.inspect(); });
@@ -4614,9 +4722,12 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       shellDevEl.querySelectorAll<HTMLButtonElement>("[data-shell-dev-refresh-status]").forEach((btn) => {
         btn.addEventListener("click", () => {
           void (async () => {
-            shellDevFeedback("正在刷新双车道状态…", "busy");
-            await adoption.refreshStatus();
-            shellDevFeedback("双车道状态已刷新。", "ok");
+            shellDevFeedback("正在刷新进化空间状态…", "busy");
+            try {
+              const state = await adoption.refreshStatus();
+              if (state && state.ok !== false) shellDevFeedback("进化空间状态已刷新。", "ok");
+              else shellDevFeedback("未能读取版本状态。", "error");
+            } catch (error) { shellDevFeedback(String(error), "error"); }
           })();
         });
       });
@@ -5156,8 +5267,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   }
 
   function scrollToToolCall(callId: string): boolean {
-    const entry = Array.from(chatEl.querySelectorAll<HTMLElement>("[data-tool-call]"))
-      .find((node) => node.dataset.toolCall === callId);
+    const entry = Array.from(chatEl.querySelectorAll<HTMLElement>("[data-tool-call],[data-trace-call]"))
+      .find((node) => (node.dataset.toolCall ?? node.dataset.traceCall) === callId);
+    const trace = entry?.closest<HTMLDetailsElement>('details.work-trace');
+    if (trace) trace.open = true;
     if (!entry) return false;
     const delta = activityRevealScrollDelta(chatEl.getBoundingClientRect(), entry.getBoundingClientRect());
     if (delta !== 0) chatEl.scrollTo({ top: chatEl.scrollTop + delta, behavior: scrollBehaviorForMotion(motionQuery.matches) });
@@ -5414,6 +5527,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   }
 
   function tickRunningToolElapsed(): void {
+    beacon.tick();
     const now = Date.now();
     let maxRunningMs = 0;
     let maxLlmWaitMs = 0;
@@ -5657,10 +5771,20 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const rest = blocks.slice(1);
     if (!rest.length && !live) return renderBlocksFlat(blocks);
     const state = petTurnState(summarizePetTurn(rest, live));
+    const tools = rest.filter((b): b is ProcessActivityBlock => b.kind === 'process').flatMap(getProcessTools);
+    const last = tools.at(-1);
+    const failures = tools.filter(t => t.status === 'fail').length;
+    const running = tools.find(t => t.status === 'running');
+    const summary = live && running ? `正在执行 · ${escapeHtml((running.summary || running.tool).slice(0, 64))}`
+      : `${tools.length} 条工具记录${failures ? ` · ${failures} 条失败` : ''}`;
+    const oldTrace = last && chatEl.querySelector<HTMLDetailsElement>(`details[data-trace="${CSS.escape(tools[0].callId)}"]`);
+    const expanded = oldTrace && oldTrace.dataset.live === String(live) ? oldTrace.open : live;
+    const timeline = last ? `<details class="work-trace" data-live="${live}" data-trace="${escapeHtml(tools[0].callId)}"${expanded ? ' open' : ''}>
+      <summary>${summary}</summary>${renderWorkTimeline(tools)}<button type="button" data-work-history>查看完整工作记录</button></details>` : '';
     const content = rest.length
       ? renderBlocksFlat(rest)
       : '<div class="unified-pet-waiting" aria-hidden="true"><span></span><span></span><span></span></div>';
-    return `${renderBlocksFlat(blocks.slice(0, 1))}<div class="unified-pet-row${settled ? " is-settled" : ""}" data-pet-state="${state}">${renderPetAvatarHtml(state, settled)}<div class="unified-pet-content">${renderPetNameHtml(state)}${content}</div></div>`;
+    return `${renderBlocksFlat(blocks.slice(0, 1))}<div class="unified-pet-row${settled ? " is-settled" : ""}" data-pet-state="${state}">${renderPetAvatarHtml(state, settled)}<div class="unified-pet-content">${renderPetNameHtml(state)}${timeline}${content}</div></div>`;
   }
 
   /** Only the live turn (or the latest turn for 2.5s after completion) keeps animating; older turns settle on static frame. */
@@ -6790,6 +6914,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     if (!chat.addWorkInstructionRequest(text, requestId, sessionId, workRunId)) return;
     try {
       client.sendMessage(text, undefined, { requestId, sessionId, turnMode: currentTurnMode });
+      stars.send();
     } catch (err) {
       chat.handleEvent({ type: "work.instruction.state", request_id: requestId, run_id: workRunId,
         session_id: sessionId, state: "undelivered", reason: err instanceof Error ? err.message : "send_failed" });
@@ -6816,6 +6941,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const text = input.value.trim();
     const attachmentIds = fileDrop.getAttachments().map((item) => item.id);
     composerWire.sendCurrentMessage();
+    if ((text || attachmentIds.length) && !input.value) stars.send();
     if (perspective === "night") bounceLatestUserTurn();
   }
 
@@ -8345,7 +8471,10 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         break;
 
       case "session.memory":
-        updateTokenBar(event.token_usage, event.token_limit);
+        updateTokenBar(event.token_usage, event.token_limit, {
+          compactCount: event.compact_count, compactStatus: event.compact_status, recallSources: event.recall_sources,
+          compactBackground: event.compact_background, compactExperiment: event.compact_experiment,
+        });
         break;
 
       case "user-memory.state": {
@@ -9633,6 +9762,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
 
       case "turn.end":
         if (!chat.handleEvent(event)) break;
+        stars.finish(chat.model.executionFinishReason || event.finish_reason || "");
         scheduleExternalHandoffPendingRefresh(chat.model.sessionId);
         clearProjectWorkerProgressStatus();
         showWorkspaceBatch(workspaceBatch, null, escapeHtml);
@@ -9793,6 +9923,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
 
   return () => {
     destroyed = true;
+    beacon.dispose();
+    stars.dispose();
     unbindChatAppearance();
     clearProjectWorkerProgressStatus();
     if (cancelledStatusTimer !== null) window.clearTimeout(cancelledStatusTimer);

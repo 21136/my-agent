@@ -1,0 +1,104 @@
+.unified-shell .unified-main:has(> .star-scene) { isolation: isolate; }
+.star-scene {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: -1;
+  color: white; contain: strict;
+}
+.star-scene:empty { display: none; }
+.star-scene > * { position: absolute; }
+.star-scene b { font: 18px/1 serif; text-shadow: 0 0 5px #9260ff, 0 0 12px #66edff; }
+.star-scene i {
+  display: block; flex: none; border-radius: 50%;
+  background: currentColor; box-shadow: 0 0 9px 2px color-mix(in srgb, currentColor 56%, transparent);
+}
+.star-scene .spark {
+  width: 4px; height: 4px;
+  animation: lake-float var(--speed) ease-in-out infinite alternate;
+}
+.star-scene .spark--large {
+  width: 11px; height: 11px; border-radius: 0;
+  clip-path: polygon(50% 0,62% 39%,100% 50%,62% 61%,50% 100%,38% 61%,0 50%,38% 39%);
+  animation: lake-blink var(--speed) ease-in-out infinite;
+}
+.star-scene .petal {
+  width: 13px; height: 8px; border-radius: 95% 8% 85% 15%;
+  background: linear-gradient(140deg, #fff8 2%, #fff 24%, #ffc1e0 86%);
+  box-shadow: 0 1px 7px color-mix(in srgb, #f28dbc 30%, transparent);
+  animation: lake-petal-curve var(--speed) cubic-bezier(.37,.04,.63,.96) infinite;
+  transform-origin: 48% 55%;
+}
+.star-scene .glint {
+  width: 34px; height: 2px; border-radius: 999px;
+  background: linear-gradient(90deg, transparent, currentColor 24%, white, currentColor 76%, transparent);
+  animation: lake-glint var(--speed) ease-in-out infinite;
+}
+.star-scene .star-depth-far {
+  z-index: 0; opacity: .3; filter: blur(.55px);
+}
+.star-scene .star-depth-far.spark { width: 2px; height: 2px; }
+.star-scene .star-depth-far.spark--large { width: 6px; height: 6px; }
+.star-scene .star-depth-far.petal { width: 8px; height: 5px; }
+.star-scene .star-depth-mid { z-index: 1; opacity: .64; filter: blur(.18px); }
+.star-scene .star-depth-near { z-index: 2; opacity: .88; filter: drop-shadow(0 2px 4px #4a2b7750); }
+.star-scene .star-depth-near.petal { width: 17px; height: 10px; }
+html[data-theme="light"] .star-scene { color: #fff8e9; }
+html[data-theme="light"] .star-scene .petal {
+  background: linear-gradient(140deg, #fff 12%, #ffe4ef 62%, #eeb1d0);
+}
+html[data-theme="light"] .star-scene .spark { box-shadow: 0 0 8px 2px #ffe7b777; }
+html[data-theme="dark"] .star-scene { color: #dceaff; }
+html[data-theme="dark"] .star-scene .petal {
+  background: linear-gradient(140deg, #fffdf0 8%, #d9d4ff 53%, #9bd9ff);
+  box-shadow: 0 0 8px 2px #b8d8ff55, 0 0 18px 4px #9d8bff22;
+}
+html[data-theme="dark"] .star-scene .spark { box-shadow: 0 0 8px 2px #c9d9ff77; }
+html[data-theme="dark"] .star-scene::before {
+  content: ""; position: absolute; z-index: 0; top: 4%; right: 25%; width: 200px; height: 2px;
+  background: linear-gradient(90deg, #f5f8ff, transparent); transform-origin: left; animation: lake-meteor 19s infinite;
+}
+.unified-shell:not([data-star-state="idle"])[data-star-state] .star-scene:not(:empty)::after {
+  content: ""; position: absolute; z-index: 1; left: 84%; top: 51%; width: clamp(108px, 15vw, 270px); aspect-ratio: 1; translate: -50% -50%;
+  border: 2px dashed currentColor; border-radius: 50%; color: #ddceff; outline: 1px solid currentColor; outline-offset: 8px;
+  box-shadow: inset 0 0 25px #9b72ff80, 0 0 19px #58dfff90; animation: lake-orbit 16s linear infinite;
+}
+[data-star-state="coding"] .star-scene { --orbit: #78ffff; }
+[data-star-state="approval"] .star-scene { --orbit: #ffdc71; }
+[data-star-state="error"] .star-scene { --orbit: #ff667e; }
+[data-star-state="done"] .star-scene { --orbit: #fffac6; }
+.unified-shell:is([data-star-state="approval"],[data-star-state="done"],[data-star-state="error"],[data-star-state="coding"]) .star-scene:not(:empty)::after {
+  color: var(--orbit); border-style: double; border-width: 5px; box-shadow: 0 0 22px currentColor; animation: lake-pulse 1.6s ease-in-out infinite;
+}
+.unified-shell[data-star-state="coding"][data-star-tool] .star-scene:not(:empty)::after { border-style: dotted; animation: lake-orbit 6s linear infinite; }
+.unified-shell[data-star-state="coding"][data-star-tool="search"] .star-scene:not(:empty)::after { animation: lake-pulse 1.8s infinite; }
+.unified-shell[data-star-state="coding"][data-star-tool="read"] .star-scene:not(:empty)::after { border-radius: 50%; scale: 1 .38; rotate: -24deg; }
+.unified-shell[data-star-state="coding"][data-star-tool="dispatch"] .star-scene:not(:empty)::after { scale: 1 .45; outline-offset: 20px; }
+.unified-shell[data-star-state="coding"][data-star-tool="evolve"] .star-scene:not(:empty)::after { animation: lake-pulse 2s infinite reverse; color: #ffaaff; }
+@keyframes lake-petal-curve {
+  0% { transform: translate3d(0, -2vh, 0) rotate(0deg) scale(var(--depth-scale)); }
+  18% { transform: translate3d(var(--sway-a), 17vh, 0) rotate(var(--spin-1)) scale(var(--depth-scale)); }
+  43% { transform: translate3d(var(--sway-b), 43vh, 0) rotate(var(--spin-2)) scale(var(--depth-scale)); }
+  68% { transform: translate3d(var(--sway-c), 69vh, 0) rotate(var(--spin-3)) scale(var(--depth-scale)); }
+  100% { transform: translate3d(var(--drift-x), 108vh, 0) rotate(var(--spin)) scale(var(--depth-scale)); }
+}
+@keyframes lake-float {
+  0% { opacity: .32; transform: translate3d(0, 0, 0) scale(var(--depth-scale)); }
+  50% { opacity: .92; transform: translate3d(var(--sway-a), -2.5vh, 0) scale(calc(var(--depth-scale) * 1.12)); }
+  100% { opacity: .46; transform: translate3d(var(--sway-b), 1.8vh, 0) scale(var(--depth-scale)); }
+}
+@keyframes lake-blink {
+  0%,100% { opacity: .14; transform: scale(calc(var(--depth-scale) * .35)) rotate(0); }
+  48% { opacity: 1; transform: scale(calc(var(--depth-scale) * 1.18)) rotate(30deg); }
+}
+@keyframes lake-glint {
+  0%,100% { opacity: .12; transform: translate3d(0,0,0) rotate(-18deg) scaleX(.45); }
+  45% { opacity: .85; transform: translate3d(var(--sway-a),-1.5vh,0) rotate(-18deg) scaleX(1); }
+}
+@keyframes lake-meteor {
+  0%,87% { opacity: 0; transform: rotate(-25deg); }
+  88% { opacity: 1; }
+  94%,100% { opacity: 0; transform: rotate(-25deg) translateX(-52vw); }
+}
+@keyframes lake-pulse { from { transform: scale(.6); opacity: 0; } 35% { opacity: .9; } to { transform: scale(1.3); opacity: 0; } }
+@keyframes lake-orbit { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .star-scene .petal, .star-scene .spark, .star-scene .glint, .star-scene::before, .star-scene::after { animation-duration: 0s !important; }
+}

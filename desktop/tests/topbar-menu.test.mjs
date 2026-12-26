@@ -7,7 +7,7 @@ const cssPath = new URL("../src/shells/unified/topbar-menu.css", import.meta.url
 const index = readFileSync(new URL("../src/shells/unified/index.ts", import.meta.url), "utf8");
 
  test("topbar keeps direct destinations and groups daily restart under more", () => {
-  for (const [id, label] of [["docs", "文档"], ["music", "听歌"], ["shell-dev", "双车道"], ["settings", "设置"]]) {
+  for (const [id, label] of [["docs", "文档"], ["music", "听歌"], ["shell-dev", "进化空间"], ["settings", "设置"]]) {
     assert.ok(topbar.includes(`["${id}", "${label}"]`));
   }
   assert.doesNotMatch(topbar, /<details class="unified-topbar-menu"/);
