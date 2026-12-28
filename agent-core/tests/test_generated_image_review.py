@@ -120,7 +120,16 @@ class GeneratedImageReviewTests(unittest.TestCase):
                     pass
                 def chat(self, messages, **_kwargs):
                     self.calls.append(messages)
-                    if len(self.calls) == 1:
+                    names = {t["function"]["name"] for t in _kwargs.get("tools") or ()}
+                    if len(self.calls) == 1 and "load_tools" in names:
+                        return LLMResponse(model="0x567-pro", content=None, tool_calls=[{
+                            "id": "load-image", "type": "function", "function": {
+                                "name": "load_tools", "arguments": '{"names":["generate_image"]}'
+                            }
+                        }], finish_reason="tool_calls", usage=None, raw={})
+                    if not getattr(self, "generated", False):
+                        assert "generate_image" in names
+                        self.generated = True
                         return LLMResponse(model="0x567-pro", content=None, tool_calls=[{
                             "id": "gen-1", "type": "function", "function": {
                                 "name": "generate_image", "arguments": '{"prompt":"a blue bird"}'
@@ -135,8 +144,8 @@ class GeneratedImageReviewTests(unittest.TestCase):
             with patch("turn_intent.should_spawn_explore_for_turn", return_value=False):
                 result = agent.run_turn("Please generate a blue bird")
             self.assertEqual(result.assistant_text, "I can see a blue bird with a yellow beak.")
-            self.assertEqual(len(llm.calls), 2)
-            multimodal = [m for m in llm.calls[1] if m.get("role") == "user" and isinstance(m.get("content"), list)
+            self.assertEqual(len(llm.calls), 2 + int(any(m.get("tool_call_id") == "load-image" for m in llm.calls[-1])))
+            multimodal = [m for m in llm.calls[-1] if m.get("role") == "user" and isinstance(m.get("content"), list)
                           and any(isinstance(block, dict) and block.get("type") == "image_url" for block in m["content"])]
             self.assertEqual(len(multimodal), 1)
             image_block = next(block for block in multimodal[0]["content"] if block.get("type") == "image_url")

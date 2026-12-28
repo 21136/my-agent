@@ -6,6 +6,8 @@
 - **文档入口**：[文档导航](docs/README.md)；按需阅读，不以旧计划或历史任务表判断当前能力。
 - **产品范围**：[PRODUCTION-PROJECT-MVP](docs/PRODUCTION-PROJECT-MVP.md)。
 
+普通「动手」对话默认使用 [Thin Harness](docs/AGENT-HARNESS.md)，可通过 `MY_AGENT_HARNESS=classic` 回退。
+
 ## 当前入口
 
 | 入口 | 用途 |

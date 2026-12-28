@@ -2194,6 +2194,8 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                 logging.getLogger(__name__).warning('tool experience unavailable')
         tools_payload: list[dict[str, Any]] | None = tools if tools else None
         authorized_tools_payload = tools_payload
+        from deferred_tools import DeferredTools, LOADER, MEDIA
+        deferred = DeferredTools() if self.session.thin_harness and evolution_chat is None else None
         # Keep timeout recovery limited to the two builtins that perform read-only network requests.
         recovery_network_read_tools = {"fetch_url", "web_search"}
         recovery_read_tools = {
@@ -2770,6 +2772,7 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                         from llm_client import StreamHandlers
                         reply_stream = StreamHandlers(on_content_delta=buffered.append,
                                                       on_reasoning_delta=reply_stream.on_reasoning_delta)
+                    offered_tools = deferred.project(tools_payload) if deferred else tools_payload
                     response = self.llm.chat(
                         build_chat_messages(
                             working,
@@ -2779,7 +2782,7 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                             vendor=vendor,
                         ),
                         model=model,
-                        tools=tools_payload,
+                        tools=offered_tools,
                         temperature=MAIN_LOOP_TEMPERATURE,
                         reasoning_effort=self.session.meta.reasoning_effort,
                         stream=reply_stream,
@@ -3012,6 +3015,13 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                 final_text = self._normalize_assistant_delivery((response.content or "").strip())
                 if (
                     final_text and recoverable_tool_failure_seen and not recovery_nudge_used
+                    # A failed local lookup already reached the model as tool output.
+                    # Retain recovery for network failures and every uncertain mutation.
+                    and not (self.session.thin_harness and not recovery_failure_has_uncertain_side_effects
+                             and recoverable_failure_records and all(
+                                 name in {"read_file", "list_dir", "grep", "glob_file_search", "codebase_search"}
+                                 for name, _, _ in recoverable_failure_records.values()
+                             ))
                     and tools_payload and round_index + 1 < max_rounds
                     and not self.cancel_event.is_set()
                     and not getattr(self.executor.session, "segment_failure_budget_hit", False)
@@ -3286,11 +3296,10 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
             # A skill body is only visible on the next model request. Reject the
             # entire mixed batch, including calls before the loader, so none can
             # execute under stale instructions. Pair every call with a tool result.
-            if len(response.tool_calls) > 1 and any(
-                isinstance(call, dict) and isinstance(call.get("function"), dict)
-                and call["function"].get("name") == "load_workflow_skill"
-                for call in response.tool_calls
-            ):
+            loader_name = next((call["function"]["name"] for call in response.tool_calls
+                                if isinstance(call, dict) and isinstance(call.get("function"), dict)
+                                and call["function"].get("name") in ("load_workflow_skill", LOADER)), None)
+            if len(response.tool_calls) > 1 and loader_name:
                 for call in response.tool_calls:
                     function = call.get("function") if isinstance(call, dict) else None
                     name = function.get("name", "") if isinstance(function, dict) else ""
@@ -3299,7 +3308,7 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                         "tool_call_id": call.get("id", "") if isinstance(call, dict) else "",
                         "content": to_json(tool_fail(
                             name, ToolErrorCode.VALIDATION_ERROR,
-                            "load_workflow_skill 必须单独调用；本批次未执行任何工具。请单独加载后根据新上下文重新决定其他调用。",
+                            f"{loader_name} 必须单独调用；本批次未执行任何工具。请单独加载后根据新上下文重新决定其他调用。",
                         )),
                     })
                 if self.cancel_event.is_set():
@@ -3334,7 +3343,18 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                     recovery_call_key = json.dumps(
                         [tool_name, arguments], ensure_ascii=False, sort_keys=True, default=str,
                     )
-                    if (recovery_nudge_used
+                    if tool_name == LOADER:
+                        if deferred is None or recovery_read_only_lock:
+                            result = tool_fail(tool_name, ToolErrorCode.PERMISSION_DENIED, "当前不能加载工具。")
+                        else:
+                            result = deferred.load(arguments, offered_tools)
+                    elif deferred and not any(
+                            item["function"]["name"] == tool_name for item in offered_tools or ()):
+                        result = tool_fail(tool_name, ToolErrorCode.PERMISSION_DENIED,
+                                           "未执行：工具未提供。" + (
+                                               "先单独调用 load_tools 加载可用的媒体工具。" if tool_name in MEDIA else ""
+                                           ))
+                    elif (recovery_nudge_used
                             and tool_name not in originally_authorized_tool_names):
                         result = tool_fail(
                             tool_name, ToolErrorCode.PERMISSION_DENIED,
@@ -3709,7 +3729,7 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                             word in error_message for word in ("cancelled", "canceled", "timed out", "timeout")
                         )
                     )
-                    if (tool_name != "self_evolution_start"
+                    if (tool_name not in ("self_evolution_start", LOADER)
                             and (failure_code not in blocked_recovery_codes or is_read_only_network_timeout)
                             and not is_interrupt_failure
                             and not failure_details.get("guard_type") == "exec_circuit"
@@ -5315,6 +5335,8 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
         finally:
             self._summary_pressure_input = None
             self._check_summary_after_turn = False
+            owner.thin_harness = False
+            owner.turn_guidance = ""
             self._active_current_dialogue_recall_context = None
             self._clear_skill_turn()
 
@@ -5479,6 +5501,15 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
         from turn_intent import resolve_ordinary_work_intent
         from session import is_terminal_harness
         terminal = is_terminal_harness(self.session.meta)
+        # Presentation and loop policy only. The executor still owns authorization.
+        thin = (
+            os.environ.get("MY_AGENT_HARNESS", "thin").strip().lower() == "thin"
+            and not terminal and self.session.meta.turn_mode == "agent"
+            and not self.session.meta.evolution_id and not self.session.meta.write_scope_root
+            and not self.executor.session.evolution_id and not self.executor.session.write_scope_root
+            and self.session is user_message_session
+        )
+        self.session.thin_harness = thin
         ordinary_work_intent = resolve_ordinary_work_intent(
             user_text,
             intent,
@@ -5509,7 +5540,7 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
         from project_mode import should_treat_ordinary_direct_implement
 
         if (
-            intent == "requirements"
+            not thin and intent == "requirements"
             and should_treat_ordinary_direct_implement(
                 self.session, user_text, turn_intent=intent
             )
@@ -5553,7 +5584,7 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
             should_treat_ordinary_direct_implement,
         )
 
-        if not terminal and should_treat_ordinary_direct_implement(
+        if not thin and not terminal and should_treat_ordinary_direct_implement(
             self.session, user_text, turn_intent=intent
         ):
             direct_implement = True
@@ -5573,7 +5604,7 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                 intent = "execute"
                 self.session.turn_intent = intent
             force_skip_plan_spawn = True
-        elif not terminal and should_skip_ordinary_plan_spawn(
+        elif not thin and not terminal and should_skip_ordinary_plan_spawn(
             self.session, user_text, turn_intent=intent
         ):
             self.session.skip_ordinary_plan_spawn = True
@@ -5692,7 +5723,10 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                 "如果用户要修的问题已经修好，读取相关源码确认后，优先用 verify_related_changes 验证，不用等另一句‘去测试’。"
                 "不要为了一项修复启动全套测试，也不要从聊天文字猜出测试结果。"
             )
-            self.session.subagent_overlay = "\n\n".join(filter(None, (self.session.subagent_overlay, verification_instruction)))
+            if thin:
+                self.session.turn_guidance = "[验证] 改源码后宿主会定向回归；已有修复可用 verify_related_changes 核验。仅按实际结果报告。"
+            else:
+                self.session.subagent_overlay = "\n\n".join(filter(None, (self.session.subagent_overlay, verification_instruction)))
 
             tools.append(VERIFY_RELATED_CHANGES_TOOL)
 
@@ -5728,7 +5762,7 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                 tools=[],
                 model=model,
                 segment_start_index=segment_start_index,
-                qa_soft_reminder=True,
+                qa_soft_reminder=not thin,
             )
             return self._finish_short_tool_loop(
                 loop_result=loop_result,
@@ -5745,7 +5779,7 @@ class Agent(ProjectWorkerDispatch, WorkQueryHandlers):
                 subagent_tool_rounds=subagent_tool_rounds,
                 tools=tools,
                 model=model,
-                qa_soft_reminder=(intent == "qa"),
+                qa_soft_reminder=(not thin and intent == "qa"),
             )
 
         loop_max = self._resolve_parent_loop_max("qa" if intent == "recall" else intent)

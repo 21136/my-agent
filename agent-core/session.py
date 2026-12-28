@@ -457,6 +457,9 @@ class Session:
     last_review_verdict: str | None = field(default=None, compare=False, repr=False)
     last_review_blockers_count: int = field(default=0, compare=False, repr=False)
     turn_intent: str | None = field(default=None, compare=False, repr=False)
+    # Runtime only. Never inferred from model text or persisted session metadata.
+    thin_harness: bool = field(default=False, init=False, compare=False, repr=False)
+    turn_guidance: str = field(default="", init=False, compare=False, repr=False)
     # Ordinary work intent/task scope are request-local and never serialized.
     next_work_intent: str | None = field(default=None, compare=False, repr=False)
     next_task_scope: str | None = field(default=None, compare=False, repr=False)

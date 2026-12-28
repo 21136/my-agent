@@ -178,6 +178,12 @@ class UnderstandVideoAgentIntegrationTests(unittest.TestCase):
                 pass
             def chat(self, messages, **_kwargs):
                 self.calls.append(messages)
+                names = {t["function"]["name"] for t in _kwargs.get("tools") or ()}
+                if len(self.calls) == 1 and "load_tools" in names:
+                    return LLMResponse(model="mock", content=None, tool_calls=[{
+                        "id": "load-video", "type": "function",
+                        "function": {"name": "load_tools", "arguments": '{"names":["understand_video"]}'},
+                    }], finish_reason="tool_calls", usage=None, raw={})
                 return self.responses.pop(0)
 
         llm = ScriptedLLM()
@@ -190,7 +196,7 @@ class UnderstandVideoAgentIntegrationTests(unittest.TestCase):
             outcome = agent.run_turn("\u5206\u6790\u8fd9\u4e2a\u89c6\u9891", spawn_explore=False)
 
         self.assertIn("\u90e8\u5206", outcome.assistant_text)
-        tool_rows = [row for row in llm.calls[1] if row.get("role") == "tool"]
+        tool_rows = [row for row in llm.calls[-1] if row.get("tool_call_id") == "video-partial"]
         self.assertEqual(len(tool_rows), 1)
         model_result = json.loads(tool_rows[0]["content"])
         self.assertEqual(model_result["data"]["status"], "partial")

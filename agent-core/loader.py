@@ -571,7 +571,7 @@ def format_session_overlay(session: Session, *, effective_model: str | None = No
         f"goal: {goal}",
         f"llm_model: {effective_model}",
         f"turn_mode: {session.meta.turn_mode}",
-        f"turn_intent: {intent}",
+        f"turn_intent: {intent}" if not session.thin_harness else f"操作范围上限（不代表用户授权）: {getattr(session, '_ordinary_work_intent', 'read_only')}",
         f"subagent: {subagent}",
         f"self_change_transaction: {getattr(session, '_self_change_transaction_id', '') or '(none)'}",
         f"ci_repair: {_format_ci_repair_overlay(session)}",
@@ -635,10 +635,9 @@ def format_turn_discipline_overlay(session: Session) -> str | None:
             "tool_budget: terminal — no segment cap pause; auto-continue within total cap (TM-16).",
         ]
     else:
-        lines = [
-            "[轮次纪律 · turn]",
-            "根据本轮请求区分讨论与执行。复用已核实的结果，按实际任务选工具。",
-        ]
+        lines = ["[轮次纪律 · turn]"]
+        if not session.thin_harness:
+            lines.append("根据本轮请求区分讨论与执行。复用已核实的结果，按实际任务选工具。")
         if session.meta.turn_mode == "ask":
             short_max = os.environ.get("PARENT_SHORT_MAX", "5")
             lines.append(
@@ -700,6 +699,8 @@ def format_turn_discipline_overlay(session: Session) -> str | None:
                 lines.append(
                     "subagent: used — 已注入 explore 摘要；父循环勿对「已读」路径再 read/grep（除非摘要 truncated）。"
                 )
+    elif session.thin_harness:
+        lines.append("依据当前请求和上下文自主选择直接回答、调用工具或委派。仅在授权范围内行动。")
     elif session.turn_intent == "recall":
         lines.append(
             "turn_intent: recall — 根据上文直接回顾；父循环不调工具（T-905）。"
@@ -716,6 +717,8 @@ def format_turn_discipline_overlay(session: Session) -> str | None:
         )
     else:
         lines.append("subagent: none — 深调研可建议用户 `探索 …`。")
+    if session.thin_harness and session.turn_guidance:
+        lines.append(session.turn_guidance)
     git_line = getattr(session, "git_review_discipline", "") or ""
     if isinstance(git_line, str) and git_line.strip():
         lines.append(git_line.strip())
@@ -1442,7 +1445,10 @@ def build_system_prompt(
     else:
         if reference:
             sections.append(("tool_reference", reference))
-        sections.append(("builtin_summary", format_builtin_summary()))
+        sections.append(("builtin_summary", (
+            "以本轮实际提供的工具及参数为准。顶层工具直接调用，其他已授权扩展通过 run_evolved 调用。"
+            if session.thin_harness and include_overlay else format_builtin_summary()
+        )))
 
     if include_overlay:
         sections.append(("session", format_session_overlay(session, effective_model=effective_model)))
