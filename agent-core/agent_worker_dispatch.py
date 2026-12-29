@@ -63,7 +63,7 @@ class ProjectWorkerDispatch:
         self._project_worker_work_record_used = False
         self._project_worker_work_record_result = None
         self._project_worker_verification_result = None
-        from work_record_settlement import BoundExecution
+        from record_flow.work_record_settlement import BoundExecution
         live = self._project_worker_live_binding
         # Handle new 4-tuple format (run_id, turn_epoch, check, expires_at) or old 3-tuple
         live_run_id, live_turn_epoch = live[:2] if live is not None else (None, None)
@@ -191,7 +191,7 @@ class ProjectWorkerDispatch:
                 self._multi_project_batch_records.append(multi_project_batch)
                 self._multi_project_batch_requested = True
         if not requests:
-            from project_worker_independent import run_independent_write_from_host
+            from project_workers.project_worker_independent import run_independent_write_from_host
             result = run_independent_write_from_host(
                 self.executor,
                 worker_host=host,
@@ -235,8 +235,8 @@ class ProjectWorkerDispatch:
             store, execution = record_context
             request = requests[0]
             try:
-                from project_worker_work_record_settlement import ProjectWorkerWorkRecordBinding
-                from work_record_settlement import BoundExecution
+                from project_workers.project_worker_work_record_settlement import ProjectWorkerWorkRecordBinding
+                from record_flow.work_record_settlement import BoundExecution
                 if (type(execution) is not BoundExecution
                         or execution.session_id != self.session.conversation_id
                         or execution.run_id != run_id
@@ -565,7 +565,7 @@ class ProjectWorkerDispatch:
                     # source stores. This is identity/priority metadata only; worker task
                     # text and both target lists remain the explicit tool arguments.
                     try:
-                        from work_records_schedule_preview import build_schedule_preview, pick_distinct_project_schedule_batch
+                        from record_flow.work_records_schedule_preview import build_schedule_preview, pick_distinct_project_schedule_batch
                         schedule_groups = []
                         for project_id, source in authorized_sources.items():
                             source.store.validate_scope()
@@ -914,7 +914,7 @@ class ProjectWorkerDispatch:
         independent_pool = None
         independent_future = None
         if independent_spec is not None:
-            from project_worker_independent import run_independent_write_from_host
+            from project_workers.project_worker_independent import run_independent_write_from_host
             independent_pool = self._worker_pool(max_workers=1, thread_name_prefix="agent-independent-write")
             independent_future = independent_pool.submit(
                 run_independent_write_from_host,
@@ -1349,7 +1349,7 @@ class ProjectWorkerDispatch:
         else:
             independent_error = None
         if worker_record_binding is not None:
-            from project_worker_work_record_settlement import project_worker_outcome_matches_binding
+            from project_workers.project_worker_work_record_settlement import project_worker_outcome_matches_binding
             if len(outcomes) == 1 and project_worker_outcome_matches_binding(worker_record_binding, outcomes[0]):
                 self._project_worker_work_record_result = (worker_record_binding, outcomes[0])
                 if requested_tests and callable(self.project_worker_verification_fn):
@@ -1475,10 +1475,10 @@ class ProjectWorkerDispatch:
                                     cross_capability, source_authorization=authorized_sources[claim_request.project_id],
                                 )
                         else:
-                            from project_worker_work_record_settlement import (
+                            from project_workers.project_worker_work_record_settlement import (
                                 ProjectWorkerWorkRecordBinding, settle_project_worker_work_record,
                             )
-                            from work_record_settlement import BoundExecution
+                            from record_flow.work_record_settlement import BoundExecution
                             settlement = settle_project_worker_work_record(
                                 source_store,
                                 ProjectWorkerWorkRecordBinding(
@@ -1636,7 +1636,7 @@ class ProjectWorkerDispatch:
                 scope_error_available, scope_error_detail = False, None
             record_binding_status = "not_linked"
             if worker_record_binding is not None:
-                from project_worker_work_record_settlement import project_worker_outcome_matches_binding
+                from project_workers.project_worker_work_record_settlement import project_worker_outcome_matches_binding
                 record_binding_status = (
                     "confirmed" if len(outcomes) == 1
                     and project_worker_outcome_matches_binding(worker_record_binding, outcome)

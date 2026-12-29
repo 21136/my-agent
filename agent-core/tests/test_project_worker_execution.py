@@ -412,7 +412,7 @@ if __name__ == "__main__":
 class ProjectWorkerReadRetryTests(unittest.TestCase):
     def _read(self, paths, reader, cancel_event=None):
         import project_worker_execution as execution
-        from project_worker_read import ProjectReadTransientError
+        from project_workers.project_worker_read import ProjectReadTransientError
         root = Path(tempfile.mkdtemp()) / "worker-a"
         root.mkdir()
         (root / "README.md").write_text("source", encoding="utf-8")
@@ -442,7 +442,7 @@ class ProjectWorkerReadRetryTests(unittest.TestCase):
         return result, scoped, ProjectReadTransientError
 
     def test_read_snapshot_retries_only_typed_transient_and_records_content_free_attempts(self):
-        from project_worker_read import ProjectReadTransientError
+        from project_workers.project_worker_read import ProjectReadTransientError
         with temporary_agent_paths() as paths:
             calls = []
             class Reader:
@@ -474,7 +474,7 @@ class ProjectWorkerReadRetryTests(unittest.TestCase):
 
     def test_read_snapshot_stops_at_six_attempts_and_cancel_before_retry(self):
         from project_worker_execution import ProjectWorkerCancelled
-        from project_worker_read import ProjectReadTransientError
+        from project_workers.project_worker_read import ProjectReadTransientError
         with temporary_agent_paths() as paths:
             calls = []
             class AlwaysTransient:
@@ -506,7 +506,7 @@ class ProjectWorkerReadRetryTests(unittest.TestCase):
 
     def test_retry_uses_short_cancellable_backoff_before_next_read(self):
         from project_worker_execution import ProjectWorkerCancelled
-        from project_worker_read import ProjectReadTransientError
+        from project_workers.project_worker_read import ProjectReadTransientError
         with temporary_agent_paths() as paths:
             calls = []
             class CancelDuringWait(threading.Event):

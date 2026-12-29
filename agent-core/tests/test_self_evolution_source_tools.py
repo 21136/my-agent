@@ -318,3 +318,16 @@ def test_protected_control_source_remains_readable_but_not_editable(repos):
         assert read["status"] == "ok" and read["content"].replace("\r\n", "\n") == "VALUE = 1\n"
         assert edit["status"] == "rejected"
         assert target.read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+def test_fragment_reports_crlf_mismatch_without_writing(repos):
+    stable, sandbox = repos
+    path = 'agent-core/existing.py'
+    data = b'first\r\nsecond\r\n'
+    (sandbox / path).write_bytes(data)
+    result = invoke(stable, 'edit_experiment_source', {
+        'action': 'replace_fragment', 'path': path, 'expected_sha256': hashlib.sha256(data).hexdigest(),
+        'old_fragment': 'first\nsecond', 'replacement': 'new',
+    })
+    assert result['status'] == 'rejected' and 'CRLF' in result['error']
+    assert (sandbox / path).read_bytes() == data

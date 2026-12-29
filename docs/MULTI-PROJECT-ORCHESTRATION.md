@@ -26,7 +26,7 @@
 ### 已有实现（以源码为准）
 
 - 主 Agent 通过 `run_project_workers` 派发显式列出的项目任务；工具参数要求项目 ID、任务和读写路径，不从侧栏当前项目推断派工目标（`agent-core/agent.py`、`agent-core/agent_worker_dispatch.py`）。
-- `ProjectWorkerHost` 接受登记的内部项目，以及经过 `external_project` 显式接入、绑定校验通过的外部项目；worker 使用绑定的规范根路径而非任意前端路径，并对项目根和目标做身份/范围校验（`agent-core/project_worker_host.py`、`project_worker_execution.py`、`project_worker_model_loop.py`）。接入目录不自动授权；只支持 registry 中绑定有效的目录，不等于任意路径沙箱或任意命令隔离。绑定/根身份在确认后变化时 fail closed。
+- `ProjectWorkerHost` 接受登记的内部项目，以及经过 `external_project` 显式接入、绑定校验通过的外部项目；worker 使用绑定的规范根路径而非任意前端路径，并对项目根和目标做身份/范围校验（`agent-core/project_worker_host.py`、`project_worker_execution.py`、`agent-core/project_workers/project_worker_model_loop.py`）。接入目录不自动授权；只支持 registry 中绑定有效的目录，不等于任意路径沙箱或任意命令隔离。绑定/根身份在确认后变化时 fail closed。
 - 批次支持最多 25 个任务排队，同一项目不重叠执行，最多两个 worker 同时运行；同一项目的后续任务等待空位（`project_worker_host.py`）。
 - 有批次范围授权、精确模型外发确认、文件写入确认、取消与身份校验；运行结果和验证状态分开记录。worker 返回不等于验收通过，派工结果的 `acceptance_status` 初始为 `not_run`。
 - 桌面端有确认预览和按会话/运行绑定的短时 worker 进度快照；“当前工作”概况现可对当前 Session 的非运行事项写入队列/等待确认/停止/继续准备控制、依赖元数据、优先级，并展示有限历史尝试。运行中的事项不由概况按钮假称停止，需走执行 host 的 Stop。
@@ -224,7 +224,7 @@ un_turn | 唯一对用户说话、调工具、发 notice 的入口 |
 
 ## 9. 分角色系统提示词
 
-Worker 目前使用独立的受限系统提示词（见 `project_worker_model_loop.py`）；主 Agent 的编排与结果汇总仍由主 Agent 提示及工具链承担。以下是职责边界要求，提示词存在不等于结果正确性已验收：
+Worker 目前使用独立的受限系统提示词（见 `agent-core/project_workers/project_worker_model_loop.py`）；主 Agent 的编排与结果汇总仍由主 Agent 提示及工具链承担。以下是职责边界要求，提示词存在不等于结果正确性已验收：
 
 | 角色 | 提示词重心 |
 |------|------------|

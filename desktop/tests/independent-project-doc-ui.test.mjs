@@ -8,6 +8,7 @@ const source = readFileSync(new URL("../src/shells/unified/doc-reading.ts", impo
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
+const controller = readFileSync(new URL('../src/shells/unified/independent-documents.ts', import.meta.url),'utf8');
 const moduleExports = {};
 new Function("exports", "require", compiled)(moduleExports, () => ({
   escapeHtml: (value) => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
@@ -62,10 +63,11 @@ test("independent document view wires authorization, correlated replies, and sav
     assert.match(source, new RegExp(`case \\"${event}\\"`), `missing event handler ${event}`);
   }
   assert.match(source, /data-independent-doc-project-select/);
-  assert.match(source, /authorizeProjectDocView/);
-  assert.match(source, /writeProjectDocView/);
+  assert.match(source, /documents\.receive\(event\)/);
+  assert.match(controller, /authorizeProjectDocView/);
+  assert.match(controller, /writeProjectDocView/);
   assert.match(source, /baseHash/);
-  assert.match(source, /independentDocView\.requests/);
+  assert.match(controller, /independentDocView\.requests/);
 });
 
 
@@ -84,12 +86,12 @@ test("independent view disables discard and blocks navigation while a save is in
   assert.equal(moduleExports.independentDocNavigationBlocked(true), true);
   const source = readFileSync(new URL("../src/shells/unified/index.ts", import.meta.url), "utf8");
   assert.match(source, /independentDocNavigationBlocked\(state\.saving\)[^\n]*不能切换项目/);
-  assert.match(source, /independentDocNavigationBlocked\(independentDocView\.saving\)[^\n]*不能切换文档/);
+  assert.match(controller, /independentDocNavigationBlocked\(independentDocView\.saving\)[^\n]*不能切换文档/);
 });
 
 test("independent document surface handles shared confirmation actions", () => {
   const source = readFileSync(new URL("../src/shells/unified/index.ts", import.meta.url), "utf8");
-  assert.match(source, /documentEl\.addEventListener\(["\x27]click["\x27],\s*handleConfirmButtonClick\)/);
+  assert.match(source, /documentEl\.addEventListener\(["\x27]click["\x27],\s*\(ev\) => \{ if \(!handleExternalHandoffClick\(ev\)\) handleConfirmButtonClick\(ev\);/);
 });
 
 
@@ -129,4 +131,33 @@ test("document save shortcut routes to the active document mode", () => {
     { independent: 0, bound: 0, prevented: false });
   assert.deepEqual(run({ projectId: "", docView: "edit", authorization: "authorized", view: "edit", ctrlKey: false }),
     { independent: 0, bound: 0, prevented: false });
+});
+
+test('independent reader rejects stale replies and preserves edits made during save', () => {
+  const api = {};
+  const js = ts.transpileModule(controller, {compilerOptions: {module: ts.ModuleKind.CommonJS,target: ts.ScriptTarget.ES2022}}).outputText;
+  new Function('exports','require',js)(api, () => moduleExports);
+  const calls = [];
+  const client = new Proxy({}, {get: (_, key) => (...args) => calls.push([key, ...args])});
+  const reader = api.createIndependentDocuments(client, {
+    render() {}, enterReader() {}, isHome:()=>false, takePendingPath:()=>'',
+    getLibrary:()=>({read(){}, catalog(){}}),
+  });
+  const state = reader.independentDocView;
+  reader.authorizeIndependentProject('alpha');
+  const reply = (type, payload, request_id=calls.at(-1)[1]) => reader.receive({type:'project.doc.view.'+type,project_id:'alpha',view_id:'v1',request_id,...payload});
+  reply('authorized',{});
+  reply('list.done',{docs});
+  const stale = calls.at(-1)[1];
+  reader.openIndependentDocument('B.md');
+  reply('read.done',{path:'GUIDE.md',content:'obsolete'},stale);
+  assert.equal(state.currentContent,'');
+  reply('read.done',{path:'B.md',content:'original',content_hash:'abc'});
+  state.dirty=true; state.draft='submitted'; reader.saveIndependentDocument();
+  assert.equal(calls.at(-1).at(-1),'abc');
+  state.draft='later edit';
+  reply('write.done',{path:'B.md'});
+  assert.equal(state.currentContent,'submitted');
+  assert.equal(state.draft,'later edit');
+  assert.equal(state.dirty,true);
 });

@@ -17,7 +17,7 @@ type = "string"
 description = "整行 shell 命令（Win: powershell -Command；Unix: bash -lc）"
 [schema.input.properties.working_dir]
 type = "string"
-description = "相对 agent root 的工作目录（可用别名 cwd）；默认 agent root"
+description = "相对 agent root 的工作目录或已授权执行的 host:<id>/子目录（仅前台）（可用别名 cwd）；默认 agent root"
 [schema.input.properties.cwd]
 type = "string"
 description = "working_dir 的别名"

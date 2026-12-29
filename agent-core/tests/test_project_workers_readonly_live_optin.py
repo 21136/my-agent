@@ -15,7 +15,7 @@ from paths import AgentPaths
 from session import Session, SessionMeta
 from llm_client import LLMClient, load_config
 from llm_models import ModelRegistry
-from project_worker_readonly import prepare_project_summary, _SYSTEM
+from project_workers.project_worker_readonly import prepare_project_summary, _SYSTEM
 from project_workers_readonly import ProjectWorkerSpec, run_two_project_summaries
 
 OPT_IN = 'MY_AGENT_LIVE_TWO_PROJECT_WORKERS_OPTIN'

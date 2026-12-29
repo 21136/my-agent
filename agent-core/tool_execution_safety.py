@@ -232,6 +232,7 @@ def verify_write_result(
                 content = source.read_text(encoding="utf-8")
             if isinstance(content, str):
                 expected = (
+                    content.encode("utf-8") if inner.get("preserve_newlines") is True else
                     content.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
                 )
                 if target.read_bytes() != expected:

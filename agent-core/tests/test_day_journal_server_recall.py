@@ -223,7 +223,7 @@ def test_server_reports_corrupt_record_and_permission_denial_without_paths(tmp_p
     assert "损坏" in bridge.events[1]["text"]
     assert str(tmp_path) not in bridge.events[1]["text"]
 
-    import day_journal_recall
+    import day_journal.day_journal_recall as day_journal_recall
 
     def denied(*_args, **_kwargs):
         raise PermissionError("synthetic permission denial")

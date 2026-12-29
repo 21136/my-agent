@@ -1,0 +1,20 @@
+#unified-chat .snippet-result { box-sizing: border-box; width: 100%; padding: .65rem; color: var(--ma-text); background: color-mix(in srgb,var(--ma-surface) 95%,var(--ma-accent)); border-top: 1px solid var(--ma-border); }
+#unified-chat .snippet-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; margin-bottom: .5rem; }
+#unified-chat .snippet-status { margin-right: auto; color: var(--ma-text); font-size: .82rem; }
+#unified-chat .snippet-action { padding: .28rem .55rem; border: 1px solid var(--ma-border); border-radius: 7px; color: var(--ma-text); background: color-mix(in srgb,var(--ma-surface) 82%,var(--ma-accent)); cursor: pointer; font: inherit; font-size: .78rem; }
+#unified-chat .snippet-action:hover { border-color: var(--ma-accent); background: color-mix(in srgb,var(--ma-surface) 68%,var(--ma-accent)); }
+#unified-chat .snippet-action:focus-visible { outline: 2px solid var(--ma-accent); outline-offset: 2px; }
+#unified-chat .snippet-action:disabled { opacity: .55; cursor: default; }
+#unified-chat .snippet-host:empty { display: none; }
+#unified-chat .snippet-host { overflow: hidden; margin: .35rem 0; border: 1px solid var(--ma-border); border-radius: 8px; background: white; }
+#unified-chat .snippet-host iframe { display: block; width: 100%; min-height: 12rem; border: 0; background: white; }
+#unified-chat .msg-code .snippet-output { box-sizing: border-box; max-width: 100%; max-height: 18rem; overflow: auto; margin: .45rem 0 0; padding: .55rem .7rem; border: 1px solid var(--ma-border); border-radius: 7px; color: var(--ma-text); background: color-mix(in srgb,var(--ma-surface) 85%,#777); white-space: pre-wrap; overflow-wrap: anywhere; font: .82rem/1.5 var(--ma-mono); }
+#unified-chat .snippet-output:empty { display: none; }
+
+#unified-chat .snippet-host:has(> iframe[hidden]) { display:none; }
+#unified-chat .msg-code-head .snippet-run { color:#a7ffdc; background:#005c515c; border:1px solid #68edbe44; }
+#unified-chat .snippet-result[data-status=error] .snippet-status { color: var(--ma-danger, #d44360); }
+#unified-chat .snippet-result button[hidden] { display:none; }
+#unified-chat .msg-code-head { flex-wrap:wrap; }
+#unified-chat .snippet-host > img { display:block; max-width:100%; margin:auto; }
+#unified-chat .msg-code-head .artifact-open { color:#e0ddff; background:linear-gradient(110deg,#45499e,#654297); border:1px solid #aca8ff66; }

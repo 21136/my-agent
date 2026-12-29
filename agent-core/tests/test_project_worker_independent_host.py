@@ -13,7 +13,7 @@ if str(_AGENT_CORE) not in sys.path:
 from project_mode import create_project
 from project_worker_execution import PROJECT_WORKER_COORDINATOR
 from project_worker_host import ProjectWorkerHost
-from project_worker_independent import run_independent_write_from_host
+from project_workers.project_worker_independent import run_independent_write_from_host
 from tests.isolation_helpers import temporary_agent_paths
 from tools.executor import ExecutorSession, ToolExecutor
 from tools.registry import ToolRegistry

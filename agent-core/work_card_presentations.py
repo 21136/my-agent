@@ -22,7 +22,7 @@ from typing import Any, Callable
 from session import Session
 from work_records import (WorkRecordStore, WorkRecordCorrupt, _MAX_BYTES, _file_lock,
                           _file_identity, _require_private_regular_file)
-import work_record_visibility_clock
+from record_flow import work_record_visibility_clock
 from work_card_ledger import (WorkCardLedger, WorkCardLedgerCorrupt, _CARD_ID,
                               _canonical_request_id, _server_timestamp, _validate_timestamp)
 

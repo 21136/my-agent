@@ -7,8 +7,8 @@ from paths import AgentPaths
 from session import Session, SessionMeta
 from server import WsBridge
 from project_worker_host import ProjectWorkerHost, ProjectWorkerHostRequest, ProjectWorkerHostOutcome
-from project_worker_work_record_settlement import ProjectWorkerWorkRecordBinding, settle_project_worker_work_record
-from work_record_settlement import BoundExecution
+from project_workers.project_worker_work_record_settlement import ProjectWorkerWorkRecordBinding, settle_project_worker_work_record
+from record_flow.work_record_settlement import BoundExecution
 from work_records import WorkRecordStore
 
 

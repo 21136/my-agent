@@ -501,7 +501,9 @@ def _format_host_scope_overlay(paths: AgentPaths) -> str:
     lines = ["[托管区 · host scope]", "以下外部目录已注册，可用 host:<id>/… 路径直接访问："]
     for root in roots:
         rw = "读写" if root.write else "只读"
-        lines.append(f"- host:{root.id} ({rw}) — {root.label} ({root.path.as_posix()})")
+        execution = "可执行" if root.execute else "未授权执行"
+        lines.append(f"- host:{root.id} ({rw}) [{execution}] — {root.label} ({root.path.as_posix()})")
+    lines.append('可执行目录支持 run_command(command="python check.py", working_dir="host:<id>/子目录")，仅前台。依据退出码和实际输出报告结果；未授权时提示设置 → 模型与权限 → 管理文件夹，不可改用其他工作目录绕过。')
     if any(root.write for root in roots):
         lines.append('托管区用 `run_evolved`：`create_directory` 建目录（可选 parents=true），`create_file` 新建空文件或文本，`append_file` 追加 UTF-8 文本，`rename_entry` 同目录改名，`file_info` 查属性。 参数放 arguments，path 用 host:<id>/名称，写操作限可写目录，预览不等于执行。')
     return "\n".join(lines)
@@ -1393,6 +1395,7 @@ def build_system_prompt(
     execution_context: bool = False,
     effective_model: str | None = None,
     memory_query: str = "",
+    live_capabilities: bool = False,
     agent_core_dir: Path | None = None,
 ) -> LoadedSystem:
     """Build single system string (§4.1 base + optional §4.2 overlay)."""
@@ -1431,7 +1434,7 @@ def build_system_prompt(
         [
             ("topic_index", format_topic_index(topic_index)),
             ("memory_index", format_memory_index(scan_memory_index(evolve_dir))),
-            ("host_scope", _format_host_scope_overlay(agent_paths)),
+            ("host_scope", "" if live_capabilities else _format_host_scope_overlay(agent_paths)),
         ]
     )
 

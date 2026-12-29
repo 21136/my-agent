@@ -8,9 +8,9 @@ import pytest
 
 from paths import AgentPaths
 from project_worker_host import ProjectWorkerHost, ProjectWorkerHostOutcome, ProjectWorkerHostRequest
-from project_worker_work_record_settlement import ProjectWorkerWorkRecordBinding
+from project_workers.project_worker_work_record_settlement import ProjectWorkerWorkRecordBinding
 from session import Session, SessionMeta
-from work_record_settlement import BoundExecution
+from record_flow.work_record_settlement import BoundExecution
 from work_records import (WorkRecordStore, _valid_server_publication_result,
                           _server_settlement_result_id)
 import server

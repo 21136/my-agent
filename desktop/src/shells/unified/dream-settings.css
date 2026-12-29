@@ -1,0 +1,311 @@
+/* Settings center — layered, readable and responsive. Kept inside the settings route. */
+.unified-shell[data-main-focus="settings"] #unified-settings {
+  --dream-settings-accent: #557fc0;
+  --dream-settings-accent-soft: rgb(85 127 192 / 12%);
+  --dream-settings-line: rgb(102 133 174 / 20%);
+  --dream-settings-panel: rgb(250 252 255 / 84%);
+  --dream-settings-raised: rgb(255 255 255 / 92%);
+  color: #26364d;
+  background:
+    radial-gradient(ellipse at 8% 0%, rgb(189 220 250 / 24%), transparent 38%),
+    radial-gradient(ellipse at 100% 18%, rgb(213 216 250 / 19%), transparent 36%),
+    linear-gradient(145deg, #edf3fb, #f5f5fb 58%, #edf2fa);
+  scrollbar-width: thin;
+  scrollbar-color: rgb(105 132 172 / 42%) transparent;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-category-nav {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  min-width: 0;
+  padding: clamp(1rem, 2.2vw, 2rem) .75rem;
+  border: 0;
+  background: linear-gradient(180deg, rgb(244 248 253 / 83%), rgb(239 244 251 / 58%));
+  box-shadow: inset -1px 0 0 var(--dream-settings-line);
+  backdrop-filter: blur(18px) saturate(118%);
+  -webkit-backdrop-filter: blur(18px) saturate(118%);
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-category-nav button {
+  min-height: 2.8rem;
+  padding: .72rem .9rem;
+  border: 1px solid transparent;
+  border-radius: 13px;
+  color: #52657e;
+  font-size: .84rem;
+  font-weight: 560;
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-category-nav button:hover {
+  transform: translateX(2px);
+  border-color: rgb(115 148 190 / 18%);
+  background: rgb(255 255 255 / 74%);
+  color: #263e5d;
+  box-shadow: 0 4px 12px rgb(46 74 111 / 8%);
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-category-nav button[aria-current="page"] {
+  border-color: rgb(93 139 201 / 24%);
+  background: linear-gradient(120deg, rgb(255 255 255 / 96%), rgb(226 238 253 / 93%));
+  color: #315d94;
+  box-shadow: 0 5px 15px rgb(55 91 139 / 11%), inset 0 1px 0 #fff;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-category-nav button[aria-current="page"]::after {
+  right: .85rem;
+  top: 50%;
+  width: .42rem;
+  height: .42rem;
+  transform: translateY(-50%);
+  background: #5687c2;
+  box-shadow: 0 0 0 3px rgb(86 135 194 / 12%);
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-category-nav button:focus-visible,
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-back-chat:focus-visible {
+  outline: 2px solid #3b75b7;
+  outline-offset: 3px;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-back-chat {
+  min-height: 2.5rem;
+  margin: 1.25rem .65rem 0;
+  padding: .55rem .7rem;
+  border-radius: 10px;
+  color: #52657e;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-back-chat:hover {
+  background: rgb(255 255 255 / 70%);
+  color: #315d94;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-device-note {
+  margin-inline: .65rem;
+  color: #657791;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-pane {
+  width: min(100%, 1040px);
+  max-width: 1040px;
+  padding: clamp(1.25rem, 3vw, 2.6rem) clamp(1.25rem, 3.6vw, 3.25rem) 2.5rem;
+  color: #26364d;
+  font-size: .9rem;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .page-heading {
+  align-items: center;
+  margin-bottom: .4rem;
+  padding: 0 0 1.2rem;
+  border-bottom-color: var(--dream-settings-line);
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .page-heading h1 {
+  color: #263b56;
+  font-size: clamp(1.45rem, 2vw, 1.85rem);
+  letter-spacing: -.035em;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .page-desc,
+.unified-shell[data-main-focus="settings"] #unified-settings .section p,
+.unified-shell[data-main-focus="settings"] #unified-settings .list-row p {
+  color: #566981;
+  line-height: 1.72;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .saved-state {
+  padding: .42rem .7rem;
+  border: 1px solid rgb(98 147 132 / 20%);
+  border-radius: 999px;
+  background: rgb(243 251 247 / 82%);
+  color: #426d5f;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .section,
+.unified-shell[data-main-focus="settings"] #unified-settings .list-row {
+  margin-top: .9rem;
+  padding: clamp(1rem, 2vw, 1.45rem);
+  border: 1px solid var(--dream-settings-line);
+  border-radius: 17px;
+  background: var(--dream-settings-panel);
+  box-shadow: 0 7px 22px rgb(40 64 99 / 5%), inset 0 1px 0 rgb(255 255 255 / 86%);
+  backdrop-filter: blur(12px) saturate(112%);
+  -webkit-backdrop-filter: blur(12px) saturate(112%);
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .section:last-of-type { border-bottom: 1px solid var(--dream-settings-line); }
+.unified-shell[data-main-focus="settings"] #unified-settings :is(h2, h3) { color: #2c405b; }
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-heading {
+  align-items: center;
+  gap: 1rem;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-heading p { max-width: 68ch; color: #50647d; }
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-options { gap: .75rem; }
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-card {
+  min-height: 8.25rem;
+  padding: 1rem;
+  gap: .55rem;
+  border-color: rgb(102 133 174 / 22%);
+  border-radius: 14px;
+  background: var(--dream-settings-raised);
+  box-shadow: 0 3px 10px rgb(35 57 89 / 4%);
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-card strong { color: #263b56; font-size: .86rem; }
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-card small { color: #3d6fa8; font-size: .69rem; font-weight: 680; letter-spacing: .025em; }
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-card > span { color: #52657d; font-size: .76rem; line-height: 1.65; }
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-option input:checked + .settings-approval-card {
+  border-color: #628fc5;
+  background: linear-gradient(145deg, #fff, #edf5ff);
+  box-shadow: 0 0 0 1px #628fc5, 0 8px 18px rgb(64 106 161 / 12%);
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-option input:focus-visible + .settings-approval-card {
+  outline: 3px solid #3b75b7;
+  outline-offset: 3px;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-saved-note,
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-tech,
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-policy .settings-inline-error,
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-unrestricted-warning {
+  border-color: rgb(178 132 62 / 34%);
+  background: rgb(255 249 236 / 92%);
+  color: #61491f;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-inline-error[role="status"],
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-inline-error[role="alert"] {
+  padding: .7rem .85rem;
+  border: 1px solid rgb(174 63 73 / 30%);
+  border-radius: 10px;
+  background: rgb(255 242 243 / 94%);
+  color: #842f3c;
+  font-size: .8rem;
+  line-height: 1.6;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-host-row {
+  gap: .5rem;
+  padding: .8rem 0;
+  border-bottom-color: var(--dream-settings-line);
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-host-row strong { color: #293f5a; }
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-host-row span {
+  border-color: rgb(98 124 158 / 30%);
+  background: rgb(245 248 252 / 96%);
+  color: #42566f;
+  font-size: .75rem;
+  font-weight: 560;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-host-row [data-enabled="true"] {
+  border-color: rgb(49 117 91 / 34%);
+  background: #eaf6ef;
+  color: #245d43;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings :is(.settings-role-model-select, .settings-star-fx select, .settings-category-mobile, .name-form input) {
+  min-height: 2.65rem;
+  border-color: rgb(100 132 172 / 32%);
+  border-radius: 11px;
+  background-color: var(--dream-settings-raised);
+  color: #26364d;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings :is(button, select, input, summary):focus-visible {
+  outline: 2px solid #3b75b7;
+  outline-offset: 3px;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings :is(.secondary, .primary, .settings-recognition-toggle, .settings-mcp button) {
+  min-height: 2.5rem;
+  border-radius: 11px;
+  font-weight: 620;
+  transition: transform 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+.unified-shell[data-main-focus="settings"] #unified-settings :is(.secondary, .primary, .settings-recognition-toggle, .settings-mcp button):hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 5px 13px rgb(40 70 110 / 12%);
+}
+.unified-shell[data-main-focus="settings"] #unified-settings :is(button, select, input):disabled { cursor: not-allowed; opacity: .62; }
+.unified-shell[data-main-focus="settings"] #unified-settings .settings-feedback:not(:empty) {
+  margin-top: 1rem;
+  padding: .7rem .9rem;
+  border: 1px solid rgb(82 126 184 / 24%);
+  border-radius: 11px;
+  background: rgb(239 246 255 / 94%);
+  color: #345d8c;
+}
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings {
+  --dream-settings-line: rgb(160 184 224 / 16%);
+  --dream-settings-panel: rgb(21 31 51 / 82%);
+  --dream-settings-raised: rgb(28 40 64 / 94%);
+  color: #e4edfb;
+  background:
+    radial-gradient(ellipse at 7% 0%, rgb(53 91 139 / 21%), transparent 39%),
+    radial-gradient(ellipse at 100% 14%, rgb(93 73 139 / 17%), transparent 38%),
+    linear-gradient(145deg, #101a2c, #171b32 58%, #1b1930);
+  scrollbar-color: rgb(147 175 218 / 38%) transparent;
+}
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-category-nav {
+  background: linear-gradient(180deg, rgb(16 27 45 / 92%), rgb(19 27 46 / 75%));
+}
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-category-nav button { color: #b5c5dc; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-category-nav button:hover { border-color: rgb(150 184 230 / 16%); background: rgb(38 54 80 / 78%); color: #edf5ff; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-category-nav button[aria-current="page"] {
+  border-color: rgb(127 176 229 / 29%);
+  background: linear-gradient(120deg, rgb(42 65 94 / 96%), rgb(44 48 83 / 94%));
+  color: #c6e1ff;
+}
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-category-nav button[aria-current="page"]::after { background: #9bceff; box-shadow: 0 0 0 3px rgb(132 188 244 / 15%); }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings :is(.settings-back-chat, .settings-device-note) { color: #a9bad2; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-back-chat:hover { background: rgb(41 58 85 / 72%); color: #d7eaff; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-pane,
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .page-heading h1,
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings :is(h2, h3),
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-role-model-select,
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-star-fx select,
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-category-mobile,
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .name-form input { color: #e4edfb; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings :is(.page-desc, .section p, .list-row p, .settings-approval-heading p) { color: #b7c6dc; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .saved-state { border-color: rgb(123 191 156 / 23%); background: rgb(30 58 54 / 72%); color: #b8e2c9; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .section,
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .list-row { box-shadow: 0 10px 28px rgb(0 0 0 / 16%), inset 0 1px 0 rgb(232 241 255 / 5%); }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-card { border-color: rgb(145 174 214 / 22%); background: rgb(28 40 64 / 96%); }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-card strong { color: #e6efff; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-card small { color: #a9d4ff; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-card > span { color: #bdcbe0; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-option input:checked + .settings-approval-card { border-color: #86b7eb; background: linear-gradient(145deg, #263d5b, #292c4d); }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings :is(.settings-approval-saved-note, .settings-approval-tech) { border-color: rgb(221 185 111 / 30%); background: rgb(61 49 34 / 68%); color: #e4d2ad; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-inline-error[role="status"],
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-inline-error[role="alert"] { border-color: rgb(255 139 151 / 30%); background: rgb(65 31 43 / 82%); color: #ffc3ca; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-host-row strong { color: #e4edfb; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-host-row span { border-color: rgb(157 182 219 / 24%); background: rgb(32 47 70 / 92%); color: #c4d2e6; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-host-row [data-enabled="true"] { border-color: rgb(120 202 157 / 31%); background: rgb(27 66 53 / 78%); color: #b7ebcc; }
+html[data-theme="dark"] .unified-shell[data-main-focus="settings"] #unified-settings .settings-feedback:not(:empty) { border-color: rgb(128 174 229 / 26%); background: rgb(31 48 74 / 90%); color: #c0d9f7; }
+@media (max-width: 900px) {
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-pane { padding: 1.25rem; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-options { grid-template-columns: 1fr; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-card { min-height: auto; }
+}
+@media (max-width: 720px) {
+  .unified-shell[data-main-focus="settings"] #unified-settings { display: block; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-category-nav { display: none; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-category-mobile {
+    display: block;
+    position: sticky;
+    z-index: 4;
+    top: .5rem;
+    width: 100%;
+    margin: .7rem 0 .8rem;
+    padding: .7rem .85rem;
+    border: 1px solid var(--dream-settings-line);
+    border-radius: 13px;
+    background: var(--dream-settings-raised);
+    color: inherit;
+    box-shadow: 0 5px 16px rgb(35 57 89 / 10%);
+    backdrop-filter: blur(14px);
+  }
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-pane { padding: .35rem .8rem 1.25rem; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .page-heading { align-items: flex-start; flex-direction: column; gap: .35rem; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .section,
+  .unified-shell[data-main-focus="settings"] #unified-settings .list-row { padding: .95rem; border-radius: 14px; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-heading,
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-approval-saved-note,
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-mcp-heading,
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-mcp-service,
+  .unified-shell[data-main-focus="settings"] #unified-settings .name-form,
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-semantic-recognition,
+  .unified-shell[data-main-focus="settings"] #unified-settings .row { align-items: stretch; flex-direction: column; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .name-form { max-width: none; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .secondary,
+  .unified-shell[data-main-focus="settings"] #unified-settings .primary,
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-recognition-toggle { align-self: flex-start; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-role-models > label { grid-template-columns: 1fr; gap: .4rem; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-host-row { align-items: flex-start; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-host-row strong { flex-basis: 100%; }
+  .unified-shell[data-main-focus="settings"] #unified-settings .settings-host-row span { font-size: .72rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .unified-shell[data-main-focus="settings"] #unified-settings :is(button, select, input, summary) { transition: none; }
+  .unified-shell[data-main-focus="settings"] #unified-settings :is(button, select, input, summary):hover { transform: none; }
+}

@@ -40,7 +40,6 @@ class DiagnosticRuntime:
                         report_exception("error diagnostic capture failed", exc)
             raw_emit(payload)
             if diagnostic_id:
-                self.schedule_captured_diagnostic(diagnostic_id)
                 self.publish_diagnostic(diagnostic_id)
 
         self.emit = emit_with_diagnostics
@@ -53,7 +52,7 @@ class DiagnosticRuntime:
         if event_type == "error":
             return event.get("code") not in {"cancelled", "user_cancelled"}
         if event_type == "tool.end":
-            return event.get("ok") is False
+            return event.get("ok") is False and event.get("code") != "host_execution_unauthorized"
         return event_type == "work-record.post-turn.result" and event.get("outcome") == "uncertain"
 
     def capture_error_diagnostic(
@@ -90,32 +89,6 @@ class DiagnosticRuntime:
                               fingerprint=error_fingerprint(summary, event=event,
                                                            exception=exception, origin=origin))
         return record["diagnostic_id"]
-
-    def schedule_captured_diagnostic(self, diagnostic_id: str) -> bool:
-        """Start a captured incident at most once; user retry/ask use schedule_diagnostic directly."""
-        provider = self._session_provider
-        session = provider() if callable(provider) else None
-        if not isinstance(session, Session):
-            return False
-        try:
-            from error_diagnostics import DiagnosticStore
-            store = DiagnosticStore(session)
-            if not store.claim_auto_dispatch(diagnostic_id):
-                return False
-        except (OSError, ValueError, RuntimeError, json.JSONDecodeError):
-            return False
-        started = self.schedule_diagnostic(diagnostic_id)
-        if not started and not is_active("diagnostic", session.conversation_id, diagnostic_id):
-            try:
-                record = store.read(diagnostic_id)
-                if record.get("status") == "running" and not record.get("diagnosis_failure"):
-                    store.update(
-                        diagnostic_id, status="failed",
-                        diagnosis_failure="自动调查暂未启动；原始错误和现场已保存，可以从卡片重新启动调查。",
-                    )
-            except Exception:
-                pass
-        return started
 
     def emit_diagnostic_event(
         self, event: dict[str, Any], *, exception: BaseException | None = None,
@@ -277,10 +250,10 @@ def dispatch_diagnostic_command(
                     store.append(diagnostic_id, {
                         "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                         "text": ("用户要求继续核查：" + question.strip())
-                        if msg_type == "error-diagnostic.ask" else "用户重新启动了这条错误调查。",
+                        if msg_type == "error-diagnostic.ask" else "用户发起了错误调查。",
                     })
                 state = "running" if started else "unavailable"
-                detail = "调查已重新启动。" if started else "调查名额已占用或连接不可用，请稍后重试。"
+                detail = "调查已启动。" if started else "调查名额已占用或连接不可用，请稍后重试。"
                 bridge.publish_diagnostic(diagnostic_id, session)
         except (OSError, ValueError, RuntimeError, json.JSONDecodeError):
             state = "unavailable"

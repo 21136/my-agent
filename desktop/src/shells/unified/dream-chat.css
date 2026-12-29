@@ -1,0 +1,121 @@
+/* Lake light. Keep media frameless and mixed messages on a single surface. */
+.unified-shell[data-main-focus=chat] {
+  --lake-paper:#edf7ff; --lake-ink:#1d3353; --lake-blue:#315898;
+  --lake-line:#587ab82e; --lake-rim:#ffffffd9; --lake-depth:#163a7626;
+  --lake-wash:linear-gradient(115deg,#b4ebff45,transparent 46%,#d8cfff52);
+}
+html[data-theme=dark] .unified-shell[data-main-focus=chat] {
+  --lake-paper:#142440; --lake-ink:#edf5ff; --lake-blue:#b1dbff;
+  --lake-line:#afccff33; --lake-rim:#c9e7ff52; --lake-depth:#020d2480;
+  --lake-wash:linear-gradient(115deg,#4083bb32,transparent 46%,#68578e42);
+}
+html[data-theme] .unified-shell[data-perspective=project][data-main-focus=chat] #unified-chat {
+  & .unified-pet-row[data-pet-state] .unified-pet-avatar {
+    box-shadow:0 0 0 2px var(--lake-rim),0 0 0 4px #608bd9aa,0 6px 18px var(--lake-depth);
+  }
+  & .unified-pet-name {
+    background:var(--lake-paper); border:1px solid var(--lake-rim); border-radius:16px;
+    margin:0 0 6px; padding:2px 12px; box-shadow:0 3px 12px var(--lake-depth);
+  }
+  & :is(.msg-text,.msg-table,.msg-diagram,.unified-tool-lines,.unified-thinking:not(:empty)),
+  & .unified-turn-assistant .msg-parts:has(> .msg-text):has(> :nth-child(2)):not(:has(> :is(.msg-emoji,.msg-media,.msg-diagram))) {
+    color:var(--lake-ink); border:1px solid var(--lake-rim); border-radius:6px 21px 21px 21px;
+    background:var(--lake-wash),color-mix(in srgb,var(--lake-paper) calc(var(--chat-bubble-opacity,.93)*100%),transparent);
+    box-shadow:inset 3px 0 #7bbefa99,0 7px 23px var(--lake-depth);
+    backdrop-filter:blur(var(--chat-bubble-blur,10px)) saturate(120%);
+  }
+  & .unified-turn-user .msg-text {
+    --lake-paper:#334e91; --lake-blue:white; color:white; border-radius:21px 6px 21px 21px;
+    background:linear-gradient(115deg,#1687bf40,#6846bc59),color-mix(in srgb,var(--lake-paper) calc(var(--chat-bubble-opacity,.93)*100%),transparent);
+    box-shadow:inset 0 1px #ffffff38,0 6px 20px var(--lake-depth);
+  }
+  & .msg-text { padding:.72em 1.18em; line-height:1.8; }
+  & .msg-text.msg-reading { padding:1em 1.4em; }
+  & .msg-text::before, & .msg-text::after { display:none; }
+  & .unified-turn-assistant .msg-parts:has(> .msg-text):has(> :nth-child(2)):not(:has(> :is(.msg-emoji,.msg-media,.msg-diagram))) {
+    width:fit-content; box-sizing:border-box; padding:1em clamp(.75em,2vw,1.4em); gap:1em;
+    & > .msg-text { padding:0; background:none; box-shadow:none; border:0; backdrop-filter:none; }
+    & > .msg-table { background:#ffffff0d; box-shadow:none; border:1px solid var(--lake-line); border-radius:12px; backdrop-filter:none; }
+  }
+  & .msg-text :is(strong,h1,h2,h3) { color:var(--lake-blue); font-weight:680; }
+  /* Native outside markers share the text baseline and cannot cover the first glyph. */
+  & .unified-markdown .msg-text ul { list-style:disc outside; padding-inline-start:1.65em; }
+  & .unified-markdown .msg-text ul ul { list-style-type:circle; }
+  & .unified-markdown .msg-text ul > li { display:list-item; padding-inline-start:.25em; }
+  & .unified-markdown .msg-text ul > li::before { content:none; display:none; }
+  & .msg-text li::marker { color:var(--lake-blue); }
+  & .msg-table :is(th,td) { border-color:var(--lake-line); padding:.64em 1em; }
+  & .msg-table th { color:var(--lake-blue); background:#669ff128; }
+  & .msg-table tbody tr:nth-child(even) { background:#7aa2d611; }
+  & .msg-table tbody tr:hover { background:#72b7ff26; }
+  & .msg-table td:first-child { color:var(--lake-blue); font-weight:600; }
+  & .msg-code { border-radius:14px; border:1px solid var(--lake-line); }
+  & .msg-code-head { background:linear-gradient(95deg,#223c62,#36395e); color:#eaf6ff; }
+  & :is(.unified-tool-lines,.unified-thinking:not(:empty)) { border-radius:12px; box-shadow:0 3px 10px var(--lake-depth); }
+}
+/* Keep the character clear of the reading column on wide displays. */
+@media (min-width:1101px) {
+  html[data-theme] .unified-shell[data-perspective=project][data-main-focus=chat] :is(#unified-chat,#unified-composer-dock) > * {
+    width:min(67%,52rem);
+    margin-inline:max(1rem,calc((100% - min(67%,52rem))/2 - 5vw)) auto;
+  }
+}
+
+html[data-theme] .unified-shell[data-perspective=project][data-main-focus=chat] #unified-chat .unified-turn-assistant {
+  & .msg-parts > .msg-table {
+    max-width:100%; min-width:0; width:fit-content; overflow-x:auto; scrollbar-width:thin;
+    & table { width:max-content; min-width:100%; max-width:none; }
+    & thead { background:linear-gradient(105deg,#255582,#515293); }
+    & th { color:white; background:transparent; text-align:start; }
+    & td:first-child { background:#72c3ee14; }
+  }
+  & .unified-reading-opener { margin:0 0 .8em; color:var(--lake-blue); font-weight:600; }
+  & .msg-text blockquote { margin:.65em 0; padding:.55em 1em; background:#689fee15; border-inline-start:3px solid #65b8df; border-radius:0 10px 10px 0; }
+  & .msg-code-head:is([data-language=python],[data-language=py])::before { content:'◆  Python'; color:#ffdc88; }
+  & .msg-code-head:is([data-language=js],[data-language=javascript])::before { content:'{ }  JavaScript'; color:#ffe591; }
+  & .msg-code-head:is([data-language=sh],[data-language=bash],[data-language=powershell])::before { content:'>_  ' attr(data-language); color:#98eedb; }
+  & .unified-reading-prose { line-height:1.87; text-wrap:pretty; }
+  & .unified-reading-prose :is(h1,h2,h3) { border-inline-start:3px solid #679fd4; padding-inline-start:.62em; }
+}
+
+/* The rule is still a semantic separator, not a chat bubble of its own. */
+html[data-theme] .unified-shell[data-main-focus=chat] #unified-chat .msg-parts > hr.msg-divider {
+  width:min(12rem,65%); height:1px; margin:.28rem 0 .28rem .35rem; overflow:visible;
+  border:0; background:linear-gradient(90deg,#fff,#b8eaff 60%,transparent);
+  box-shadow:0 1px 3px #24497777;
+  &::before {
+    content:''; display:block; width:.52rem; height:.52rem; transform:translateY(-45%) rotate(45deg);
+    border:1px solid white; background:#84cafa; box-shadow:0 0 8px #3379cb;
+  }
+}
+html[data-theme] .unified-shell[data-perspective=project][data-main-focus=chat] #unified-chat .unified-turn-assistant {
+  & .msg-parts > .msg-text { max-width:100%; }
+  & .msg-reading > .unified-reading-prose > :is(ul,ol) {
+    margin-block:.5em .85em; padding-inline-start:1.65em;
+    & > li { padding-inline-start:.25em; margin:.28em 0; }
+  }
+}
+
+
+/* Long assistant turns share one reading column; tables fill it instead of
+   stopping at their intrinsic content width. The table itself may still scroll. */
+
+html[data-theme] .unified-shell[data-perspective=project][data-main-focus=chat] #unified-chat .unified-turn-assistant {
+  & .msg-parts:has(> .msg-text):has(> .msg-table):not(:has(> :is(.msg-media,.msg-diagram,.msg-emoji))) {
+    & > .msg-text { width:100%; box-sizing:border-box; }
+    display:flex; flex-direction:column; align-items:stretch;
+    width:100%; max-width:100%; min-width:0; box-sizing:border-box;
+  }
+  & .msg-parts > .msg-table {
+    display:block; box-sizing:border-box;
+    width:100%; min-width:0; max-width:100%;
+    overflow-x:auto; overscroll-behavior-inline:contain; scrollbar-width:thin;
+    & table { width:max-content; min-width:100%; max-width:none; table-layout:auto; }
+  }
+  /* One calm heading treatment: no inherited duplicate ornaments. */
+  & .msg-text :is(h1,h2,h3) {
+    border:0; box-shadow:none; background:none; padding-inline:0;
+  }
+  & .msg-text :is(h1,h2,h3)::before,
+  & .msg-text :is(h1,h2,h3)::after { content:none; display:none; }
+}

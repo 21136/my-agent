@@ -6,8 +6,8 @@ from test_linked_project_session_delivery import setup_copy
 from work_card_ledger import WorkCardLedger
 from work_card_presentations import WorkCardPresentations
 from linked_snapshot_view_evidence import LinkedSnapshotViewEvidence
-from work_record_visibility_clock import ElapsedClockSample
-import work_record_visibility_clock as clock
+from record_flow.work_record_visibility_clock import ElapsedClockSample
+from record_flow import work_record_visibility_clock as clock
 import server
 
 

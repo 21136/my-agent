@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paths import AgentPaths
 from session import Session, SessionMeta
-from work_record_settlement import (
+from record_flow.work_record_settlement import (
     BoundExecution, ExecutionReceipt, VerificationReceipt, WorkRecordSettlementAdapter,
 )
 from work_records import WorkRecordConflict, WorkRecordStore

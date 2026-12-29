@@ -16,7 +16,7 @@ if str(_TESTS) not in sys.path:
 from isolation_helpers import temporary_agent_paths
 from server import WsBridge, _AutoRecognitionClient
 from session import create_new
-from work_record_auto_recognition_preference import AutoRecognitionPreferenceStore
+from record_flow.work_record_auto_recognition_preference import AutoRecognitionPreferenceStore
 
 
 @pytest.fixture
@@ -110,7 +110,7 @@ def test_revoke_survives_a_new_bridge_and_manual_enable_survives_restart(paths) 
     probe = (
         "import sys; sys.path.insert(0, sys.argv[1]); "
         "from paths import AgentPaths; "
-        "from work_record_auto_recognition_preference import AutoRecognitionPreferenceStore; "
+        "from record_flow.work_record_auto_recognition_preference import AutoRecognitionPreferenceStore; "
         "print(int(AutoRecognitionPreferenceStore(AgentPaths.from_root(sys.argv[2])).read_enabled()))"
     )
     child = subprocess.run(
@@ -154,7 +154,7 @@ def test_corrupt_preference_database_keeps_recognition_closed(paths) -> None:
 
 
 def test_preference_write_failure_revokes_and_stays_closed_for_session_switch(paths, monkeypatch) -> None:
-    import work_record_auto_recognition_preference as preference
+    from record_flow import work_record_auto_recognition_preference as preference
 
     first = _new_session(paths, "write-fail-first")
     second = _new_session(paths, "write-fail-second")
@@ -191,7 +191,7 @@ def test_independent_sqlite_connections_serialize_preference_transactions(paths)
 
 def test_pending_revoke_linearizes_before_session_rebind(paths, monkeypatch) -> None:
     import threading
-    import work_record_auto_recognition_preference as preference
+    from record_flow import work_record_auto_recognition_preference as preference
 
     first = _new_session(paths, "pending-first")
     second = _new_session(paths, "pending-second")
@@ -233,7 +233,7 @@ def test_pending_revoke_linearizes_before_session_rebind(paths, monkeypatch) -> 
 
 
 def test_enable_write_failure_keeps_existing_durable_opt_out(paths, monkeypatch) -> None:
-    import work_record_auto_recognition_preference as preference
+    from record_flow import work_record_auto_recognition_preference as preference
 
     session = _new_session(paths, "enable-fail")
     bridge = WsBridge(emit=lambda _event: None, paths=paths)

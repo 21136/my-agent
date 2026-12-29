@@ -96,3 +96,14 @@ test("keeps the evidence summary to one quiet row while a run is in progress", (
   assert.match(html, /disabled/);
   assert.doesNotMatch(html, /sidebar-turn-summary-details/);
 });
+
+test("offers scoped diff review only for a settled turn with its original request UUID", () => {
+  const valid = "123e4567-e89b-42d3-a456-426614174000";
+  const html = renderTurnEvidenceSummary({ runId: "exec-run", turnId: valid, totalCount: 1, items: [{ tool: "patch_file", ok: true }], running: false, finishReason: "completed", expanded: false });
+  assert.match(html, /data-action="turn-change-review"/);
+  assert.match(html, new RegExp(`data-turn-id="${valid}"`));
+  const running = renderTurnEvidenceSummary({ runId: "exec-run", turnId: valid, totalCount: 1, items: [{ tool: "patch_file", ok: true }], running: true, finishReason: "", expanded: false });
+  assert.doesNotMatch(running, /turn-change-review/);
+  const missing = renderTurnEvidenceSummary({ runId: "exec-run", totalCount: 1, items: [{ tool: "patch_file", ok: true }], running: false, finishReason: "completed", expanded: false });
+  assert.doesNotMatch(missing, /turn-change-review/);
+});

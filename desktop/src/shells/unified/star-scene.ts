@@ -1,22 +1,33 @@
 import './star-scene.css';
+import { workSkyMarkup } from './work-sky';
+import { mountLakeVideo } from './lake-video';
 import './star-chat.css';
 
 // Local decoration only: never infer progress from message text or replayed turns.
 export function bindStarScene(shell: HTMLElement) {
   const main = shell.querySelector<HTMLElement>('.unified-main')!;
+  const lakeVideo = mountLakeVideo(shell, main);
   const sky = document.createElement('div');
   sky.className = 'star-scene';
   sky.setAttribute('aria-hidden', 'true');
-  main.append(sky);
+  const stage = document.createElement('div');
+  stage.className = 'work-sky';
+  stage.setAttribute('aria-hidden', 'true');
+  stage.innerHTML = workSkyMarkup();
+  main.append(sky, stage);
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   let timer = 0;
-  let tool = '';
+
   let lastTrail = 0;
   let density = 0;
+  let lastFinish = '';
   const refresh = () => {
     const level = document.documentElement.dataset.starFx;
-    const count = document.hidden || motion.matches || shell.dataset.mainFocus !== 'chat' ? 0
-      : level === 'high' ? 64 : level === 'medium' ? 36 : level === 'low' ? 12 : 0;
+    const paused = document.hidden || motion.matches || shell.dataset.mainFocus !== 'chat';
+    shell.dataset.showPaused = String(paused);
+    shell.dataset.showLevel = level === 'high' ? 'immersive' : level === 'medium' ? 'rich' : level === 'low' ? 'lively' : 'quiet';
+    const count = paused ? 0
+      : level === 'high' ? 40 : level === 'medium' ? 24 : level === 'low' ? 8 : 0;
     if (count === density) return;
     density = count;
     sky.replaceChildren();
@@ -77,16 +88,18 @@ export function bindStarScene(shell: HTMLElement) {
   main.addEventListener('pointerdown', pointer);
   shell.dataset.starState = 'idle';
   return {
-    sync(working: boolean, approval: boolean, runningTool?: string) {
-      if (runningTool !== undefined) tool = runningTool;
-      if (!working) tool = '';
+    sync(working: boolean, approval: boolean) {
       if (timer && !working && !approval) return;
       window.clearTimeout(timer);
       timer = 0;
-      shell.dataset.starState = approval ? 'approval' : !working ? 'idle' : tool ? 'coding' : 'thinking';
-      shell.dataset.starTool = !tool ? '' : /search|fetch/.test(tool) ? 'search' : /read|list/.test(tool) ? 'read'
-        : /dispatch|worker/.test(tool) ? 'dispatch' : /evol|experiment/.test(tool) ? 'evolve' : 'code';
-
+      const phase = shell.dataset.workPhase;
+      shell.dataset.starState = approval ? 'approval' : !working ? 'idle'
+        : phase === 'thinking' ? 'thinking'
+        : phase === 'test' && shell.dataset.testResult === 'passed' ? 'test-passed'
+        : phase === 'test' ? 'testing'
+        : phase === 'code' ? 'coding'
+        : phase === 'failed' ? 'error'
+        : phase || 'working';
     },
     send() {
       if (!density) return;
@@ -101,14 +114,17 @@ export function bindStarScene(shell: HTMLElement) {
     },
     finish(reason: string) {
       window.clearTimeout(timer);
-      tool = '';
-      shell.dataset.starTool = '';
-      const state = /^(stop|completed|success|done)$/.test(reason) ? 'done'
-        : /error|fail|timeout|stream_incomplete/.test(reason) ? 'error' : 'idle';
+      lastFinish = reason;
+
+      const state = /^(completed|success|done)$/.test(reason) ? 'done'
+        : /error|fail|timeout|stream_incomplete/.test(reason) ? 'error'
+        : /^(stop|cancelled|canceled|paused)$/.test(reason) ? 'stopped' : 'idle';
       shell.dataset.starState = state;
-      if (state === 'done' && density) burst(sky.clientWidth * .81, sky.clientHeight * .47, 20);
-      timer = window.setTimeout(() => { shell.dataset.starState = 'idle'; timer = 0; }, 1600);
+      if (state === 'done' && density) burst(sky.clientWidth * .81, sky.clientHeight * .47, 12);
+      if (state === 'error') shell.dataset.starState = 'error';
+      timer = window.setTimeout(() => { shell.dataset.starState = 'idle'; timer = 0; }, state === 'error' ? 2800 : 1200);
     },
+    get lastFinishReason() { return lastFinish; },
     dispose() {
       window.clearTimeout(timer);
       observer.disconnect();
@@ -116,7 +132,12 @@ export function bindStarScene(shell: HTMLElement) {
       document.removeEventListener('visibilitychange', refresh);
       main.removeEventListener('pointermove', pointer);
       main.removeEventListener('pointerdown', pointer);
+      lakeVideo.dispose();
       sky.remove();
+      stage.remove();
+      delete shell.dataset.showLevel;
+      delete shell.dataset.showPaused;
+      delete shell.dataset.starState;
     },
   };
 }

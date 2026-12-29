@@ -14,7 +14,7 @@ if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
 import server
-import work_record_visibility_clock as visibility_clock
+from record_flow import work_record_visibility_clock as visibility_clock
 import work_records_luna_recall as luna_recall
 from agent import Agent
 from llm_client import LLMResponse
@@ -23,7 +23,7 @@ from session import Session, SessionMeta, load_session_for_harness
 from work_card_ledger import WorkCardLedger
 from work_card_presentations import WorkCardPresentations
 from work_record_cards import build_independent_work_record_card
-from work_record_visibility_clock import ElapsedClockSample
+from record_flow.work_record_visibility_clock import ElapsedClockSample
 from work_records import WorkRecordStore
 from work_records_experiment import WorkRecordExperimentController
 from work_records_luna_recall import WorkRecordsLunaRecall

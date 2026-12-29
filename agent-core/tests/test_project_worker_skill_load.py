@@ -12,7 +12,7 @@ _AGENT_CORE = Path(__file__).resolve().parents[1]
 if str(_AGENT_CORE) not in sys.path:
     sys.path.insert(0, str(_AGENT_CORE))
 
-from project_worker_model_loop import run_project_worker_model_loop
+from project_workers.project_worker_model_loop import run_project_worker_model_loop
 from skill_runtime import (
     build_worker_skill_prompt_suffix,
     clear_skill_index_cache_for_tests,

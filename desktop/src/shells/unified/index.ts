@@ -1,3 +1,7 @@
+import { bindSnippetUI } from './snippet-ui';
+import { mountWorkbenchDialog } from './workbench-dialog';
+import { mountMemoryMeter } from './memory-meter';
+import { createIndependentDocuments } from './independent-documents';
 import { createShellDevAdoptionController, formatDualLaneStrip } from "./shell-dev-adoption";
 import { hydrateAgentImageElements, hydrateAgentTextElements, hydrateAgentVideoElements } from "../../agent-image-hydrate";
 import { bindImageLightboxClick } from "../../image-lightbox";
@@ -11,7 +15,7 @@ import { messageReadingLayout } from "./message-reading";
 import { assistantMessageParts, userMessageParts, bindMessageCopy, prepareMessageParts } from './message-parts';
 import { bindChatAppearance } from './chat-appearance';
 import { activityRevealScrollDelta } from "./activity-scroll";
-import { ProjectWorkerProgressStatus, PROJECT_WORKER_PROGRESS_TTL_MS } from "./project-worker-progress";
+import { ProjectWorkerProgressStatus } from "./project-worker-progress";
 import { SelfEvolutionProgress, SelfEvolutionRecovery, SelfEvolutionDiffReview, SelfEvolutionApply, renderSelfEvolutionReview, renderSelfEvolutionApplyControls, type SelfEvolutionDiffIdentity, type SelfEvolutionApplyResponseIdentity, type SelfEvolutionPhase } from "./self-evolution-progress";
 import "./self-evolution-progress.css";
 import { formatTerminalOutputForDisplay } from "./terminal-output";
@@ -73,7 +77,6 @@ import {
   normalizeNewDocPath,
   renderDocOutlineHtml,
   renderDocumentReaderHtml,
-  renderIndependentDocProjectPickerHtml,
   renameDraftForDoc,
   sortProjectDocs,
 } from "./doc-reading";
@@ -107,7 +110,6 @@ import { createManagedReviewController } from "./shell-dev-review";
 import { mountManagedReviewBrowser } from "./managed-review-browser";
 import { isAgentReadablePath, mountManagedSourceSelection } from "./managed-source-selection";
 import type { AgentWsClient, ApprovalPreferenceMode, LlmModelListItem, LlmRoleModelPreferences, MemoryItem, ProposalItem, SelfEvolutionSnapshotEvent, ServerEvent, WebSearchProvider, WorkRecordsOverviewResultEvent, ProjectItemsPageResultEvent } from "../../api/ws";
-import type { ProjectDocItem } from "../../api/ws";
 import { renderStopManager } from './stop-manager';
 import { mountTaskStrip } from './task-strip';
 import './task-strip.css';
@@ -147,6 +149,8 @@ import { loadCompanionWorld, saveCompanionWorld } from "./companion-world-store"
 import { buildCompanionWorldTurnContext } from "./companion-world-context";
 import { verifiedProjectEventToSharedEvent } from "./companion-world-app-events";
 import { normalizeTurnEvidenceEvent } from "./turn-evidence";
+import { mountTurnChangeReview } from "./turn-change-review";
+import "./turn-change-review.css";
 import "./unified.css";
 import "./topbar-shortcuts.css";
 import "./work-card.css";
@@ -167,10 +171,20 @@ import "./single-chat-tools.css";
 import { bindStarScene } from './star-scene';
 import './celestial.css';
 import { mountWorkBeacon } from './work-beacon';
-import { renderWorkTimeline } from './work-timeline';
+import './history-refine.css';
+import './dream-arrival.css';
+import './dream-settings.css';
+import './dream-evolution.css';
+import { renderDelivery, renderWorkTimeline, toolLabel } from './work-timeline';
 import './work-timeline.css';
 import './workspace-orbit.css';
 import './work-beacon.css';
+import './library.css';
+import './dream-header.css';
+import './dream-chat.css';
+import './dream-composer.css';
+import './dream-home.css';
+import { createLibrary } from './library';
 
 export type Perspective = "default" | "project" | "night";
 
@@ -567,6 +581,7 @@ export function mountUnifiedShell(
       allowed: isWorkbenchChatAllowed(),
       send: (text) => {
         const dispatch = client.sendMessage(text, undefined, { turnMode: currentTurnMode });
+        projectState.turnEvidenceRequestId = dispatch.requestId;
         chat.pushUserMessage(text, {
           requestId: dispatch.requestId,
           sessionId: dispatch.sessionId,
@@ -813,6 +828,7 @@ function refreshGlobalRoleModels(): void {
     }, 15_000);
   }
 
+  let settingsHostRoots: import("../../api/ws").HostScopeRoot[] | undefined;
   function refreshApprovalSettingsView(): void {
     settingsRenderedModelState = "";
     if (projectState.mainFocus === "settings" && (projectState.settingsSection || "appearance") === "models") renderSettingsStage();
@@ -969,7 +985,7 @@ function refreshGlobalRoleModels(): void {
     docDirty: false,
     docSaving: false,
     docConflictPrompt: false,
-    docsChatSplit: true,
+    docsChatSplit: false,
     docPlaceholderCount: 0,
     recentlyChangedDocs: new Set<string>(),
     pendingDocUndo: null,
@@ -996,6 +1012,7 @@ function refreshGlobalRoleModels(): void {
     terminalOutputTruncated: false,
     turnEvidence: [],
     turnEvidenceRunId: "",
+    turnEvidenceRequestId: "",
     turnEvidenceTotalCount: 0,
     turnEvidenceOmittedCount: 0,
     turnEvidenceExpanded: false,
@@ -1026,8 +1043,6 @@ function refreshGlobalRoleModels(): void {
   let statusText = "连接中…";
   let activeErrorDiagnosticAction: { diagnosticId: string; action: "cancel" | "retry" | "ask" } | null = null;
   const projectWorkerProgressStatus = new ProjectWorkerProgressStatus();
-  let projectWorkerProgressTimer: number | null = null;
-  let projectWorkerProgressVisible = false;
   let cancelledStatusTimer: number | null = null;
   let composerWhisperTimer: number | null = null;
   let destroyed = false;
@@ -1117,7 +1132,6 @@ function refreshGlobalRoleModels(): void {
       onTurnStart: (event) => {
         resetProcessJumpCursor();
         syncWorkingVisual();
-        resetTurnCacheStats();
         topbarState.intentLabel = event.intent_label;
         topbarState.checkerLabel = "";
         if (perspective === "night" && isRecallIntent(event.intent, event.intent_label)) {
@@ -1287,16 +1301,10 @@ function refreshGlobalRoleModels(): void {
       </aside>
       <div class="unified-main">
         <header class="unified-topbar" id="unified-topbar"></header>
-      <aside class="work-activity-rail" id="work-activity-rail" aria-label="工作动态">
-        <button type="button" class="work-activity-toggle" id="work-activity-toggle" aria-controls="work-activity-history" aria-haspopup="dialog">
-          <span class="work-activity-title">工作动态</span>
-          <span class="work-activity-state" id="work-activity-state">安静</span>
-        </button>
-        <div class="work-activity-list" id="work-activity-list" aria-live="polite"></div>
-      </aside>
       <button type="button" class="work-activity-compact-toggle" id="work-activity-compact-toggle" hidden>
         工作动态 <span id="work-activity-compact-count"></span>
       </button>
+      <div hidden id="batch-storage"><details id="workspace-batch" hidden></details></div>
       <div class="work-activity-history hidden" id="work-activity-history" role="dialog" aria-modal="true" aria-labelledby="work-activity-history-title"></div>
         <div class="thread-archive-banner hidden" id="thread-archive-banner">
           <span class="thread-archive-banner-text">归档线 · 只读回看（不会改回活线）</span>
@@ -1335,18 +1343,19 @@ function refreshGlobalRoleModels(): void {
           </section>
         </div>
         <div class="unified-composer-dock" id="unified-composer-dock">
-          <details id="workspace-batch" hidden></details>
           <section id="task-strip" aria-label="当前任务" hidden></section>
           <section class="unified-expand hidden" id="unified-expand"></section>
           <div class="unified-composer-meta" id="unified-composer-meta">
             <p class="unified-companion-tool-hint hidden" id="unified-companion-tool-hint" role="status" hidden></p>
             <div class="unified-status" id="unified-status"></div>
-            <div class="unified-token-bar hidden" id="unified-token-bar"></div>
           </div>
           <footer class="unified-composer" id="unified-composer">
-            <div class="unified-mode-toggle" id="unified-mode-toggle" role="group" aria-label="对话模式" data-mode="agent" title="切换 动手(Agent) / 只聊(Ask) 模式">
-              <button type="button" class="unified-mode-seg" data-mode-value="ask" aria-pressed="false">只聊</button>
-              <button type="button" class="unified-mode-seg" data-mode-value="agent" aria-pressed="true">动手</button>
+            <div class="composer-mode-tools">
+              <div class="unified-token-bar hidden" id="unified-token-bar"></div>
+              <div class="unified-mode-toggle" id="unified-mode-toggle" role="group" aria-label="对话模式" data-mode="agent" title="切换 动手(Agent) / 只聊(Ask) 模式">
+                <button type="button" class="unified-mode-seg" data-mode-value="ask" aria-pressed="false">只聊</button>
+                <button type="button" class="unified-mode-seg" data-mode-value="agent" aria-pressed="true">动手</button>
+              </div>
             </div>
             <button type="button" class="unified-btn" id="unified-stop" hidden>停止</button>
             <textarea class="unified-input" id="unified-input" rows="1" aria-label="输入消息" placeholder="${escapeHtml(timeOfDayPartnerPlaceholder("agent"))}"></textarea>
@@ -1366,33 +1375,13 @@ function refreshGlobalRoleModels(): void {
   let workActivityOpener: HTMLElement | null = null;
 
   function renderWorkActivity(): void {
-    const rail = root.querySelector<HTMLElement>("#work-activity-rail");
-    const list = root.querySelector<HTMLElement>("#work-activity-list");
-    const toggle = root.querySelector<HTMLButtonElement>("#work-activity-toggle");
-    const state = root.querySelector<HTMLElement>("#work-activity-state");
-    if (!rail || !list || !toggle || !state) return;
     const items = projectRecentWorkActivity(chat.model.blocks);
     const incident = incidentRepair.view();
-    const main = rail.closest<HTMLElement>(".unified-main");
-    const chatViewport = root.querySelector<HTMLElement>("#unified-chat");
-    const chatContentLeft = chatViewport
-      ? [...chatViewport.children].reduce((left, child) => {
-        const rect = child.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0 ? Math.min(left, rect.left) : left;
-      }, Number.POSITIVE_INFINITY)
-      : Number.POSITIVE_INFINITY;
-    const composerContent = root.querySelector<HTMLElement>(".unified-composer");
-    const contentLeft = Math.min(chatContentLeft, composerContent?.getBoundingClientRect().left ?? Number.POSITIVE_INFINITY);
-    const mainLeft = main?.getBoundingClientRect().left ?? 0;
-    const hasLeftGutter = window.innerWidth > 760 && Number.isFinite(contentLeft) && contentLeft - mainLeft >= 310;
     const activityCount = items.length + (incident ? 1 : 0);
-    rail.hidden = !activityCount || !hasLeftGutter;
     const compactToggle = root.querySelector<HTMLButtonElement>("#work-activity-compact-toggle");
     const compactCount = root.querySelector<HTMLElement>("#work-activity-compact-count");
-    if (compactToggle) compactToggle.hidden = !activityCount || hasLeftGutter;
+    if (compactToggle) compactToggle.hidden = !activityCount;
     if (compactCount) compactCount.textContent = activityCount ? `${activityCount} 项` : "";
-    state.textContent = activityCount ? `${activityCount} 项 · 查看完整历史` : "安静";
-    const statusText = { running: "进行中", ok: "已完成", fail: "失败", note: "记录" } as const;
     const incidentLabels = { unavailable: "暂不可修复", available: "待诊断", requesting: "请求已发送", send_failed: "请求未送达", running: "诊断修复中", candidate: "候选方案待确认", published: "已发布修复", blocked: "修复受阻", failed: "修复失败" } as const;
     const incidentHtml = incident ? `<article class="work-activity-item incident-repair-item is-${incident.status}">
       <span class="work-activity-marker" aria-hidden="true"></span>
@@ -1400,26 +1389,23 @@ function refreshGlobalRoleModels(): void {
       ${incident.status === "available" || incident.status === "send_failed" ? `<button type="button" class="incident-repair-action" data-incident-repair>诊断并修复</button>` : ""}</div>
       <span class="work-activity-status">${incidentLabels[incident.status]}</span>
     </article>` : "";
-    list.innerHTML = incidentHtml + items.map((item) => `<article class="work-activity-item is-${item.status}">
-      <span class="work-activity-marker" aria-hidden="true"></span>
-      <div class="work-activity-copy"><span class="work-activity-action">${escapeHtml(item.action || "工具动作")}</span>
-      ${item.path ? `<span class="work-activity-path" title="${escapeHtml(item.path)}">${escapeHtml(item.path)}</span>` : ""}</div>
-      <span class="work-activity-status">${statusText[item.status]}</span>
-    </article>`).join("");
     const history = root.querySelector<HTMLElement>("#work-activity-history");
+    const batch = root.querySelector<HTMLElement>("#workspace-batch")!;
     if (history && workActivityHistoryOpen) {
       const blocks = chat.model.blocks.filter((block): block is ProcessActivityBlock => block.kind === "process");
       history.innerHTML = `<div class="work-activity-history-backdrop" data-work-activity-dismiss></div>
         <section class="work-activity-history-panel" role="document">
           <header class="work-activity-history-header">
-            <div><h2 id="work-activity-history-title">工作历史与失败详情</h2><p>当前会话已记录的全部过程，只读回看。</p></div>
+            <div><h2 id="work-activity-history-title">工作历史</h2><p>按回合查看操作、文件改动与失败日志。</p></div>
             <button type="button" class="work-activity-history-close" id="work-activity-history-close" aria-label="关闭工作历史">×</button>
           </header>
           <div class="work-activity-history-body">${incidentHtml}${blocks.map((block) => `<section class="work-activity-history-turn"><h3>工作过程</h3>${renderActivityTimeline(block, { liveTurn: isLiveProcessBlock(block), toolsFoldOpen: true, toolDisplay: "all" })}</section>`).join("") || (incident ? "" : `<p class="work-activity-empty">暂无工作历史。</p>`)}</div>
         </section>`;
+      history.querySelector(".work-activity-history-body")!.prepend(batch);
       history.classList.remove("hidden");
       bindNewProcessToggles(history);
     } else if (history) {
+      root.querySelector("#batch-storage")!.append(batch);
       history.classList.add("hidden");
       history.innerHTML = "";
     }
@@ -1447,7 +1433,6 @@ function refreshGlobalRoleModels(): void {
     catch { incidentRepair.sendFailed(requestId); }
     renderWorkActivity();
   });
-  root.querySelector<HTMLButtonElement>("#work-activity-toggle")?.addEventListener("click", (event) => openWorkActivityHistory(event.currentTarget as HTMLElement));
   root.querySelector<HTMLButtonElement>("#work-activity-compact-toggle")?.addEventListener("click", (event) => openWorkActivityHistory(event.currentTarget as HTMLElement));
   root.querySelector<HTMLElement>("#work-activity-history")?.addEventListener("click", (event) => {
     const target = event.target as HTMLElement;
@@ -1866,33 +1851,23 @@ function refreshGlobalRoleModels(): void {
   const modeSegButtons = Array.from(modeToggleEl.querySelectorAll<HTMLButtonElement>(".unified-mode-seg"));
   const stopBtn = root.querySelector<HTMLButtonElement>("#unified-stop")!;
   const sendBtn = root.querySelector<HTMLButtonElement>("#unified-send")!;
+  const disposeSnippets = bindSnippetUI(chatEl, prompt => {
+    if (input.disabled || input.readOnly || chat.model.pendingToolPrompt || isViewingArchivedThread(projectState)) return false;
+    input.value += (input.value ? '\n\n' : '') + prompt;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+    return true;
+  });
   const confirmGlass = root.querySelector<HTMLElement>("#unified-confirm-glass")!;
   const workbenchDialogEl = root.querySelector<HTMLElement>("#workbench-dialog")!;
+  const dialog = mountWorkbenchDialog(workbenchDialogEl);
+  const { showWorkbenchPrompt, showWorkbenchConfirm } = dialog;
   const tokenBar = root.querySelector<HTMLElement>("#unified-token-bar")!;
+  const memoryMeter = mountMemoryMeter(tokenBar, escapeHtml, syncComposerMetaVisibility);
   const threadArchiveBannerEl = root.querySelector<HTMLElement>("#thread-archive-banner")!;
   const threadReturnActiveBtn = root.querySelector<HTMLButtonElement>("#thread-return-active")!;
   const sandboxWriteScopeBannerEl = root.querySelector<HTMLElement>("#sandbox-write-scope-banner")!;
   const sandboxWriteScopeBannerTextEl = root.querySelector<HTMLElement>("#sandbox-write-scope-banner-text")!;
-
-  let turnCachePromptTotal = 0;
-  let turnCacheCachedTotal = 0;
-  let lastLlmCacheRatio: number | undefined;
-  let lastTokenUsage: number | undefined;
-  let lastTokenLimit: number | undefined;
-  let lastMemoryDetails: { compactCount?: number; compactStatus?: string; recallSources?: string[]; compactBackground?: string; compactExperiment?: string } = {};
-
-  function resetTurnCacheStats(): void {
-    turnCachePromptTotal = 0;
-    turnCacheCachedTotal = 0;
-    lastLlmCacheRatio = undefined;
-  }
-
-  function recordLlmUsage(promptTokens: number, cachedTokens: number, cacheRatio: number): void {
-    turnCachePromptTotal += promptTokens;
-    turnCacheCachedTotal += cachedTokens;
-    lastLlmCacheRatio = cacheRatio;
-    updateTokenBar(lastTokenUsage, lastTokenLimit, lastMemoryDetails);
-  }
 
   // project panel elements (only used in project perspective)
   const projectEls = setupProjectPanel(root);
@@ -2100,6 +2075,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     fileDrop,
     onStatus: (text) => setStatus(text),
     allowSend: () => isWorkbenchChatAllowed(),
+    onSent: (dispatch) => { projectState.turnEvidenceRequestId = dispatch.requestId; },
     beforeSend: () => {
       topbarState.intentLabel = "";
       setStatus("发送中…");
@@ -2201,6 +2177,15 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const panel = menu.querySelector('.unified-topbar-more-panel');
     if (!panel) return;
     panel.querySelector('[data-restore-task-reminder]')?.remove();
+    panel.querySelector('[data-pause-current]')?.remove();
+    if (taskStrip.compactRun()) {
+      const pause = document.createElement('button');
+      pause.type = 'button'; pause.className = 'unified-btn'; pause.dataset.pauseCurrent = 'true';
+      pause.textContent = '暂停当前任务';
+      const run = chat.model.executionRunId;
+      pause.onclick = () => { if (run === chat.model.executionRunId) taskStrip.pauseCurrent(); menu.open = false; };
+      panel.append(pause);
+    }
     if (!taskStrip.hasDismissedReminder()) return;
     const restore = document.createElement('button');
     restore.type = 'button';
@@ -2254,17 +2239,26 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     processJumpTurnIndex = -1;
   }
 
+  function syncWorkRail(): void {
+    const m = chat.model;
+    const working = chat.isWorking();
+    const tools = working && m.currentTurnKey ? m.blocks.flatMap(block =>
+      block.kind === 'process' && isLiveProcessBlock(block) ? getProcessTools(block) : []) : [];
+    beacon.update({ working, tools, approval: Boolean(m.confirmPending), stopping: working && Boolean(m.cancelRequested),
+      replying: m.blocks.at(-1)?.kind === 'assistant-streaming', startedAt: m.turnActivityStartedAt,
+      sessionId: m.sessionId, runId: m.executionRunId, turnKey: m.currentTurnKey, finish: m.executionFinishReason,
+      batch: projectWorkerProgressStatus.snapshot({ sessionId:m.sessionId, runId:m.executionRunId,
+        executionState:m.executionState, turnActive:m.turnActive }) });
+  }
+
   function syncWorkingVisual(): void {
     const working = chat.isWorking();
     const workingChanged = lastSidebarWorking !== working;
     lastSidebarWorking = working;
     if (workingChanged) renderSidebarSessions();
     const approval = Boolean(chat.model.confirmPending);
-    const process = working ? findActiveProcessBlock() : undefined;
-    const tools = process && isLiveProcessBlock(process) ? getProcessTools(process) : [];
-    const view = beacon.update({ working, approval, tools, replying: chat.model.blocks.at(-1)?.kind === 'assistant-streaming', stopping: working && Boolean(chat.model.cancelRequested),
-      startedAt: chat.model.turnActivityStartedAt });
-    stars.sync(working, approval, view.tool);
+    syncWorkRail();
+    stars.sync(working, approval);
     projectState.turnInProgress = working;
     projectEls.goalCard.classList.add("hidden");
     projectEls.goalCard.dataset.goalStatus = deriveProjectGoalViewModel(projectState).status;
@@ -2326,9 +2320,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const hintVisible = !companionToolHintEl.hidden;
     const statusVisible =
       !statusEl.hidden && !statusEl.classList.contains("is-idle");
-    const tokenVisible =
-      !tokenBar.hidden && !tokenBar.classList.contains("hidden");
-    const showMeta = hintVisible || statusVisible || tokenVisible;
+    const showMeta = hintVisible || statusVisible;
     composerMetaEl.classList.toggle("hidden", !showMeta);
     composerMetaEl.hidden = !showMeta;
   }
@@ -2490,18 +2482,11 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   }
 
   function clearProjectWorkerProgressStatus(): void {
-    if (projectWorkerProgressTimer !== null) {
-      window.clearTimeout(projectWorkerProgressTimer);
-      projectWorkerProgressTimer = null;
-    }
     projectWorkerProgressStatus.clear();
-    if (projectWorkerProgressVisible) {
-      projectWorkerProgressVisible = false;
-      paintStatus(statusText);
-    }
   }
 
   function paintStatus(text: string): void {
+    statusEl.toggleAttribute('data-phase-clock', /^(?:等待模型|仍在执行|处理中)…/.test(text));
     statusEl.textContent = text;
     const idle = text === "就绪" && !shellEl.classList.contains("is-working");
     statusEl.classList.toggle("is-idle", idle);
@@ -2509,7 +2494,6 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   }
 
   function setStatus(text: string): void {
-    clearProjectWorkerProgressStatus();
     statusText = text;
     paintStatus(text);
   }
@@ -2532,17 +2516,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const progressText = projectWorkerProgressStatus.accept(event, context);
     if (!progressText) return;
     showWorkspaceBatch(workspaceBatch, projectWorkerProgressStatus.snapshot(context), escapeHtml);
-    if (projectWorkerProgressTimer !== null) window.clearTimeout(projectWorkerProgressTimer);
-    projectWorkerProgressVisible = true;
-    statusEl.textContent = progressText;
-    statusEl.classList.remove("is-idle");
-    syncComposerMetaVisibility();
-    projectWorkerProgressTimer = window.setTimeout(() => {
-      projectWorkerProgressTimer = null;
-      projectWorkerProgressStatus.clear();
-      projectWorkerProgressVisible = false;
-      paintStatus(statusText);
-    }, PROJECT_WORKER_PROGRESS_TTL_MS);
+    syncWorkRail();
   }
 
   /** Feed / 小互动：输入框上方短句，不触发聊天区重绘或滚动。 */
@@ -2613,67 +2587,6 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       if (!chat.isWorking() && !chat.model.confirmPending) setStatus("就绪");
       cancelledStatusTimer = null;
     }, 2000);
-  }
-
-  function updateTokenBar(
-    usage: number | undefined, limit: number | undefined,
-    details: { compactCount?: number; compactStatus?: string; recallSources?: string[]; compactBackground?: string; compactExperiment?: string } = lastMemoryDetails,
-  ): void {
-    // Ignore spurious zero from backend before deferred messages.jsonl is loaded.
-    if (usage === 0 && lastTokenUsage !== undefined && lastTokenUsage > 0) usage = lastTokenUsage;
-    if (usage !== undefined) lastTokenUsage = usage;
-    if (limit !== undefined) lastTokenLimit = limit;
-    const detailsWereOpen = tokenBar.querySelector<HTMLDetailsElement>(".unified-memory-details")?.open ?? false;
-    lastMemoryDetails = {
-      compactCount: details.compactCount !== undefined
-        ? (Number.isSafeInteger(details.compactCount) && details.compactCount >= 0 ? details.compactCount : undefined)
-        : lastMemoryDetails.compactCount,
-      compactStatus: details.compactStatus !== undefined
-        ? (typeof details.compactStatus === "string" ? details.compactStatus.trim().slice(0, 500) : undefined)
-        : lastMemoryDetails.compactStatus,
-      recallSources: details.recallSources !== undefined
-        ? (Array.isArray(details.recallSources)
-          ? details.recallSources.filter((item): item is string => typeof item === "string").slice(0, 20).map(item => item.slice(0, 200))
-          : undefined)
-        : lastMemoryDetails.recallSources,
-      compactBackground: details.compactBackground !== undefined
-        ? (typeof details.compactBackground === "string" ? details.compactBackground.trim().slice(0, 500) : undefined)
-        : lastMemoryDetails.compactBackground,
-      compactExperiment: details.compactExperiment !== undefined
-        ? (typeof details.compactExperiment === "string" ? details.compactExperiment.trim().slice(0, 500) : undefined)
-        : lastMemoryDetails.compactExperiment,
-    };
-    const hasUsage = usage !== undefined && limit !== undefined && Number.isFinite(usage) && Number.isFinite(limit) && limit > 0;
-    if (!hasUsage && lastMemoryDetails.compactCount === undefined
-        && !lastMemoryDetails.compactStatus && !lastMemoryDetails.recallSources?.length
-        && !lastMemoryDetails.compactBackground && !lastMemoryDetails.compactExperiment) {
-      tokenBar.classList.add("hidden");
-      syncComposerMetaVisibility();
-      return;
-    }
-    const ratio = hasUsage ? Math.max(0, usage! / limit!) : 0;
-    let cls = "unified-token-bar";
-    if (ratio >= 0.95) cls += " unified-token-red";
-    else if (ratio >= 0.85) cls += " unified-token-yellow";
-    tokenBar.className = cls;
-    const usageText = hasUsage
-      ? `上下文 ${Math.round(ratio * 100)}%（${Math.round(usage! / 1000)}k / ${Math.round(limit! / 1000)}k）`
-      : "上下文用量暂不可用";
-    const countText = lastMemoryDetails.compactCount === undefined ? "" : ` · 已压缩 ${lastMemoryDetails.compactCount} 次`;
-    const sourceText = lastMemoryDetails.recallSources?.length
-      ? `<p>记忆来源：${lastMemoryDetails.recallSources.map(source => escapeHtml(source)).join("、")}</p>` : "";
-    const compactText = lastMemoryDetails.compactStatus
-      ? `<p>最近压缩：${escapeHtml(lastMemoryDetails.compactStatus)}</p>` : "";
-    const backgroundText = lastMemoryDetails.compactBackground
-      ? `<p>后台压缩：${escapeHtml(lastMemoryDetails.compactBackground)}</p>` : "";
-    const experimentText = lastMemoryDetails.compactExperiment
-      ? `<p>自动策略实验：${escapeHtml(lastMemoryDetails.compactExperiment)}</p>` : "";
-    const detailsHtml = lastMemoryDetails.compactCount !== undefined || compactText || sourceText || backgroundText || experimentText
-      ? `<details class="unified-memory-details"${detailsWereOpen ? " open" : ""}><summary>记忆详情</summary>${lastMemoryDetails.compactCount !== undefined ? `<p>压缩次数：${lastMemoryDetails.compactCount}</p>` : ""}${compactText}${backgroundText}${experimentText}${sourceText}</details>`
-      : "";
-    tokenBar.innerHTML = `<span class="unified-token-summary">${usageText}${countText}</span>${detailsHtml}`;
-    tokenBar.title = "当前会话上下文占用与记忆处理信息";
-    syncComposerMetaVisibility();
   }
 
   function setComposerEnabled(enabled: boolean): void {
@@ -2847,7 +2760,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     })();
   }
 
-  async function openLatestOrdinarySession(): Promise<void> {
+  async function openLatestOrdinarySession(fromHome = false): Promise<void> {
     showNowChat();
     if (chat.isWorking()) {
       setStatus("助手执行中，先回到了对话；结束后再换回普通会话");
@@ -2861,6 +2774,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       .filter((item) => item.session_id && item.session_id !== current && !item.title.startsWith("[实验]"))
       .sort((left, right) => (right.updated_at || "").localeCompare(left.updated_at || ""));
     const next = ordinary[0];
+    if (!next && fromHome) { setStatus('还没有其他普通对话'); return; }
     if (next) {
       openSidebarSession(next.session_id, next.project_id || "", next.execution_lane === "sandbox" ? "sandbox" : "stable");
       return;
@@ -3015,6 +2929,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   function clearChatForSwitch(): void {
     clearSelfEvolutionProgress();
     taskStrip.clear();
+    clearProjectWorkerProgressStatus();
     showWorkspaceBatch(workspaceBatch, null, escapeHtml);
     autoRecognition = { sessionId: "", enabled: false, pending: "", action: "", error: false };
     chat.model.blocks = [];
@@ -3078,115 +2993,6 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       setStatus(`加载会话线失败：${err instanceof Error ? err.message : String(err)}`);
     }
   }
-
-  // ---- workbench dialog (Electron does not support window.prompt/confirm) ----
-  type WorkbenchDialogState =
-    | { kind: "prompt"; title: string; value: string; resolve: (value: string | null) => void }
-    | { kind: "confirm"; title: string; resolve: (value: boolean) => void };
-
-  let workbenchDialogState: WorkbenchDialogState | null = null;
-
-  function closeWorkbenchDialog(): void {
-    workbenchDialogState = null;
-    workbenchDialogEl.classList.add("hidden");
-    workbenchDialogEl.innerHTML = "";
-  }
-
-  function renderWorkbenchDialog(): void {
-    if (!workbenchDialogState) {
-      closeWorkbenchDialog();
-      return;
-    }
-    workbenchDialogEl.classList.remove("hidden");
-    if (workbenchDialogState.kind === "confirm") {
-      workbenchDialogEl.innerHTML = `
-        <div class="unified-confirm-glass-card" role="document">
-          <div class="unified-confirm-glass-title">${escapeHtml(workbenchDialogState.title)}</div>
-          <div class="unified-confirm-glass-actions">
-            <button type="button" class="unified-btn unified-btn-accent" id="workbench-dialog-ok">确定</button>
-            <button type="button" class="unified-btn" id="workbench-dialog-cancel">取消</button>
-          </div>
-        </div>
-      `;
-      return;
-    }
-    workbenchDialogEl.innerHTML = `
-      <div class="unified-confirm-glass-card" role="document">
-        <div class="unified-confirm-glass-title">${escapeHtml(workbenchDialogState.title)}</div>
-        <input
-          type="text"
-          class="workbench-dialog-input"
-          id="workbench-dialog-input"
-          value="${escapeHtml(workbenchDialogState.value)}"
-          autocomplete="off"
-          spellcheck="false"
-        />
-        <div class="unified-confirm-glass-actions">
-          <button type="button" class="unified-btn unified-btn-accent" id="workbench-dialog-ok">确定</button>
-          <button type="button" class="unified-btn" id="workbench-dialog-cancel">取消</button>
-        </div>
-      </div>
-    `;
-    const inputEl = workbenchDialogEl.querySelector<HTMLInputElement>("#workbench-dialog-input");
-    inputEl?.focus();
-    inputEl?.select();
-  }
-
-  function showWorkbenchPrompt(title: string): Promise<string | null> {
-    return new Promise((resolve) => {
-      workbenchDialogState = { kind: "prompt", title, value: "", resolve };
-      renderWorkbenchDialog();
-    });
-  }
-
-  function showWorkbenchConfirm(title: string): Promise<boolean> {
-    return new Promise((resolve) => {
-      workbenchDialogState = { kind: "confirm", title, resolve };
-      renderWorkbenchDialog();
-    });
-  }
-
-  workbenchDialogEl.addEventListener("click", (ev) => {
-    if (!workbenchDialogState) return;
-    const target = ev.target as HTMLElement;
-    if (target.id === "workbench-dialog-cancel") {
-      const state = workbenchDialogState;
-      closeWorkbenchDialog();
-      if (state.kind === "confirm") state.resolve(false);
-      else state.resolve(null);
-      return;
-    }
-    if (target.id !== "workbench-dialog-ok") return;
-    const state = workbenchDialogState;
-    if (state.kind === "confirm") {
-      closeWorkbenchDialog();
-      state.resolve(true);
-      return;
-    }
-    const inputEl = workbenchDialogEl.querySelector<HTMLInputElement>("#workbench-dialog-input");
-    const value = inputEl?.value ?? "";
-    closeWorkbenchDialog();
-    state.resolve(value);
-  });
-
-  workbenchDialogEl.addEventListener("keydown", (ev) => {
-    if (!workbenchDialogState) return;
-    if (ev.key === "Escape") {
-      ev.preventDefault();
-      const state = workbenchDialogState;
-      closeWorkbenchDialog();
-      if (state.kind === "confirm") state.resolve(false);
-      else state.resolve(null);
-      return;
-    }
-    if (ev.key !== "Enter" || workbenchDialogState.kind !== "prompt") return;
-    ev.preventDefault();
-    const state = workbenchDialogState;
-    const inputEl = workbenchDialogEl.querySelector<HTMLInputElement>("#workbench-dialog-input");
-    const value = inputEl?.value ?? "";
-    closeWorkbenchDialog();
-    state.resolve(value);
-  });
 
   // ---- new chat / new project (UX-POLISH §7.6) ----
   async function handleFreeChat(): Promise<void> {
@@ -3588,110 +3394,15 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     projectCallbacks.onReturnActiveThread();
   });
 
-  type IndependentDocRequest = { operation: "authorize" | "list" | "read" | "write" | "close"; projectId: string; path?: string };
-  const independentDocView = {
-    projectId: "", viewId: "", authorization: "idle" as "idle" | "authorizing" | "authorized" | "denied",
-    authRequestId: "", activeReadRequestId: "", docs: [] as ProjectDocItem[], currentPath: "", currentContent: "", mtime: 0, hash: "",
-    draft: "", view: "preview" as "preview" | "edit", dirty: false, saving: false, conflict: false,
-    notice: "", leavePrompt: false, leaveNext: null as (() => void) | null,
-    requests: new Map<string, IndependentDocRequest>(),
-  };
-
-  function independentRequest(operation: IndependentDocRequest["operation"], path?: string): string {
-    const requestId = crypto.randomUUID();
-    independentDocView.requests.set(requestId, { operation, projectId: independentDocView.projectId, ...(path ? { path } : {}) });
-    return requestId;
-  }
-
-  function closeIndependentView(): void {
-    const { projectId, viewId } = independentDocView;
-    if (projectId && viewId) {
-      const requestId = independentRequest("close");
-      try { client.closeProjectDocView(requestId, projectId, viewId); } catch { independentDocView.requests.delete(requestId); }
-    }
-    independentDocView.viewId = "";
-  }
-
-  function authorizeIndependentProject(projectId: string): void {
-    if (!projectId || projectId === independentDocView.projectId && independentDocView.authorization === "authorized") return;
-    closeIndependentView();
-    independentDocView.requests.clear();
-    independentDocView.projectId = projectId;
-    independentDocView.authorization = "authorizing";
-    independentDocView.viewId = "";
-    independentDocView.docs = [];
-    independentDocView.currentPath = "";
-    independentDocView.currentContent = "";
-    independentDocView.draft = "";
-    independentDocView.dirty = false;
-    independentDocView.saving = false;
-    independentDocView.conflict = false;
-    independentDocView.notice = "正在请求后端确认文档访问权限…";
-    const requestId = independentRequest("authorize");
-    independentDocView.authRequestId = requestId;
-    try { client.authorizeProjectDocView(requestId, projectId); }
-    catch (error) {
-      independentDocView.requests.delete(requestId);
-      independentDocView.authorization = "denied";
-      independentDocView.notice = `无法请求访问权限：${error instanceof Error ? error.message : String(error)}`;
-    }
-    renderDocumentPane();
-  }
-
-  function requestIndependentDocList(): void {
-    if (!independentDocView.viewId) return;
-    const requestId = independentRequest("list");
-    client.listProjectDocView(requestId, independentDocView.projectId, independentDocView.viewId);
-  }
-
-  function openIndependentDocument(path: string): void {
-    if (!path || !independentDocView.viewId) return;
-    if (independentDocNavigationBlocked(independentDocView.saving)) { independentDocView.notice = "保存完成前不能切换文档，以免丢失正在提交的修改。"; renderDocumentPane(); return; }
-    const open = () => {
-      independentDocView.currentPath = path;
-      independentDocView.currentContent = "";
-      independentDocView.draft = "";
-      independentDocView.view = "preview";
-      independentDocView.dirty = false;
-      independentDocView.conflict = false;
-      independentDocView.notice = "正在读取文档…";
-      const requestId = independentRequest("read", path);
-      independentDocView.activeReadRequestId = requestId;
-      client.readProjectDocView(requestId, independentDocView.projectId, independentDocView.viewId, path);
-      renderDocumentPane();
-    };
-    if (independentDocView.dirty) {
-      independentDocView.leaveNext = open;
-      independentDocView.leavePrompt = true;
-      renderDocumentPane();
-      return;
-    }
-    open();
-  }
-
-  function saveIndependentDocument(after?: () => void): void {
-    const state = independentDocView;
-    if (!state.viewId || !state.currentPath || state.saving || !state.dirty) return;
-    const requestId = independentRequest("write", state.currentPath);
-    const request = state.requests.get(requestId)!;
-    (request as IndependentDocRequest & { content?: string }).content = state.draft;
-    state.saving = true;
-    state.notice = "正在保存文档…";
-    if (after) state.leaveNext = after;
-    try { client.writeProjectDocView(requestId, state.projectId, state.viewId, state.currentPath, state.draft, state.mtime, state.hash); }
-    catch (error) { state.requests.delete(requestId); state.saving = false; state.notice = `保存失败：${error instanceof Error ? error.message : String(error)}`; }
-    renderDocumentPane();
-  }
-
-  function finishIndependentLeave(discard: boolean): void {
-    const state = independentDocView;
-    if (discard) { state.draft = state.currentContent; state.dirty = false; }
-    const next = state.leaveNext;
-    state.leaveNext = null;
-    state.leavePrompt = false;
-    next?.();
-    renderDocumentPane();
-  }
+  const documents = createIndependentDocuments(client, {
+    render: renderDocumentPane,
+    enterReader: () => { libraryHome = false; },
+    getLibrary: () => library,
+    isHome: () => libraryHome,
+    takePendingPath: () => { const path = pendingBook; pendingBook = ''; return path; },
+  });
+  const { independentDocView, independentRequest, closeIndependentView, authorizeIndependentProject,
+    requestIndependentDocList, openIndependentDocument, saveIndependentDocument, finishIndependentLeave } = documents;
   let pendingDocAction: "rename" | "delete" | "write" | "create" | null = null;
   let docLeaveNext: (() => void) | null = null;
   let docLeavePrompt = false;
@@ -3732,6 +3443,15 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   }
 
   function requestLeaveDocument(next: () => void): boolean {
+    if (!projectState.projectId && independentDocView.authorization === 'authorized') {
+      if (independentDocView.saving) return false;
+      if (independentDocView.dirty) {
+        independentDocView.leaveNext = next;
+        independentDocView.leavePrompt = true;
+        renderDocumentPane();
+        return false;
+      }
+    }
     if (!isDocDirty()) return true;
     captureDocDraftFromEditor();
     docLeaveNext = next;
@@ -4029,7 +3749,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     shellEl.dataset.rail = tab;
     projectState.switchConfirmTarget = null;
     if (tab === "docs") {
-      openDocumentReader();
+      showLibrary();
       return;
     }
     if (tab === "now") {
@@ -4057,7 +3777,6 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     clearDocGateStatus();
     setMainFocus("chat", { restoreComposerFocus });
     refreshTopbar();
-    refreshTopbar();
   }
 
   const DOC_GATE_STATUS = new Set(["请先打开项目"]);
@@ -4084,19 +3803,21 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       ? `${currentPartnerName()}动态`
       : runtimeToolOpen
         ? "终端与服务"
-        : ({ document: "文档", projects: "项目", settings: "设置", music: "听歌", "shell-dev": "进化空间", chat: "工具" } as Partial<Record<MainFocus, string>>)[focus] ?? "工具";
+        : ({ document: "星屿书阁", projects: "项目", settings: "设置", music: "听歌", "shell-dev": "进化空间", chat: "工具" } as Partial<Record<MainFocus, string>>)[focus] ?? "工具";
     toolCloseBtn.textContent = pageToolOpen ? "回到对话" : currentWorkShellOpen ? "收起" : "关闭";
     toolCloseBtn.title = pageToolOpen ? "离开这一页，回到对话" : currentWorkShellOpen ? "收起动态面板" : "关闭";
     // Full-page tools own the stage (完整页面). Chat stays mounted but is not left-split.
     shellEl.dataset.mainFocus = focus;
     shellEl.dataset.rail = projectState.railTab;
-    shellEl.classList.toggle("is-tool-fullpage", pageToolOpen);
+    const comparing = focus === 'document' && !libraryHome && projectState.docsChatSplit && Boolean(projectState.projectId);
+    if (focus !== 'document') { clearPreview(); pendingBook = ''; projectState.docsChatSplit = false; }
+    shellEl.classList.toggle("is-tool-fullpage", pageToolOpen && !comparing);
     shellEl.classList.toggle("is-current-work-overlay", currentWorkShellOpen);
-    shellEl.classList.remove("is-docs-split");
-    chatEl.classList.toggle("hidden", pageToolOpen);
+    shellEl.classList.toggle("is-docs-split",comparing);
+    chatEl.classList.toggle("hidden", pageToolOpen && !comparing);
     documentEl.classList.toggle("hidden", focus !== "document");
     projectsEl.classList.toggle("hidden", focus !== "projects");
-    chatEl.hidden = pageToolOpen;
+    chatEl.hidden = pageToolOpen && !comparing;
     documentEl.hidden = focus !== "document";
     projectsEl.hidden = focus !== "projects";
     settingsEl.hidden = focus !== "settings";
@@ -4107,9 +3828,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     shellDevEl.classList.toggle("hidden", focus !== "shell-dev");
     currentWorkEl.hidden = !currentWorkShellOpen;
     currentWorkEl.classList.toggle("hidden", !currentWorkShellOpen);
-    composerDock.hidden = pageToolOpen;
-    composer.hidden = pageToolOpen;
-    statusEl.hidden = pageToolOpen;
+    composerDock.hidden = pageToolOpen && !comparing;
+    composer.hidden = pageToolOpen && !comparing;
+    statusEl.hidden = pageToolOpen && !comparing;
     tokenBar.hidden = !chatFocus;
     syncComposerMetaVisibility();
     if (focus === "document") {
@@ -4128,6 +3849,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       if (projectState.settingsSection === "models") {
         refreshGlobalRoleModels();
         refreshApprovalPreferences();
+        client.listHostScope?.();
         refreshWebSearchPreferences();
       }
       resetSettingsScroll();
@@ -4190,6 +3912,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         roleModels: globalRoleModels,
         webSearch: webSearchPreferences,
         autoRecognition: { enabled: autoRecognition.enabled, pending: !!autoRecognition.pending, available: !!autoRecognition.sessionId && autoRecognition.sessionId === chat.model.sessionId, error: autoRecognition.error },
+        hostRoots: settingsHostRoots,
         approvalPolicy: approvalPreferences,
         mcpSettings: mcpSettings.state,
         userMemory: userMemoryView,
@@ -4229,6 +3952,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     if (section === "models") {
       refreshGlobalRoleModels();
       refreshApprovalPreferences();
+      client.listHostScope?.();
       refreshWebSearchPreferences();
     }
     renderSettingsStage();
@@ -4808,14 +4532,144 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     projectsEl.innerHTML = renderProjectsStage(projectState);
   }
 
+  const library = createLibrary(escapeHtml);
+  let libraryHome = false;
+  let pendingBook = '';
+  let previewHost: HTMLElement | null = null;
+  let releasePreview: (() => void) | undefined;
+  function clearPreview() {
+    releasePreview?.(); releasePreview = undefined; previewHost = null;
+  }
+  function showLibrary() {
+    if (projectState.docSaving || independentDocView.saving) return;
+    if (independentDocView.dirty && !projectState.projectId) {
+      independentDocView.leaveNext = showLibrary;
+      independentDocView.leavePrompt = true;
+      renderDocumentPane(); return;
+    }
+    if (!requestLeaveDocument(showLibrary)) return;
+    clearPreview();
+    pendingBook = '';
+    libraryHome = true;
+    projectState.docsChatSplit = false;
+    setMainFocus('document');
+    if (projectState.projectId) requestDocList();
+    else client.listProjects();
+  }
+  function libraryPage() {
+    const state = independentDocView;
+    const bound = projectState.projectId;
+    const picker = bound ? `<div class="library-project-current"><span>当前工作区</span><strong>${escapeHtml(bound)}</strong><button data-library="catalog">打开项目目录</button></div>`
+      : (() => { const pv = library.projectView(); const all = projectState.projects.filter(p => p.id.toLowerCase().includes(pv.query.toLowerCase())); const shown = pv.showAll ? all : all.slice(0, 6); return `<section class="library-project-picker"><div class="library-picker-heading"><strong>项目目录</strong><span>${all.length} 个工作区</span></div><label class="library-project-search"><span>⌕</span><input type="search" aria-label="搜索工作区" placeholder="搜索工作区" value="${escapeHtml(pv.query)}"></label><div class="library-project-grid">${shown.map(project => `<button type="button" class="library-project-card${state.projectId === project.id ? ' is-selected' : ''}" data-library="project" data-project="${escapeHtml(project.id)}"><i aria-hidden="true">${escapeHtml(Array.from(project.id)[0]?.toUpperCase() || "✦")}</i><strong>${escapeHtml(project.id)}</strong></button>`).join('')}</div>${all.length > 6 ? `<button type="button" class="library-project-more" data-library="projects-more">${pv.showAll ? '收起项目' : `显示全部 ${all.length} 个项目`}</button>` : ''}${!all.length ? '<p class="library-project-none">没有匹配的工作区</p>' : ''}${state.notice ? `<p role="status">${escapeHtml(state.notice)}</p>` : ''}</section>`; })();
+    const ids = bound ? [bound] : projectState.projects.map(p=>p.id);
+    return library.home(ids,picker);
+  }
+  function readingTools(project:string,path:string) {
+    if (!path) return '<div class="library-tools"><button data-library="home">‹ 书阁</button></div>';
+    const book = library.entry(project,path);
+    return `<div class="library-tools"><button data-library="home">‹ 书阁</button>
+      <button data-library="pin" aria-pressed="${book.pin}">${book.pin?'★ 已收藏':'☆ 收藏'}</button>
+      <span>${escapeHtml(project)}${book.source ? ` · 来源会话 ${escapeHtml(book.source)}` : ''}</span></div>${library.diff(project,path)}`;
+  }
+  function rememberPosition(project:string,path:string) {
+    const pane = documentEl.querySelector<HTMLElement>('.unified-document-reader');
+    if (!pane || !path) return;
+    const book = library.entry(project,path);
+    pane.scrollTop = book.scroll;
+    pane.onscroll = () => {
+      book.scroll = pane.scrollTop;
+      const range = pane.scrollHeight - pane.clientHeight;
+      if (range > 0) book.progress = Math.max(0, Math.min(100, Math.round(100 * pane.scrollTop / range)));
+    };
+    pane.addEventListener('scrollend', library.persist);
+  }
+  documentEl.addEventListener('input', event => {
+    const field = event.target as HTMLInputElement;
+    if (field.matches('.library-project-search input')) {
+      library.projectFilter(field.value);
+      // Keep the actual input mounted during IME composition.
+      const template = document.createElement('template');
+      template.innerHTML = libraryPage();
+      const picker = field.closest('.library-project-picker')!;
+      const next = template.content.querySelector('.library-project-picker')!;
+      for (const selector of ['.library-picker-heading', '.library-project-grid']) {
+        picker.querySelector(selector)?.replaceWith(next.querySelector(selector)!);
+      }
+      picker.querySelectorAll('.library-project-more,.library-project-none').forEach(node=>node.remove());
+      next.querySelectorAll('.library-project-more,.library-project-none').forEach(node=>picker.append(node));
+      return;
+    }
+    if (!field.matches('.library-search input')) return;
+    library.search(field.value);
+    const temp = document.createElement('div');
+    temp.innerHTML = libraryPage();
+    documentEl.querySelector('.library-empty')?.remove();
+    const grid = documentEl.querySelector('.library-grid');
+    grid?.replaceChildren(...temp.querySelector('.library-grid')!.children);
+    const empty = temp.querySelector('.library-empty');
+    if (empty) grid?.after(empty);
+  });
+  documentEl.addEventListener('change', async event => {
+    const field = event.target as HTMLInputElement;
+    if (!field.matches('[data-library-file]')) return;
+    const file = field.files?.[0];
+    if (!file) return;
+    clearPreview();
+    const host = document.createElement('section');
+    host.className = 'library-local';
+    previewHost = host;
+    host.textContent = '正在本地预览…';
+    renderDocumentPane();
+    try {
+      const {previewLocalFile} = await import('./library-preview');
+      const dispose = await previewLocalFile(file,host);
+      if (previewHost === host) releasePreview = dispose; else dispose();
+    } catch { host.textContent = '无法预览此文件，请检查格式或大小。'; }
+  });
+  documentEl.addEventListener('click', event => {
+    const btn = (event.target as HTMLElement).closest<HTMLElement>('[data-library],[data-shelf]');
+    if (!btn) return;
+    const state = independentDocView;
+    if (btn.dataset.shelf !== undefined) { library.select(Number(btn.dataset.shelf)); renderDocumentPane(); return; }
+    switch (btn.dataset.library) {
+      case 'home': showLibrary(); return;
+      case 'preview': documentEl.querySelector<HTMLInputElement>('[data-library-file]')?.click(); return;
+      case 'catalog': libraryHome = false; renderDocumentPane(); return;
+      case 'projects-more': library.toggleProjects(); renderDocumentPane(); return;
+      case 'project': { const project = btn.dataset.project; if (project) { pendingBook = ''; authorizeIndependentProject(project); } return; }
+      case 'pin': {
+        const book = library.entry(projectState.projectId || state.projectId,projectState.projectId ? projectState.currentDocPath : state.currentPath);
+        book.pin = !book.pin; library.persist();
+        btn.textContent = book.pin ? '★ 已收藏' : '☆ 收藏'; btn.setAttribute('aria-pressed',String(book.pin)); return;
+      }
+      case 'open': {
+        const project = btn.dataset.project!, path = btn.dataset.path!;
+        if (projectState.projectId) {
+          if (project === projectState.projectId && projectState.projectDocs.some(d=>d.path===path)) openDocument(path);
+        } else if (projectState.projects.some(p=>p.id===project)) {
+          pendingBook = path;
+          if (state.authorization === 'authorized' && state.projectId === project) requestIndependentDocList();
+          else authorizeIndependentProject(project);
+        }
+      }
+    }
+  });
+
   function renderDocumentPane(): void {
+    if (libraryHome) {
+      if (previewHost) {
+        documentEl.innerHTML = '<div class="library-tools"><button data-library="home">‹ 返回书阁</button><span>本地只读 · 不上传</span></div>';
+        documentEl.append(previewHost);
+      } else documentEl.innerHTML = libraryPage();
+      return;
+    }
     const agentRepoDoc =
       !projectState.projectId
       && isAgentReadablePath(projectState.currentDocPath)
       && Boolean(projectState.currentDocContent);
     if (!projectState.projectId && !agentRepoDoc) {
       if (independentDocView.authorization !== "authorized" || !independentDocView.viewId) {
-        documentEl.innerHTML = renderIndependentDocProjectPickerHtml(projectState.projects, independentDocView.projectId);
+        documentEl.innerHTML = libraryPage();
         const notice = independentDocView.notice;
         if (notice) { const status = documentEl.querySelector<HTMLElement>(".independent-doc-access-pending"); if (status) status.textContent = notice; }
         return;
@@ -4828,8 +4682,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         dirty: independent.dirty, saving: independent.saving, conflictPrompt: independent.conflict, leavePrompt: independent.leavePrompt,
         independentMode: true,
       });
-      const noticeHtml = independent.notice ? `<p class="independent-doc-access-pending" role="status">${escapeHtml(independent.notice)}</p>` : "";
-      documentEl.innerHTML = renderIndependentDocProjectPickerHtml(projectState.projects, independent.projectId, true) + noticeHtml + html;
+      documentEl.innerHTML = readingTools(independent.projectId,independent.currentPath) + (independent.notice ? `<p class="library-inline-notice" role="status">${escapeHtml(independent.notice)}</p>` : "") + html;
+      rememberPosition(independent.projectId,independent.currentPath);
       const outlineHost = documentEl.querySelector<HTMLElement>(".doc-outline-body");
       const reader = documentEl.querySelector<HTMLElement>(".unified-document-content");
       if (reader) { const outline = finalizeDocumentOutline(reader, independent.view === "edit" ? independent.draft : independent.currentContent); if (outlineHost) outlineHost.innerHTML = renderDocOutlineHtml(outline); }
@@ -4904,9 +4758,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       renameDraft: projectState.renameDraft,
       deleteConfirmPath: projectState.deleteConfirmPath,
     });
-    documentEl.innerHTML = html;
-    // The tool always shares the stage with chat; do not offer a document-only mode.
-    documentEl.querySelector('[data-action="toggle-docs-chat-split"]')?.remove();
+    documentEl.innerHTML = readingTools(projectState.projectId,path) + html;
     const reader = documentEl.querySelector(".unified-document-content");
     let resolved = outline;
     if (reader && projectState.docView === "preview") {
@@ -4925,7 +4777,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     }
     if (!docLeavePrompt) {
       const readerPane = documentEl.querySelector<HTMLElement>(".unified-document-reader");
-      if (readerPane) readerPane.scrollTop = 0;
+      if (readerPane) rememberPosition(projectState.projectId,path);
       else documentEl.scrollTop = 0;
     }
   }
@@ -5002,6 +4854,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       });
       return;
     }
+    libraryHome = false;
     projectState.currentDocPath = rel;
     projectState.currentDocContent = preview.text;
     projectState.docEditDraft = preview.text;
@@ -5049,6 +4902,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     }
     path = normalizeAgentDocPath(path);
     if (!path) return;
+    libraryHome = false;
     const samePath = projectState.currentDocPath === path;
     if (!samePath && isDocDirty()) {
       requestLeaveDocument(() => openDocument(path));
@@ -5532,7 +5386,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     let maxRunningMs = 0;
     let maxLlmWaitMs = 0;
     for (const block of chat.model.blocks) {
-      if (block.kind !== "process") continue;
+      if (block.kind !== "process" || !isLiveProcessBlock(block)) continue;
       for (const tool of getProcessTools(block)) {
         if (tool.status === "running" && tool.startedAt) {
           maxRunningMs = Math.max(maxRunningMs, now - tool.startedAt);
@@ -5551,9 +5405,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       turnStartedAt > 0 && chat.isWorking() ? now - turnStartedAt : 0;
     const elapsedMs = Math.max(maxRunningMs, maxLlmWaitMs, turnElapsedMs);
     if (elapsedMs >= 1000 && !chat.model.cancelRequested) {
-      const sec = Math.floor(elapsedMs / 1000);
       if (chat.model.confirmPending) {
-        setStatus(`等待确认… ${sec}s`);
+        setStatus("等待确认…");
         return;
       }
     }
@@ -5564,9 +5417,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     ) {
       const sec = Math.floor(elapsedMs / 1000);
       if (maxRunningMs >= 1000) {
-        setStatus(`仍在执行… ${sec}s`);
+        setStatus(`仍在执行… ${Math.floor(maxRunningMs / 1000)}s`);
       } else if (maxLlmWaitMs >= 1000) {
-        setStatus(`等待模型… ${sec}s`);
+        setStatus(`等待模型… ${Math.floor(maxLlmWaitMs / 1000)}s`);
       } else if (statusText === "发送中…" || statusText.startsWith("发送中")) {
         setStatus(`处理中… ${sec}s`);
       } else if (
@@ -5575,7 +5428,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         statusText.startsWith("等待模型")
       ) {
         setStatus(
-          maxLlmWaitMs > 0 ? `等待模型… ${sec}s` : `处理中… ${sec}s`,
+          maxLlmWaitMs > 0 ? `等待模型… ${Math.floor(maxLlmWaitMs / 1000)}s` : `处理中… ${sec}s`,
         );
       }
     }
@@ -5775,16 +5628,16 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     const last = tools.at(-1);
     const failures = tools.filter(t => t.status === 'fail').length;
     const running = tools.find(t => t.status === 'running');
-    const summary = live && running ? `正在执行 · ${escapeHtml((running.summary || running.tool).slice(0, 64))}`
+    const summary = live && running ? `正在执行 · ${escapeHtml(toolLabel(running))}`
       : `${tools.length} 条工具记录${failures ? ` · ${failures} 条失败` : ''}`;
     const oldTrace = last && chatEl.querySelector<HTMLDetailsElement>(`details[data-trace="${CSS.escape(tools[0].callId)}"]`);
-    const expanded = oldTrace && oldTrace.dataset.live === String(live) ? oldTrace.open : live;
+    const expanded = oldTrace && oldTrace.dataset.live === String(live) ? oldTrace.open : false;
     const timeline = last ? `<details class="work-trace" data-live="${live}" data-trace="${escapeHtml(tools[0].callId)}"${expanded ? ' open' : ''}>
       <summary>${summary}</summary>${renderWorkTimeline(tools)}<button type="button" data-work-history>查看完整工作记录</button></details>` : '';
     const content = rest.length
       ? renderBlocksFlat(rest)
       : '<div class="unified-pet-waiting" aria-hidden="true"><span></span><span></span><span></span></div>';
-    return `${renderBlocksFlat(blocks.slice(0, 1))}<div class="unified-pet-row${settled ? " is-settled" : ""}" data-pet-state="${state}">${renderPetAvatarHtml(state, settled)}<div class="unified-pet-content">${renderPetNameHtml(state)}${timeline}${content}</div></div>`;
+    return `${renderBlocksFlat(blocks.slice(0, 1))}<div class="unified-pet-row${settled ? " is-settled" : ""}" data-pet-state="${state}">${renderPetAvatarHtml(state, settled)}<div class="unified-pet-content">${renderPetNameHtml(state)}${timeline}${content}${live ? "" : renderDelivery(tools)}</div></div>`;
   }
 
   /** Only the live turn (or the latest turn for 2.5s after completion) keeps animating; older turns settle on static frame. */
@@ -5842,13 +5695,16 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         if (!isRecentTurnBlock(block.turnIndex)) cls += " unified-turn-dim";
         if (recallHighlightTurns.has(block.turnIndex)) cls += " unified-turn-recall";
       }
+      const historyId = block.persistence?.requestId ?? block.historyRequestId;
+      const historyLink = projectState.projectId && historyId && /^[a-f0-9-]{36}$/.test(historyId) && !isViewingArchivedThread(projectState)
+        ? `<button type="button" class="turn-review-link" data-action="turn-change-review" data-turn-id="${historyId}">改动与测试</button>` : '';
       const persistenceLabel = userMessagePersistenceLabel(block.persistence?.state);
       const persistenceHtml = persistenceLabel
         ? ` <small class="unified-message-persistence" role="status">· ${persistenceLabel}</small>`
         : "";
       return `<article class="${cls}" data-turn-index="${block.turnIndex}">
         <div class="unified-turn-label">你</div>
-        <div class="unified-turn-body msg-parts">${userMessageParts(block.text)}${persistenceHtml}</div>
+        <div class="unified-turn-body msg-parts">${userMessageParts(block.text)}${persistenceHtml}${historyLink}</div>
       </article>`;
     }
     if (block.kind === "work-instruction") {
@@ -5984,6 +5840,8 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       return entry ? renderWorkCardEntry(entry) : `<section class="work-card-unavailable">历史工作卡片引用无效，未读取其他卡片。</section>`;
     }
     if (block.kind === "notice") {
+      // Keep storage uncertainty, denials and errors visible. These are legacy no-op receipts only.
+      if (['本次没有得到唯一、明确的工作记录候选；未写入。','本次未得到唯一、明确的记录候选，未写入工作记录。','工具失败后仍未确认完成；正在进行一次有界核查机会。'].includes(block.text.trim())) return '';
       const adoptPath = block.plainText ? null : adoptPathFromNotice(block.text);
       if (adoptPath) {
         return `<div class="unified-file-chips">${renderAdoptChip(adoptPath)}</div>`;
@@ -6015,6 +5873,14 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       let rawEvidence = "";
       try { rawEvidence = JSON.stringify(diagnostic.evidence ?? {}, null, 2); } catch { rawEvidence = "无法显示原始现场"; }
       const running = diagnostic.status === "running";
+      if (diagnostic.status === "captured") {
+        const exit = /^exit_code=(-?\d+),\s*expected_exit_code=(-?\d+)$/.exec(diagnostic.summary.trim());
+        return `<details class="error-diagnostic-card error-diagnostic-captured" data-error-diagnostic="${escapeHtml(diagnostic.diagnostic_id)}" aria-label="待调查错误现场">
+          <summary>${exit ? '一条命令未通过检查 · 退出码 ' + exit[1] : '操作未完成 · ' + escapeHtml(diagnostic.summary.slice(0,90))}</summary>
+          <p class="error-diagnostic-summary">${escapeHtml(diagnostic.summary)}</p>
+          <div class="error-diagnostic-actions"><button type="button" class="unified-btn unified-btn-ghost" data-error-diagnostic-retry="${escapeHtml(diagnostic.diagnostic_id)}">调查原因</button></div>
+        </details>`;
+      }
       const failureHtml = diagnostic.diagnosis_failure
         ? `<p class="error-diagnostic-failure" role="status">${escapeHtml(diagnostic.diagnosis_failure)}</p>` : "";
       const reportHtml = diagnostic.report
@@ -6052,6 +5918,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         mainFocus: projectState.mainFocus,
         perspective,
       });
+      if (block.resolved && !isConfirmInProgressLabel(block.resolved) && block.preview.startsWith('工作记录单次外发确认\n') && block.resolved === '已完成执行') return '';
       if (requiresExternalHandoffReview(block.preview, block.confirmKind)) {
         // The composer/document hint is the only live review surface.
         if (!block.resolved || isConfirmInProgressLabel(block.resolved)) return "";
@@ -6540,11 +6407,41 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     await hydrateAgentTextElements(root, ".unified-inline-file-body[data-agent-path]");
   }
 
+  // Stream patches replace nodes; trigger only once per phase, never on history loads.
+  let enteringTurn = '';
+  let replyEntered = false;
+  function animateTurn(): void {
+    const card = chatEl.querySelector('.unified-turn-card.is-live');
+    const key = chat.model.sessionId + ':' + chat.currentTurnIndex();
+    const enter = (el?: Element | null) => {
+      if (el && !window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+        el.animate([{opacity:.45, translate:'0 9px'}, {opacity:1,translate:'0 0'}], {duration:240,easing:'ease-out'});
+    };
+    if (!card) {
+      if (enteringTurn && enteringTurn.startsWith(chat.model.sessionId + ':')) {
+        const last = chatEl.querySelector('.unified-turn-card:last-of-type');
+        if (!replyEntered) enter(last?.querySelector('.unified-turn-assistant'));
+        enter(last?.querySelector('.dream-delivery'));
+      }
+      enteringTurn = '';
+      return;
+    }
+    if (enteringTurn !== key) {
+      enteringTurn = key;
+      replyEntered = false;
+      enter(card.querySelector('.unified-turn-user'));
+      enter(card.querySelector('.unified-pet-avatar'));
+    }
+    const response = card.querySelector('.unified-turn-assistant');
+    if (response && !replyEntered) { replyEntered = true; enter(response); }
+  }
+
   function renderChat(): void {
     // Keep the task update inside the transcript flow, but outside renderChat's keyed child set.
     selfEvolutionEl.remove();
     // Immediate paint; coalesce bursty follow-ups (streaming deltas) into one trailing pass.
     doRender();
+    animateTurn();
     if (selfEvolutionEl.hidden || selfEvolutionProgress.current()?.session_id === chat.model.sessionId) chatEl.append(selfEvolutionEl);
     syncPendingConfirmComposerHint();
     settlePetAvatars();
@@ -6747,11 +6644,17 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       });
       return;
     }
+    const home = (ev.target as HTMLElement).closest<HTMLElement>('.unified-presence-stage [data-home-action]');
+    if (home) {
+      if (home.dataset.homeAction === 'recent') void openLatestOrdinarySession(true);
+      else if (home.dataset.homeAction === 'create') void handleNewProject();
+      return;
+    }
     const quickChip = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-quick-prompt]");
     if (quickChip?.dataset.quickPrompt) {
-      input.value = quickChip.dataset.quickPrompt;
+      if (!input.value.trim()) input.value = quickChip.dataset.quickPrompt;
       input.dispatchEvent(new Event("input"));
-      sendBtn.click();
+      input.focus();
       return;
     }
     const avatarEl = (ev.target as HTMLElement).closest<HTMLElement>(".unified-pet-avatar");
@@ -7765,8 +7668,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       input.focus();
       if (projectState.docsChatSplit) {
         syncMainFocusView();
+        input.focus();
       } else {
-        showNowChat();
+        showNowChat(true);
       }
       return;
     }
@@ -7865,6 +7769,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
   documentEl.addEventListener("change", (ev) => {
     const select = (ev.target as HTMLElement).closest<HTMLSelectElement>("[data-independent-doc-project-select]");
     if (!select) return;
+    pendingBook = '';
     const nextProjectId = select.value;
     const state = independentDocView;
     if (independentDocNavigationBlocked(state.saving)) { state.notice = "保存完成前不能切换项目，以免丢失正在提交的修改。"; renderDocumentPane(); return; }
@@ -8127,7 +8032,9 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     renderChat();
   }
   // ---- server events ----
+  const turnChangeReview = mountTurnChangeReview({ client, getSessionId: () => chat.model.sessionId });
   const off = client.onEvent((event: ServerEvent) => {
+    if (turnChangeReview.handleEvent(event)) return;
     // Review messages come from the Host dispatcher;
     // request/session/attempt/revision are checked again here, never inferred.
     const rawReview = event as unknown as Record<string, unknown>;
@@ -8245,6 +8152,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         break;
       case "client.connection.closed":
         taskStrip.clear();
+        clearProjectWorkerProgressStatus();
         showWorkspaceBatch(workspaceBatch, null, escapeHtml);
         stopControlState = null;
         refreshTopbar();
@@ -8287,6 +8195,11 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       }
       case "user.message.persisted":
         chat.handleEvent(event);
+        break;
+      case "host_scope.state":
+      case "host_scope.updated":
+        settingsHostRoots = event.roots;
+        refreshApprovalSettingsView();
         break;
       case "approval_preferences.state":
       case "approval_preferences.done":
@@ -8400,6 +8313,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         if (event.session_id !== activeGoalSessionId) {
           activeGoalSessionId = event.session_id;
           taskStrip.clear();
+          clearProjectWorkerProgressStatus();
           showWorkspaceBatch(workspaceBatch, null, escapeHtml);
         }
         // Session list in 当下 follows every new/opened session (debounced via threads timer).
@@ -8417,6 +8331,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           renderedSegmentPrints = [];
           projectState.turnEvidence = [];
           projectState.turnEvidenceRunId = "";
+          projectState.turnEvidenceRequestId = "";
           projectState.turnEvidenceTotalCount = 0;
           projectState.turnEvidenceOmittedCount = 0;
           projectState.turnEvidenceExpanded = false;
@@ -8471,7 +8386,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         break;
 
       case "session.memory":
-        updateTokenBar(event.token_usage, event.token_limit, {
+        memoryMeter.update(event.token_usage, event.token_limit, {
           compactCount: event.compact_count, compactStatus: event.compact_status, recallSources: event.recall_sources,
           compactBackground: event.compact_background, compactExperiment: event.compact_experiment,
         });
@@ -8500,7 +8415,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
       }
 
       case "llm.usage":
-        recordLlmUsage(event.prompt_tokens, event.cached_tokens, event.cache_ratio);
+        memoryMeter.refresh();
         break;
 
       case "evolve.proposals":
@@ -9340,95 +9255,18 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         }
         break;
 
-      case "project.doc.view.authorized": {
-        const request = independentDocView.requests.get(event.request_id);
-        if (!request || request.operation !== "authorize" || request.projectId !== event.project_id
-          || event.request_id !== independentDocView.authRequestId || independentDocView.projectId !== event.project_id) break;
-        independentDocView.requests.delete(event.request_id);
-        independentDocView.authorization = "authorized";
-        independentDocView.viewId = event.view_id;
-        independentDocView.notice = "";
-        requestIndependentDocList();
-        renderDocumentPane();
+      case "project.doc.view.authorized":
+      case "project.doc.view.list.done":
+      case "project.doc.view.read.done":
+      case "project.doc.view.write.done":
+      case "project.doc.view.close.done":
+      case "project.doc.view.error":
+        documents.receive(event);
         break;
-      }
-
-      case "project.doc.view.list.done": {
-        const request = independentDocView.requests.get(event.request_id);
-        if (!request || request.operation !== "list" || request.projectId !== event.project_id
-          || independentDocView.projectId !== event.project_id || (event.view_id && independentDocView.viewId !== event.view_id)) break;
-        independentDocView.requests.delete(event.request_id);
-        independentDocView.docs = event.docs;
-        independentDocView.notice = "";
-        if (!independentDocView.currentPath) {
-          const sortedDocs = sortProjectDocs(event.docs);
-          const first = sortedDocs.find((doc) => !doc.is_standard) || sortedDocs[0];
-          if (first) { openIndependentDocument(first.path); break; }
-        }
-        renderDocumentPane();
-        break;
-      }
-
-      case "project.doc.view.read.done": {
-        const request = independentDocView.requests.get(event.request_id);
-        if (!request || request.operation !== "read" || request.path !== event.path
-          || request.projectId !== event.project_id || event.request_id !== independentDocView.activeReadRequestId
-          || independentDocView.projectId !== event.project_id || (event.view_id && independentDocView.viewId !== event.view_id)
-          || independentDocView.currentPath !== event.path) break;
-        independentDocView.requests.delete(event.request_id);
-        if (independentDocView.dirty) break;
-        independentDocView.currentContent = event.content;
-        independentDocView.draft = event.content;
-        independentDocView.mtime = typeof event.mtime === "number" ? event.mtime : 0;
-        independentDocView.hash = typeof event.content_hash === "string" ? event.content_hash : "";
-        independentDocView.notice = "";
-        independentDocView.conflict = false;
-        renderDocumentPane();
-        break;
-      }
-
-      case "project.doc.view.write.done": {
-        const request = independentDocView.requests.get(event.request_id) as (IndependentDocRequest & { content?: string }) | undefined;
-        if (!request || request.operation !== "write" || request.projectId !== event.project_id || request.path !== event.path
-          || independentDocView.projectId !== event.project_id || (event.view_id && independentDocView.viewId !== event.view_id)
-          || independentDocView.currentPath !== event.path) break;
-        independentDocView.requests.delete(event.request_id);
-        independentDocView.saving = false;
-        independentDocView.currentContent = request.content ?? independentDocView.draft;
-        independentDocView.mtime = typeof event.mtime === "number" ? event.mtime : independentDocView.mtime;
-        independentDocView.hash = typeof event.content_hash === "string" ? event.content_hash : independentDocView.hash;
-        independentDocView.dirty = independentDocView.draft !== independentDocView.currentContent;
-        independentDocView.notice = independentDocView.dirty ? "保存完成；之后输入的修改仍未保存。" : "文档已保存。";
-        if (!independentDocView.dirty && independentDocView.leaveNext) finishIndependentLeave(false);
-        else renderDocumentPane();
-        break;
-      }
-
-      case "project.doc.view.close.done": {
-        const request = independentDocView.requests.get(event.request_id);
-        if (request?.operation === "close" && request.projectId === event.project_id) independentDocView.requests.delete(event.request_id);
-        break;
-      }
-
-      case "project.doc.view.error": {
-        const request = independentDocView.requests.get(event.request_id);
-        if (!request || request.projectId !== event.project_id || independentDocView.projectId !== event.project_id
-          || (request.path && event.path && request.path !== event.path)) break;
-        independentDocView.requests.delete(event.request_id);
-        if (request.operation === "authorize") {
-          independentDocView.authorization = "denied";
-          independentDocView.viewId = "";
-        } else if (request.operation === "write") {
-          independentDocView.saving = false;
-          if (/conflict|version|changed/i.test(event.code)) independentDocView.conflict = true;
-        }
-        independentDocView.notice = `${event.message}${event.code ? `（${event.code}）` : ""}`;
-        renderDocumentPane();
-        break;
-      }
 
       case "project.doc.list.done":
         projectState.projectDocs = event.docs;
+        library.catalog(projectState.projectId,event.docs);
         if (typeof event.placeholder_count === "number") {
           projectState.docPlaceholderCount = event.placeholder_count;
         }
@@ -9436,7 +9274,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           projectState.deleteConfirmPath = "";
         }
         if (projectState.mainFocus === "document") {
-          if (!projectState.currentDocPath) {
+          if (!libraryHome && !projectState.currentDocPath) {
             const first = sortProjectDocs(event.docs)[0];
             if (first) {
               openDocument(first.path);
@@ -9453,6 +9291,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         if (isDocDirty()) break;
         projectState.currentDocPath = event.path;
         projectState.currentDocContent = event.content;
+        library.read(projectState.projectId,event.path,event.content);
         projectState.currentDocMtime = typeof event.mtime === "number" ? event.mtime : 0;
         projectState.currentDocHash = typeof event.content_hash === "string" ? event.content_hash : "";
         projectState.docConflictPrompt = false;
@@ -9477,6 +9316,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
         projectState.docConflictPrompt = false;
         if (event.path === projectState.currentDocPath) {
           projectState.currentDocContent = projectState.docEditDraft;
+          library.read(projectState.projectId,event.path,projectState.currentDocContent);
           projectState.docDirty = false;
           if (typeof event.mtime === "number") projectState.currentDocMtime = event.mtime;
           if (typeof event.content_hash === "string") projectState.currentDocHash = event.content_hash;
@@ -9698,6 +9538,13 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
           const pathHint = typeof (event as { path?: string }).path === "string"
             ? (event as { path: string }).path
             : "";
+          if (projectState.projectId && /write|edit|patch|append|create/.test(event.tool) && /\.md$/i.test(pathHint)) {
+            const marker = 'workspace/' + projectState.projectId + '/';
+            const path = pathHint.replaceAll('\\','/').split(marker).at(-1)!;
+            if (!/^(?:[a-z]:|\/|workspace\/)/i.test(path) && !path.split('/').includes('..')) {
+              library.changed(projectState.projectId,path,chat.model.sessionId);
+            }
+          }
           const blob = `${event.summary || ""} ${pathHint}`;
           const mdMatch = blob.match(/([\w./-]+\.md)\b/i) || blob.match(/(workspace[/\\][^\s,;]+\.md)/i);
           if (mdMatch) {
@@ -9712,6 +9559,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
             }
             if (rel.endsWith(".md")) {
               projectState.recentlyChangedDocs.add(rel);
+
               renderSidebar();
               if (projectState.mainFocus === "document") renderDocumentPane();
             }
@@ -9923,7 +9771,12 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
 
   return () => {
     destroyed = true;
+    disposeSnippets();
     beacon.dispose();
+    clearPreview();
+    library.persist();
+    dialog.dispose();
+    memoryMeter.dispose();
     stars.dispose();
     unbindChatAppearance();
     clearProjectWorkerProgressStatus();
@@ -9957,6 +9810,7 @@ function timeOfDayPartnerPlaceholder(mode: "agent" | "ask" = "agent"): string {
     evolutionRelayErrorCleanup = null;
     fileDrop.destroy();
     off();
+    turnChangeReview.dispose();
     shellEl.classList.remove("is-working");
     setAgentBusy(false);
     root.innerHTML = "";

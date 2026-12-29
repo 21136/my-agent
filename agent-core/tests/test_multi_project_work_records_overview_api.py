@@ -23,7 +23,7 @@ from paths import AgentPaths
 from project_switch import record_project_session
 from session import Session, SessionMeta, create_new
 from work_records import WorkRecordStore
-from work_records_schedule_preview import build_schedule_preview, pick_schedule_batch
+from record_flow.work_records_schedule_preview import build_schedule_preview, pick_schedule_batch
 
 
 def _fixture(root: Path):

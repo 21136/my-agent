@@ -78,8 +78,10 @@ def _apply_reasoning_effort_to_payload(
     has_tools: bool = False,
 ) -> None:
     """Attach provider-specific reasoning controls to a chat completion payload."""
-    vendor_key = entry.vendor.casefold()
-    resolved = _api_reasoning_effort(effort, entry.vendor)
+    if not entry.supports_reasoning:
+        return
+    vendor_key = entry.protocol or entry.vendor.casefold()
+    resolved = _api_reasoning_effort(effort, vendor_key)
     if _gpt6_omit_reasoning_effort_with_tools(entry, has_tools=has_tools):
         return
     if vendor_key in {"deepseek", "sophnet"}:
@@ -88,7 +90,7 @@ def _apply_reasoning_effort_to_payload(
             "reasoning_effort": resolved,
         }
         return
-    if vendor_key in {"0x567", "tokeness"} or is_tokeness_gateway(entry):
+    if vendor_key in {"openai", "0x567", "tokeness"} or is_tokeness_gateway(entry):
         # Tokeness gpt-5.6-luna on /v1/chat/completions rejects tools + reasoning_effort.
         if is_tokeness_gateway(entry) and has_tools:
             payload["reasoning_effort"] = "none"
@@ -199,6 +201,8 @@ class StreamHandlers:
 
     on_content_delta: Callable[[str], None] | None = None
     on_reasoning_delta: Callable[[str], None] | None = None
+    # A guarded reply is released once by the agent, after chat() returns.
+    on_checked_reply: Callable[[str], None] | None = None
 
 
 def _extract_reasoning_text(payload: dict[str, Any]) -> str | None:
@@ -452,12 +456,12 @@ def format_context_tokens_short(tokens: int) -> str:
     return str(tokens)
 
 
-def resolve_context_limit(model: str, *, config: LLMConfig | None = None) -> int:
+def resolve_context_limit(model: str, *, config: LLMConfig | None = None, paths: AgentPaths | None = None) -> int:
     """Context token ceiling for *model* (registry max_input_tokens)."""
     cfg = config or load_config()
     if cfg.context_limit_override is not None:
         return cfg.context_limit_override
-    entry = get_registry().resolve(model)
+    entry = (get_registry(paths) if paths is not None else get_registry()).resolve(model)
     if entry is not None:
         return entry.max_input_tokens
     if model == cfg.model_coding:
@@ -549,6 +553,10 @@ class LLMClient:
         if response_format is not None:
             payload["response_format"] = response_format
         has_tools_in_payload = bool(payload.get("tools"))
+        if entry.protocol:
+            payload["max_tokens"] = entry.max_output_tokens
+            if entry.reasoning_effort != "default":
+                reasoning_effort = entry.reasoning_effort
         if reasoning_effort is not None:
             _apply_reasoning_effort_to_payload(
                 payload,

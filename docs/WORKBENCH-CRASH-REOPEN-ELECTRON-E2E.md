@@ -29,7 +29,7 @@ Tray reopen remains **manual** until a dedicated UI driver exists; cold relaunch
 
 ### Prerequisites
 
-1. **Evolution sandbox worktree** — canonical tree is `.worktrees/sandbox` (run `init-sandbox.bat` once). The runner auto-selects that worktree when you invoke from stable and redirects H1 paths there. Override with `MY_AGENT_EVOLUTION_SANDBOX_ROOT` if needed.
+1. **Evolution sandbox worktree** — canonical tree is `.worktrees/sandbox` (run `scripts/init-sandbox.bat` once). The runner auto-selects that worktree when you invoke from stable and redirects H1 paths there. Override with `MY_AGENT_EVOLUTION_SANDBOX_ROOT` if needed.
 2. **`artifacts/evolution-control-build/control-release.js`** — required by H1 freeze (`verify-evolution-a.mjs`). The runner **auto-builds** it when missing (via `desktop/scripts/build-evolution-control.mjs` and a marked `artifacts/evolution-control-prep` run). Manual prebuild:
 
    ```bat

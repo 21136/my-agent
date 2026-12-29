@@ -29,6 +29,8 @@ TOKENESS_API_KEY_ENVS = ("LLM_tokeness_KEY", "LLM_TOKENESS_KEY", "TOKENESS_API_K
 
 def is_tokeness_gateway(entry: ModelEntry) -> bool:
     """True for built-in Tokeness profiles or custom entries pointing at Tokeness."""
+    if entry.protocol:
+        return False
     if entry.vendor.casefold() == "tokeness" or entry.id.startswith("tokeness"):
         return True
     return "tokeness" in entry.base_url.casefold()
@@ -51,13 +53,16 @@ class ModelEntry:
     supports_image_input: bool = False
     tier: ModelTier = "flash"
     aliases: tuple[str, ...] = ()
+    protocol: str = ""
+    supports_reasoning: bool = True
+    reasoning_effort: str = "default"
 
     def resolve_api_key(self, paths: AgentPaths | None = None) -> str | None:
         agent_paths = paths or AgentPaths.discover()
         env_names: list[str] = []
         if self.api_key_env.strip():
             env_names.append(self.api_key_env.strip())
-        if self.vendor.casefold() == "tokeness":
+        if not self.protocol and self.vendor.casefold() == "tokeness":
             for alt in TOKENESS_API_KEY_ENVS:
                 if alt not in env_names:
                     env_names.append(alt)
@@ -76,6 +81,8 @@ class ModelEntry:
 
     def chat_completions_url(self) -> str:
         base = self.base_url.rstrip("/")
+        if self.protocol:
+            return base + "/chat/completions"
         if base.endswith(CHAT_COMPLETIONS_SUFFIX):
             return base
         return f"{base}{CHAT_COMPLETIONS_SUFFIX}"
@@ -110,7 +117,15 @@ class ModelRegistry:
         return None
 
     def list_for_ui(self, paths: AgentPaths | None = None) -> list[dict[str, Any]]:
-        agent_paths = paths
+        configured_slots: dict[str, bool] = {}
+
+        def configured(entry: ModelEntry) -> bool:
+            if not entry.protocol:
+                return entry.resolve_api_key(paths) is not None
+            if entry.api_key_env not in configured_slots:
+                configured_slots[entry.api_key_env] = entry.resolve_api_key(paths) is not None
+            return configured_slots[entry.api_key_env]
+
         return [
             {
                 "id": entry.id,
@@ -121,7 +136,7 @@ class ModelRegistry:
                 "supports_tool_call": entry.supports_tool_call,
                 "supports_image_input": entry.supports_image_input,
                 "api_key_env": entry.api_key_env,
-                "configured": entry.resolve_api_key(agent_paths) is not None,
+                "configured": configured(entry),
             }
             for entry in self.models
         ]
@@ -148,7 +163,9 @@ class ModelRegistry:
                 json_default_pro = _optional_str(
                     payload.get("defaultProId", payload.get("default_pro_id"))
                 )
+        from llm_providers import managed_entries
         entries = _merge_model_entries(_builtin_models(), user_models)
+        entries.extend(managed_entries(agent_paths))
         default_flash = _env_default_id(
             "LLM_MODEL",
             json_default_flash or DEFAULT_FLASH_ID,

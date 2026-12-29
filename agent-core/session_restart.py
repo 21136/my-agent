@@ -13,7 +13,7 @@ if str(_AGENT_CORE) not in sys.path:
     sys.path.insert(0, str(_AGENT_CORE))
 
 from day_journal import DayJournal
-from day_journal_events import record_dialogue_segment
+from day_journal.day_journal_events import record_dialogue_segment
 from paths import AgentPaths
 from project_mode import ProjectModeError
 from project_switch import start_new_project_thread

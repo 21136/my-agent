@@ -750,6 +750,11 @@ def _drop_harness_chat_messages(messages: list[dict[str, Any]]) -> list[dict[str
     return kept
 
 
+def _main_context_model(session: Session) -> str:
+    from llm_routing import resolve_model_id_for_role
+    return resolve_model_id_for_role("main_turn", session.meta, paths=session.paths)
+
+
 def _compact_pressure(
     system_prompt: str,
     session: Session,
@@ -758,8 +763,8 @@ def _compact_pressure(
     config: ContextConfig,
 ) -> tuple[int, int]:
     """(estimated payload tokens, hard threshold = LLM_CONTEXT_LIMIT × CONTEXT_COMPACT_RATIO)."""
-    resolved_model = model or session.meta.llm_model or resolve_session_model(session.meta.topics)
-    limit = resolve_context_limit(resolved_model)
+    resolved_model = model or _main_context_model(session)
+    limit = resolve_context_limit(resolved_model, paths=session.paths)
     llm_messages = build_llm_messages(session, config=config)
     tokens = _calibrated_tokens(session, estimate_context_tokens(system_prompt, llm_messages))
     return tokens, int(limit * config.compact_ratio)
@@ -1259,7 +1264,7 @@ def _commit_compaction(session, cfg, split_index, to_digest, digest_body, mechan
         session._compact_status += f" · {missed} 条重点消息匹配较低，已保留原文索引"
         base_message += f" {missed} 条重点消息与摘要字面匹配较低，原文可回查。"
     try:
-        from day_journal_compact import refresh_day_journal_after_compact, touch_day_projects_after_compact
+        from day_journal.day_journal_compact import refresh_day_journal_after_compact, touch_day_projects_after_compact
 
         touch_day_projects_after_compact(session, session.paths)
         refresh_day_journal_after_compact(
@@ -1290,8 +1295,8 @@ def session_memory_event(session: Session, *, quick: bool = False) -> dict[str, 
     cfg = load_context_config()
 
     # UX-019: estimate token usage for frontend indicator
-    model = session.meta.llm_model or resolve_session_model(session.meta.topics)
-    token_limit = resolve_context_limit(model)
+    model = _main_context_model(session)
+    token_limit = resolve_context_limit(model, paths=session.paths)
     # Deferred load uses messages.jsonl byte size, which does not shrink after compact
     # (disk keeps full history). Use real payload estimate once digest exists.
     use_disk_heuristic = quick and not session._messages_fully_loaded and not compacted

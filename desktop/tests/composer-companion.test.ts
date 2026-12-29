@@ -21,7 +21,7 @@ test("unified composer renders its input without starting Live2D or adding an av
   assert.match(footer, /data-mode-value="agent"[^>]*>动手</);
   assert.match(footer, /aria-label="输入消息"/);
   assert.match(footer, /aria-label="发送消息"/);
-  assert.match(footer, /id="unified-input" rows="1"[^>]*placeholder="和小魔王说点什么…"/);
+  assert.match(footer, /id="unified-input" rows="1"[^>]*placeholder="\$\{escapeHtml\(timeOfDayPartnerPlaceholder\("agent"\)\)\}"/);
   assert.match(shell, /import "\.\/composer-companion\.css"/);
 });
 test("composer is a single lightweight card with a compact growing multiline input", () => {
@@ -69,12 +69,19 @@ test("composer keeps its placeholder visible in the compact input row", { skip: 
   const browser = await playwright.chromium.launch({ headless: true, executablePath: browserPath });
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    await page.setContent(`<!doctype html><html data-theme="dark"><head><style>${theme}\n${baseCss}\n${projectCss}\n${css}\nhtml,body,#root{height:100%;width:100vw;margin:0}#root{display:block!important;width:100vw!important}.unified-main{width:100vw!important;height:100%}</style></head><body><div id="root" class="unified-shell" data-main-focus="chat" data-perspective="project"><main class="unified-main"><section class="unified-stage"><main id="unified-chat" class="unified-chat"></main></section><div class="unified-composer-dock" id="unified-composer-dock"><footer class="unified-composer" id="unified-composer"><div id="unified-mode-toggle" class="unified-mode-toggle"><button class="unified-mode-seg">只聊</button><button class="unified-mode-seg">动手</button></div><button id="unified-stop" hidden>停止</button><textarea id="unified-input" class="unified-input" rows="1" placeholder="和小魔王说点什么…"></textarea><button id="unified-send">↑</button></footer></div></main></div></body></html>`);
+    await page.setContent(`<!doctype html><html data-theme="dark"><head><style>${theme}\n${baseCss}\n${projectCss}\n${css}\nhtml,body,#root{height:100%;width:100vw;margin:0}#root{display:block!important;width:100vw!important}.unified-main{width:100vw!important;height:100%}</style></head><body><div id="root" class="unified-shell" data-main-focus="chat" data-perspective="project"><main class="unified-main"><section class="unified-stage"><main id="unified-chat" class="unified-chat"></main></section><div class="unified-composer-dock" id="unified-composer-dock"><footer class="unified-composer" id="unified-composer"><div class="composer-mode-tools"><div class="unified-token-bar"><details class="unified-memory-details"><summary><span class="memory-ring"></span><span class="meter-percent">0.3%</span></summary><div class="memory-panel">上下文与记忆</div></details></div><div id="unified-mode-toggle" class="unified-mode-toggle"><button class="unified-mode-seg">只聊</button><button class="unified-mode-seg">动手</button></div></div><button id="unified-stop" hidden>停止</button><textarea id="unified-input" class="unified-input" rows="1" placeholder="和小魔王说点什么…"></textarea><button id="unified-send">↑</button></footer></div></main></div></body></html>`);
     const input = page.locator("#unified-input");
     assert.equal(await input.getAttribute("placeholder"), "和小魔王说点什么…");
     assert.equal(await page.locator("#unified-composer canvas, #unified-composer img, .unified-composer-companion").count(), 0);
     for (const width of [1440, 768, 390]) {
       await page.setViewportSize({ width, height: 844 });
+      const footer = page.locator('#unified-composer');
+      const height = await footer.evaluate(el => el.clientHeight);
+      await page.locator('.unified-memory-details summary').click();
+      assert.equal(await footer.evaluate(el => el.clientHeight), height);
+      const bounds = await page.locator('.memory-panel').boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width);
+      await page.locator('.unified-memory-details summary').click();
       const geometry = await input.evaluate((element) => {
         const rect = element.getBoundingClientRect();
         return { width: rect.width, height: rect.height, placeholder: getComputedStyle(element, "::placeholder").color };

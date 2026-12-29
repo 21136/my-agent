@@ -8,11 +8,11 @@ sys.path.insert(0, str(_CORE))
 
 from paths import AgentPaths
 from project_worker_host import ProjectWorkerHostOutcome, ProjectWorkerHostRequest
-from project_worker_model_loop import ProjectWorkerModelOutcome, ProjectWorkerWriteReceipt
+from project_workers.project_worker_model_loop import ProjectWorkerModelOutcome, ProjectWorkerWriteReceipt
 from session import Session, SessionMeta
-from work_record_settlement import BoundExecution, ExecutionReceipt
+from record_flow.work_record_settlement import BoundExecution, ExecutionReceipt
 from work_records import WorkRecordStore
-from project_worker_work_record_settlement import (
+from project_workers.project_worker_work_record_settlement import (
     ProjectWorkerWorkRecordBinding, settle_project_worker_work_record,
 )
 
@@ -147,7 +147,7 @@ def test_worker_settlement_rejects_a_parent_lifecycle_receipt_for_another_run(tm
 
 def test_settlement_persists_bound_read_attempts_separately_from_parent_tool_receipts(tmp_path):
     from project_worker_execution import ProjectReadAttempt
-    from project_worker_model_loop import ProjectWorkerModelOutcome
+    from project_workers.project_worker_model_loop import ProjectWorkerModelOutcome
 
     session, store, item_id, _requirement_id, binding, outcome = _fixture(tmp_path)
     model_turn = ProjectWorkerModelOutcome(
@@ -183,7 +183,7 @@ def test_settlement_persists_bound_read_attempts_separately_from_parent_tool_rec
 
 
 def test_settlement_persists_missing_worker_read_evidence_as_unavailable(tmp_path):
-    from project_worker_model_loop import ProjectWorkerModelOutcome
+    from project_workers.project_worker_model_loop import ProjectWorkerModelOutcome
 
     session, store, item_id, _requirement_id, binding, outcome = _fixture(tmp_path)
     outcome = ProjectWorkerHostOutcome(

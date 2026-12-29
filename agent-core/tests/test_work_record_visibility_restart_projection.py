@@ -97,8 +97,8 @@ from datetime import datetime, timedelta, timezone
 from paths import AgentPaths
 from session import load_session_for_harness
 from server import WsBridge, WsSessionHandler
-import work_record_visibility_clock as clock
-from work_record_visibility_clock import ElapsedClockSample
+from record_flow import work_record_visibility_clock as clock
+from record_flow.work_record_visibility_clock import ElapsedClockSample
 import server
 root, session_id, boot_id, mono, requests_json = sys.argv[1:]
 root = __import__('pathlib').Path(root)
@@ -148,9 +148,9 @@ from pathlib import Path
 from paths import AgentPaths
 from session import load_session_for_harness
 from work_records import WorkRecordStore
-from work_record_visibility_clock import ElapsedClockSample
-import work_record_visibility_clock as clock
-from work_record_visibility_projection import project_visible_items
+from record_flow.work_record_visibility_clock import ElapsedClockSample
+from record_flow import work_record_visibility_clock as clock
+from record_flow.work_record_visibility_projection import project_visible_items
 from work_card_ledger import WorkCardLedger
 root, session_id, boot_id, mono = sys.argv[1:]
 root=Path(root)
@@ -182,7 +182,7 @@ def test_windows_elapsed_clock_is_read_only_and_stable_across_fresh_processes():
         pytest.skip("Windows-only OS clock probe")
     probe = r'''
 import json, time
-import work_record_visibility_clock as clock
+from record_flow import work_record_visibility_clock as clock
 first=clock.sample_elapsed_clock()
 time.sleep(0.05)
 second=clock.sample_elapsed_clock()

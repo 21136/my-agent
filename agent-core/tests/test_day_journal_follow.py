@@ -8,7 +8,7 @@ _CORE = Path(__file__).resolve().parents[1]
 if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
-from day_journal_follow import attach_session_excerpts, resolve_recall_project_id
+from day_journal.day_journal_follow import attach_session_excerpts, resolve_recall_project_id
 from paths import AgentPaths
 
 

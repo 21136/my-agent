@@ -16,6 +16,7 @@ _TOOL_DISPLAY_NAMES: dict[str, str] = {
     "grep": "搜索内容",
     "glob_file_search": "搜索文件",
     "list_dir": "列出目录",
+    "verify_local_web": "验证本地页面",
     "run_command": "运行命令",
     "run_project_tests": "运行项目测试",
     "run_quality": "质量检查",

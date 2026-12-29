@@ -15,7 +15,7 @@ import pytest
 from paths import AgentPaths
 from session import Session, SessionMeta
 from work_card_publish_outbox import WorkCardPublicationOutbox, WorkCardPublishOutboxError
-from work_record_settlement import (
+from record_flow.work_record_settlement import (
     BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter,
 )
 from work_records import LEGACY_OUTBOX_DIGEST_KEY, WorkRecordStore

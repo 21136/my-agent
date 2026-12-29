@@ -86,7 +86,7 @@ def test_concurrent_revision_cas_allows_one_writer(tmp_path):
 
 
 def test_revision_rejects_stale_snapshot_and_pending_publication(tmp_path):
-    from work_record_settlement import WorkRecordSettlementAdapter, BoundExecution, ExecutionReceipt
+    from record_flow.work_record_settlement import WorkRecordSettlementAdapter, BoundExecution, ExecutionReceipt
     _, store, item_id, req_id = fixture(tmp_path, project=True)
     snapshot = store._read()
     store.add_requirement(item_id, "Another requirement", event_id="additional")

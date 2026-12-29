@@ -130,6 +130,129 @@ class WsApiHandlers:
         except ProjectApiError as exc:
             self._emit_ws_error(bridge, str(exc), exception=exc, origin="websocket_dispatch")
 
+    async def _dispatch_project_turn_file_change(
+        self, message: dict[str, Any], repl: ConversationRepl, bridge: WsBridge,
+    ) -> None:
+        from turn_file_history import (TurnFileHistoryError, turn_report, read_turn,
+                                       check_undo_target, bound_internal_project_root)
+
+        msg_type = message.get("type")
+        request_id = message.get("request_id")
+        session_id = message.get("session_id")
+        turn_id = message.get("turn_id")
+        session = repl.session
+        response_type = "project.turn.diff.result" if msg_type == "project.turn.diff" else "project.turn.undo.result"
+        base = {"type": response_type, "request_id": request_id, "session_id": session_id, "turn_id": turn_id}
+        try:
+            if (type(request_id) is not str or not request_id or len(request_id) > 128
+                    or type(session_id) is not str or session_id != session.conversation_id
+                    or not callable(bridge._session_provider) or bridge._session_provider() is not session
+                    or bridge._connection_closed.is_set()
+                    or type(turn_id) is not str or len(message) > 12):
+                raise TurnFileHistoryError("invalid or stale session request")
+            root = bound_internal_project_root(self.paths, session)
+            agent = getattr(repl, "agent", None)
+            if (agent is None or getattr(agent, "session", None) is not session
+                    or getattr(agent, "executor", None) is None):
+                raise TurnFileHistoryError("current Agent is not bound to the active Session")
+            executor = agent.executor
+            if (getattr(executor.session, "active_shell", "") != "project"
+                    or getattr(executor.session, "project_id", "") != session.meta.project_id
+                    or getattr(executor.session, "project_root", "").replace("\\", "/").strip("/")
+                       != f"workspace/{session.meta.project_id}"):
+                raise TurnFileHistoryError("Agent executor project binding is stale or noncanonical")
+            if msg_type == "project.turn.diff":
+                if set(message) != {"type", "request_id", "session_id", "turn_id"}:
+                    raise TurnFileHistoryError("invalid diff request fields")
+                report = await asyncio.to_thread(turn_report, session.session_dir, turn_id, root)
+                bridge.emit({**base, **report})
+                return
+            if msg_type != "project.turn.undo" or set(message) - {"type", "request_id", "session_id", "turn_id", "path", "confirm"}:
+                raise TurnFileHistoryError("invalid undo request fields")
+            if message.get("confirm") is not True:
+                raise TurnFileHistoryError("undo requires explicit confirm=true")
+            files = await asyncio.to_thread(read_turn, session.session_dir, turn_id, root)
+            path = message.get("path")
+            if path is not None and type(path) is not str:
+                raise TurnFileHistoryError("path must be a project-relative string")
+            selected = [path] if path is not None else list(files)
+            restored: list[str] = []
+            conflicts: list[dict[str, str]] = []
+            async def guarded_run(relative, record, arguments):
+                # Confirmation may take minutes. Recheck after the executor gets approval.
+                from turn_undo_guard import undo_precondition
+
+                def unchanged():
+                    try:
+                        if (bridge._connection_closed.is_set() or bridge._session_provider() is not session
+                                or repl.session is not session or repl.agent.executor is not executor
+                                or bound_internal_project_root(self.paths, session) != root):
+                            return False
+                        check_undo_target(root, relative, record)
+                        return True
+                    except (OSError, ValueError, RuntimeError):
+                        return False
+
+                token = undo_precondition.set(unchanged)
+                try:
+                    return await asyncio.to_thread(executor.run, "run_evolved", arguments)
+                finally:
+                    undo_precondition.reset(token)
+
+            for rel in selected:
+                item = files.get(rel)
+                if type(item) is not dict:
+                    conflicts.append({"path": str(rel), "reason": "not_in_turn"})
+                    continue
+                try:
+                    target, before = await asyncio.to_thread(check_undo_target, root, rel, item)
+                except (OSError, TurnFileHistoryError) as exc:
+                    conflicts.append({"path": rel, "reason": str(exc)[:160]})
+                    continue
+                tool_root = f"workspace/{session.meta.project_id}"
+                if before is None:
+                    # New files are soft-trashed with the existing guarded tool.
+                    result = await guarded_run(rel, item, {
+                        "tool_name": "move_to_trash", "arguments": {"path": f"{tool_root}/{rel}"},
+                    })
+                    target_missing = await asyncio.to_thread(lambda: not target.exists())
+                    if result.ok and target_missing:
+                        restored.append(rel)
+                    else:
+                        conflicts.append({"path": rel, "reason": "trash_denied_failed_or_postcheck_mismatch"})
+                    continue
+                try:
+                    content = before.decode("utf-8")
+                except UnicodeDecodeError:
+                    conflicts.append({"path": rel, "reason": "binary_restore_not_supported_by_write_text"})
+                    continue
+                # Deleted files stay in agent-root _trash as a recovery copy. Restore
+                # their saved contents into the still-bound project through write_text.
+                write_arguments = {
+                    "path": f"{tool_root}/{rel}", "content": content,
+                    "on_conflict": "skip" if item.get("after_hash") is None else "overwrite",
+                }
+                if b"\r" in before:
+                    write_arguments["preserve_newlines"] = True
+                result = await guarded_run(rel, item, {
+                    "tool_name": "write_text", "arguments": write_arguments,
+                })
+                def readback() -> bytes | None:
+                    try:
+                        return target.read_bytes() if target.is_file() else None
+                    except OSError:
+                        return None
+                actual = await asyncio.to_thread(readback)
+                if result.ok and actual == before:
+                    restored.append(rel)
+                else:
+                    conflicts.append({"path": rel, "reason": "write_denied_failed_or_postcheck_mismatch"})
+            bridge.emit({**base, **({"path": path} if path is not None else {}),
+                         "restored": restored, "conflicts": conflicts, "ok": not conflicts})
+        except (TurnFileHistoryError, OSError, ValueError, RuntimeError) as exc:
+            bridge.emit({**base, "ok": False, "error": str(exc)[:256], "files": [],
+                         "restored": [], "conflicts": []})
+
     async def _dispatch_project(
         self,
         message: dict[str, Any],
@@ -212,7 +335,7 @@ class WsApiHandlers:
         message: dict[str, Any],
     ) -> None:
         from day_journal import DayJournal
-        from day_journal_project_summary import evaluate_summary_readiness
+        from day_journal.day_journal_project_summary import evaluate_summary_readiness
 
         journal = self.project_boundary_journal
         if journal is None:
@@ -230,8 +353,8 @@ class WsApiHandlers:
         bridge: WsBridge,
         message: dict[str, Any],
     ) -> None:
-        from day_journal_compact import refresh_mechanical_day_summary
-        from day_journal_directory import build_directory_payload
+        from day_journal.day_journal_compact import refresh_mechanical_day_summary
+        from day_journal.day_journal_directory import build_directory_payload
 
         result = await asyncio.to_thread(refresh_mechanical_day_summary, repl.session, self.paths)
         payload = {
@@ -254,7 +377,7 @@ class WsApiHandlers:
         message: dict[str, Any],
         bridge: WsBridge,
     ) -> None:
-        from day_journal_api import DayJournalApiError, dispatch_day_journal_message
+        from day_journal.day_journal_api import DayJournalApiError, dispatch_day_journal_message
 
         try:
             payload = await asyncio.to_thread(dispatch_day_journal_message, self.paths, message)
@@ -287,7 +410,7 @@ class WsApiHandlers:
         self,
         message: dict[str, Any],
         bridge: WsBridge,
-    ) -> None:
+    ) -> bool:
         from llm_role_model_preferences import LlmRoleModelPreferenceError, dispatch_llm_role_models_message
 
         try:
@@ -304,8 +427,10 @@ class WsApiHandlers:
                         and payload.get("status") == "rejected"):
                     payload = {**payload, "type": "llm_role_models.done"}
                 bridge.emit(payload)
+            return message.get("role") == "main" and any(p.get("type") == "llm_role_models.done" and p.get("status") == "ok" for p in payloads)
         except LlmRoleModelPreferenceError as exc:
             bridge.emit({"type": "llm_role_models.done", "status": "rejected", "message": str(exc)})
+            return False
 
     async def _dispatch_web_search_preferences(self, message: dict[str, Any], bridge: WsBridge) -> None:
         from web_search_preferences import dispatch_search_preferences
@@ -353,7 +478,7 @@ class WsApiHandlers:
         self,
         message: dict[str, Any],
         bridge: WsBridge,
-    ) -> None:
+    ) -> bool:
         from llm_models_api import dispatch_llm_keys_message
         from llm_secrets import LlmSecretsError
 
@@ -365,8 +490,10 @@ class WsApiHandlers:
             )
             for payload in payloads:
                 bridge.emit(payload)
+            return message.get("action") in ("save", "delete") and any(p.get("saved_id") or p.get("type") == "session.models" for p in payloads)
         except LlmSecretsError as exc:
             self._emit_ws_error(bridge, str(exc))
+            return False
 
     async def _dispatch_services(
         self,

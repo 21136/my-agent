@@ -1,0 +1,4 @@
+# Optional dependencies for builtins/evolved tools.
+# Install in the project .venv when using these optional features.
+pywinpty>=2.0.13; sys_platform == "win32"
+playwright>=1.49.0

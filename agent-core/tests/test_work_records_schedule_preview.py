@@ -9,7 +9,7 @@ _CORE = Path(__file__).resolve().parents[1]
 if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
-from work_records_schedule_preview import (
+from record_flow.work_records_schedule_preview import (
     build_schedule_preview, pick_distinct_project_schedule_batch, pick_schedule_batch,
 )
 

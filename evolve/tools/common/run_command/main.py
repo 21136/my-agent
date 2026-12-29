@@ -52,6 +52,14 @@ _DANGEROUS_HINT = re.compile(
 )
 
 
+_HOST_EXECUTION_UNAUTHORIZED = "host_execution_unauthorized"
+
+
+class _HostExecutionUnauthorized(ValueError):
+    """A registered host explicitly lacks the execute capability."""
+
+
+
 def _long_timeout_cap() -> int:
     raw = os.environ.get("MY_AGENT_RUN_COMMAND_LONG_TIMEOUT_SEC", str(_DEFAULT_LONG_TIMEOUT))
     try:
@@ -116,6 +124,34 @@ def _coalesce_working_dir(payload: dict[str, Any]) -> str:
     from project_npm_guard import coalesce_working_dir
 
     return coalesce_working_dir(payload)
+
+
+def _host_cwd(paths, uri: str) -> Path:
+    import stat
+    from host_scope import HostScopeError, load_host_scope, parse_host_uri, resolve_host_path
+
+    try:
+        config = load_host_scope(paths)
+        host_id, relative = parse_host_uri(uri)
+        root = config.host_by_id(host_id)
+        if host_id == "unrestricted" or not root:
+            raise ValueError("运行命令需要已注册的托管目录，请使用 host:<id>/子目录")
+        if not (root.read and root.write and root.execute):
+            raise _HostExecutionUnauthorized(f"host:{host_id} 未授权执行。请在设置 → 模型与权限 → 管理文件夹中开启读写和执行。")
+        target = resolve_host_path(uri, config=config, write=True, must_exist=True).absolute
+        current = root.path
+        for part in (".", *Path(relative).parts):
+            current = current / part
+            info = current.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError("执行目录不能经过符号链接或重解析点")
+        if not target.is_dir() or current != target:
+            raise ValueError("执行位置必须是真实目录")
+        return target
+    except _HostExecutionUnauthorized:
+        raise
+    except (HostScopeError, OSError) as exc:
+        raise ValueError(f"托管执行目录不可用：{exc}") from exc
 
 
 def _resolve_cwd(paths, PathOutOfBoundsError, path_arg: str) -> Path:
@@ -281,15 +317,23 @@ def run_command(payload: dict[str, Any]) -> dict[str, Any]:
 
     dry_run = bool(payload.get("dry_run", False))
     background = bool(payload.get("background", False))
+    if any(not isinstance(payload.get(key, ""), str) for key in ("working_dir", "cwd")):
+        return {"ok": False, "error": "working_dir/cwd must be a string"}
     working_dir_arg = _coalesce_working_dir(payload)
+    is_host = working_dir_arg.lower().startswith("host:")
+    if is_host and background:
+        return {"ok": False, "error": "托管目录仅支持前台命令，不支持 background"}
 
     try:
-        cwd = _resolve_cwd(paths, PathOutOfBoundsError, working_dir_arg)
+        cwd = _host_cwd(paths, working_dir_arg) if is_host else _resolve_cwd(paths, PathOutOfBoundsError, working_dir_arg)
     except PathOutOfBoundsError as exc:
         return {"ok": False, "error": f"working_dir out of bounds: {exc}"}
+    except _HostExecutionUnauthorized as exc:
+        return {"ok": False, "code": _HOST_EXECUTION_UNAUTHORIZED, "error": str(exc)}
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
 
+    cwd_rel = working_dir_arg if is_host else (paths.to_agent_relative(cwd) if cwd != paths.agent_root else ".")
     force_install = bool(payload.get("force_install", False))
     core = _agent_root() / "agent-core"
     if str(core) not in sys.path:
@@ -301,7 +345,7 @@ def run_command(payload: dict[str, Any]) -> dict[str, Any]:
         return {
             "ok": False,
             "error": install_err,
-            "cwd": paths.to_agent_relative(cwd) if cwd != paths.agent_root else ".",
+            "cwd": cwd_rel,
             "hint": "working_dir 示例: workspace/<id>/frontend",
         }
 
@@ -310,7 +354,16 @@ def run_command(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": env_err}
 
     argv = _shell_argv(command)
-    cwd_rel = paths.to_agent_relative(cwd) if cwd != paths.agent_root else "."
+    if sys.platform == "win32":
+        argv[0] = str(Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
+        # Console encoding controls native stdout/stderr; $OutputEncoding controls
+        # PowerShell strings piped into native stdin (notably `@'...'@ | python -`).
+        argv[-1] = (
+            "$utf8 = [System.Text.UTF8Encoding]::new($false); "
+            "[Console]::OutputEncoding = $utf8; $OutputEncoding = $utf8; "
+            + command
+            + "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
+        )
     if cwd_rel == "":
         cwd_rel = "."
 
@@ -372,8 +425,11 @@ def run_command(payload: dict[str, Any]) -> dict[str, Any]:
         return result
 
     run_env = None
-    if env_extra:
-        run_env = {**os.environ, **env_extra}
+    if env_extra or sys.platform == "win32":
+        run_env = {**os.environ, **(env_extra or {})}
+        if sys.platform == "win32":
+            # Keep Python's stdin/stdout/stderr UTF-8 even when launched by a host shell.
+            run_env["PYTHONUTF8"] = "1"
 
     if sys.platform == "win32":
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)

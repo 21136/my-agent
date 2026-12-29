@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 
 from day_journal import DayJournal
-from day_journal_events import record_dialogue_segment
+from day_journal.day_journal_events import record_dialogue_segment
 from paths import AgentPaths
 from session import Session
 

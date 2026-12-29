@@ -9,7 +9,7 @@ _CORE = Path(__file__).resolve().parents[1]
 if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
-from self_evolution_projection import project_evolution
+from self_evolution_support.self_evolution_projection import project_evolution
 from self_evolution_types import EvolutionEvent, EvolutionIdentity, EvolutionSnapshot, VerificationEvidence
 
 

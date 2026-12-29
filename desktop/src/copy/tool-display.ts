@@ -11,6 +11,9 @@ export type ToolDisplayContext = {
 
 /** Canonical tool id → short user label (noun). */
 export const TOOL_DISPLAY_NAMES: Record<string, string> = {
+  create_directory: "创建文件夹",
+  create_file: "创建文件",
+  command: "运行命令",
   run_evolved: "扩展工具",
   write_text: "写入文件",
   write_utf8_text: "写入文件",
@@ -22,6 +25,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   grep: "搜索内容",
   glob_file_search: "搜索文件",
   list_dir: "列出目录",
+  verify_local_web: "验证本地页面",
   run_command: "运行命令",
   run_project_tests: "运行项目测试",
   run_quality: "质量检查",
@@ -126,6 +130,7 @@ export function resolveEffectiveToolName(tool: string, summary?: string): string
   }
   const suffix = raw.match(/^run_evolved[.\s]+([a-z][\w]*)$/i);
   if (suffix) return suffix[1].toLowerCase();
+  if (Object.hasOwn(TOOL_DISPLAY_NAMES, lower)) return lower;
   if (lower.startsWith("run_")) return lower.slice(4);
   return lower;
 }
@@ -200,13 +205,7 @@ export function formatToolActionLabel(tool: string, summary: string, endSummary?
     return `文件 ${file}`;
   }
   if (override) return file ? `${override} ${file}` : override;
-  if (effective === "run_command") {
-    const cmd = summary.trim();
-    if (cmd) {
-      const clipped = cmd.length > 140 ? `${cmd.slice(0, 139)}…` : cmd;
-      return `运行 ${clipped}`;
-    }
-  }
+  if (effective === "run_command" || effective === "command") return "运行命令";
   const verb = TOOL_ACTION_VERBS[effective];
   if (verb && file) return `${verb} ${file}`;
   if (verb) return TOOL_DISPLAY_NAMES[effective] ?? verb;

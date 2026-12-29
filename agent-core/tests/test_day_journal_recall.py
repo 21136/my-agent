@@ -13,7 +13,7 @@ if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
 from day_journal import DayJournal
-from day_journal_recall import query_day_journal
+from day_journal.day_journal_recall import query_day_journal
 
 
 def write_day(root: Path, day: str, *, summary="记录摘要", projects=None, segments=None):

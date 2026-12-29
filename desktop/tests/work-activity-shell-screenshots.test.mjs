@@ -8,7 +8,7 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const esbuild = require("esbuild");
-const playwrightPath = process.env.CODEX_PLAYWRIGHT_PATH || path.join(os.homedir(), ".cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright");
+const playwrightPath = process.env.CODEX_PLAYWRIGHT_PATH || require.resolve("playwright");
 const edgePath = process.env.ISOLATED_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
 const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const syntheticHistory = [
@@ -37,10 +37,12 @@ test("real unified shell mount keeps work activity in left whitespace without ch
     logLevel: "silent",
   });
   const themeCss = readFileSync(path.join(desktopRoot, "src/styles/theme.css"), "utf8");
-  const shellCss = ["unified.css", "neon-twin.css", "sidebar-v2.css", "single-chat-tools.css", "composer-companion.css", "current-work-overview.css", "message-reading.css", "message-parts.css", "work-beacon.css", "work-timeline.css", "workspace-orbit.css"]
-    .map(file => readFileSync(path.join(desktopRoot, "src/shells/unified", file), "utf8")).join("\n");
-  const candidate = readFileSync(path.join(desktopRoot, "src/shells/unified/assets/chat-background-candidate.png")).toString("base64");
-  const css = `${themeCss}\n${shellCss.replaceAll('url("./assets/chat-background-candidate.png")', `url("data:image/png;base64,${candidate}")`)}`;
+  const dir = path.join(desktopRoot, 'src/shells/unified');
+  const imports = readFileSync(path.join(dir,'index.ts'),'utf8').matchAll(/^import ["'](\.\/[^"']+\.css)["']/gm);
+  const shellCss = Array.from(imports, ([,file]) => readFileSync(path.join(dir,file),'utf8')).join('\n');
+  const extra = ["star-scene.css","star-chat.css","lake-video.css","snippet-ui.css"].map(file=>readFileSync(path.join(dir,file),"utf8")).join("\n");
+  const chromeCss = readFileSync(path.join(desktopRoot,'src/app-chrome.css'),'utf8');
+  const css = `${themeCss}\n${chromeCss}\n${extra}\n${shellCss}`;
   const browser = await require(playwrightPath).chromium.launch({ headless: true, executablePath: edgePath, args: ["--disable-background-networking", "--no-first-run"] });
   const outputDir = path.join(os.tmpdir(), "my-agent-main-chat-visual-adjustment");
   mkdirSync(outputDir, { recursive: true });
@@ -52,15 +54,17 @@ test("real unified shell mount keeps work activity in left whitespace without ch
       const errors = [];
       const requests = [];
       await context.route("**/*", route => {
+        const asset = /^https:\/\/isolated\.invalid\/assets\/([\w-]+\.(?:png|svg|jpg|woff2))$/.exec(route.request().url());
+        if (asset && existsSync(path.join(dir,'assets',asset[1]))) return route.fulfill({path:path.join(dir,'assets',asset[1])});
         requests.push(route.request().url());
         return route.request().url() === "https://isolated.invalid/"
-          ? route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html data-theme='light'><div id='root'></div></html>" })
+          ? route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html data-theme='light'><div id='app'><div id='shell-root'><div id='root' class='shell-host'></div></div></div></html>" })
           : route.abort();
       });
       const page = await context.newPage();
       page.on("pageerror", error => errors.push(error.message));
       await page.goto("https://isolated.invalid/");
-      await page.addStyleTag({ content: `html,body,#root{height:100%;margin:0}${css}body::after{content:"合成内容 · 隔离 shell 渲染";position:fixed;right:12px;bottom:10px;z-index:99999;padding:4px 8px;border-radius:4px;background:#18212be8;color:#fff;font:12px/1.4 sans-serif;pointer-events:none}` });
+      await page.addStyleTag({ content: `html,body{height:100%;margin:0}${css}body::after{content:"合成内容 · 隔离 shell 渲染";position:fixed;right:12px;bottom:10px;z-index:99999;padding:4px 8px;border-radius:4px;background:#18212be8;color:#fff;font:12px/1.4 sans-serif;pointer-events:none}` });
       await page.addScriptTag({ content: bundle.outputFiles[0].text });
       await page.evaluate(() => {
         document.documentElement.dataset.theme = "light";
@@ -74,8 +78,10 @@ test("real unified shell mount keeps work activity in left whitespace without ch
       });
       assert.equal(await page.locator("#unified-sidebar").isVisible(), false);
       assert.equal(await page.locator("#sidebar-new-chat").isVisible(), false);
+      page.setDefaultTimeout(3500);
       await page.evaluate(({ label, history }) => {
         window.emitSynthetic({ type: "session.banner", session_id: `isolated-${label}`, project_id: "fixture", project_plan_status: "draft", topics: [], turn_mode: "agent", turn_mode_label: "", phase: "S4" });
+        window.emitSynthetic({ type: "session.history", session_id: `isolated-${label}`, items: history });
         const run = `fixture-run-${label}`;
         window.emitSynthetic({ type: "turn.start", run_id: run, intent: "execute", intent_label: "执行" });
         for (let i = 0; i < 7; i++) {
@@ -85,22 +91,23 @@ test("real unified shell mount keeps work activity in left whitespace without ch
         }
         window.emitSynthetic({ type: "tool.start", run_id: run, call_id: "fixture-fail", tool: "file_write", summary: "保存文件" });
         window.emitSynthetic({ type: "tool.end", run_id: run, call_id: "fixture-fail", tool: "file_write", ok: false, summary: "权限拒绝：合成失败详情", logs_tail: "fixture permission denied" });
-        window.emitSynthetic({ type: "turn.end", run_id: run, ok: true, finish_reason: "stop" });
-        window.emitSynthetic({ type: "session.history", session_id: `isolated-${label}`, items: history });
+
+
       }, { label, history: syntheticHistory });
-      assert.equal(await page.locator('.work-beacon').isVisible(), false, 'turn.end clears the work beacon');
-      assert.equal(await page.locator('.work-trace[open]').count(), 0, 'historical timelines start folded');
+
+
       const assistant = page.locator("#unified-chat .unified-turn-assistant").first();
       const assistantStyles = await assistant.evaluate(el => { const s = getComputedStyle(el); return { borderWidth: s.borderWidth, borderStyle: s.borderStyle, boxShadow: s.boxShadow, backgroundColor: s.backgroundColor, paddingBlockStart: s.paddingBlockStart, paddingBlockEnd: s.paddingBlockEnd }; });
       assert.equal(assistantStyles.borderStyle, "none", "assistant wrapper is not a second decorative bubble");
       assert.equal(assistantStyles.boxShadow, "none", "assistant reply has no exaggerated outer shadow");
       assert.notEqual(await assistant.locator(".msg-text").first().evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)", "single assistant surface preserves contrast over the existing wallpaper");
       assert.ok(parseFloat(assistantStyles.paddingBlockStart) <= 8 && parseFloat(assistantStyles.paddingBlockEnd) <= 8, "assistant vertical padding stays compact");
-      const rail = page.locator("#work-activity-rail");
+      assert.equal(await page.locator('.work-trace[open]').count(), 0, 'live work does not expand a duplicate timeline');
+      const rail = page.locator(".work-beacon");
       const shouldShow = label === "wide";
-      assert.equal(await rail.isVisible(), shouldShow, "rail appears only when the measured left gutter can contain it");
+      assert.equal(await rail.evaluate(el=>el.classList.contains("is-expanded")), shouldShow, "rail appears only when the measured left gutter can contain it");
       const baseline = await page.evaluate(() => {
-        const rail = document.querySelector("#work-activity-rail");
+        const rail = document.querySelector(".work-beacon");
         const wasHidden = rail.hidden;
         rail.hidden = true;
         const geometry = {
@@ -119,12 +126,13 @@ test("real unified shell mount keeps work activity in left whitespace without ch
       assert.equal(await page.locator('[data-tool-call="fixture-fail"]').count(), 0, "failures are not duplicated as process cards in chat");
       assert.doesNotMatch(await page.locator("#unified-chat").innerText(), /权限拒绝：合成失败详情/);
       assert.equal(await page.locator("#unified-chat [data-process-toggle]").count(), 0, "process cards are removed from the chat lane");
-      const historyEntry = label === "wide" ? rail.locator("#work-activity-toggle") : page.locator("#work-activity-compact-toggle");
+      const historyEntry = rail;
       assert.ok(await historyEntry.isVisible(), "activity history has a non-layout entry at every viewport size");
       const chatBeforeHistory = await page.evaluate(() => ({
         chat: document.querySelector("#unified-chat").getBoundingClientRect().toJSON(),
         composer: document.querySelector("#unified-composer-dock").getBoundingClientRect().toJSON(),
       }));
+      if (!shouldShow) await historyEntry.click();
       await historyEntry.click();
       const history = page.locator("#work-activity-history");
       assert.ok(await history.isVisible(), "click opens the temporary complete-history view");
@@ -140,6 +148,7 @@ test("real unified shell mount keeps work activity in left whitespace without ch
       assert.deepEqual(chatWithHistory, chatBeforeHistory, "temporary history does not compress chat or composer");
       await page.keyboard.press("Escape");
       assert.equal(await history.isVisible(), false, "Escape closes the temporary history");
+      if (!shouldShow) await historyEntry.click();
       await historyEntry.click();
       await page.locator("#work-activity-history-close").click();
       assert.equal(await history.isVisible(), false, "close button dismisses the temporary history");
@@ -150,9 +159,15 @@ test("real unified shell mount keeps work activity in left whitespace without ch
         await page.screenshot({ path: output });
         await page.setViewportSize({ width: 960, height: 720 });
         await page.waitForTimeout(50);
-        assert.equal(await rail.isVisible(), false, "resizing to an ordinary window hides the rail when left whitespace is insufficient");
-        assert.ok(await page.locator("#work-activity-compact-toggle").isVisible(), "hidden rail has an overlay entry without changing chat geometry");
+        assert.ok(await rail.evaluate(el=>el.classList.contains('is-compact')));
       }
+      await page.evaluate(label=>window.emitSynthetic({ type:'turn.end',run_id:`fixture-run-${label}`,ok:true,finish_reason:'stop' }), label);
+      assert.ok(await rail.evaluate(el=>el.classList.contains('is-summary')));
+      if (shouldShow) {
+        await rail.waitFor({state:'hidden', timeout:6000});
+        assert.ok(await page.locator('#work-activity-compact-toggle').isVisible());
+      }
+      assert.equal(await page.locator('.work-trace[open]').count(), 0, 'historical timelines start folded');
       const renderedTurns = await page.locator("#unified-chat .unified-turn-user, #unified-chat .unified-turn-assistant").evaluateAll(nodes => nodes.map(node => ({ role: node.classList.contains("unified-turn-user") ? "user" : "assistant", text: node.querySelector(".unified-turn-body")?.innerText.trim() ?? "" })));
       assert.deepEqual(renderedTurns.map(({ role }) => role), ["user", "assistant", "user"], "screenshot contains exactly three alternating chat messages");
       assert.equal(renderedTurns[0].text, syntheticHistory[0].text);

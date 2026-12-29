@@ -12,6 +12,7 @@ const goal = { type:'goal.state', session_id:'s', goal_id:'test-1', status:'stop
 test('task controls are session-bound and do not override safety pauses or approvals', () => {
   const replyOnly = {...goal,status:'active',checkpoint_steps:[],next_step:'开始执行',budgets:{tool_turns_used:0}};
   assert.equal(taskView(replyOnly,ctx),null);
+  assert.equal(taskView({...goal,status:'active',run_id:'r',awaiting_first_action:true,budgets:{tool_turns_used:3}}, {...ctx,busy:true,runId:'r'}),null);
   const restart = {...replyOnly,status:'paused',pause_reason:'process_restart'};
   const answered = {...ctx,hasAnsweredGoal:title=>title===goal.goal_text};
   assert.equal(taskView(restart,answered),null);
@@ -21,16 +22,54 @@ test('task controls are session-bound and do not override safety pauses or appro
   assert.ok(taskView({...replyOnly,acceptance_command:'check'},ctx));
   assert.deepEqual(taskView(goal,ctx).actions,['status','resume','abandon']);
   assert.equal(taskView(goal,ctx).canDismissReminder,true);
-  assert.equal(taskView({...goal,status:'active'},ctx).canDismissReminder,true,'idle acceptance/continue tasks can quiet their reminder');
-  assert.equal(taskView({...goal,status:'active'}, {...ctx,busy:true}).canDismissReminder,false,'a running task cannot dismiss its live status');
-  assert.equal(taskView(goal,{...ctx,confirming:true}).canDismissReminder,false,'approval state remains visible and cannot be dismissed as a reminder');
+  assert.equal(taskView({...goal,status:'active'},ctx),null,'completed tool receipts alone do not pin a task');
+  assert.equal(taskView({...goal,status:'active',acceptance_command:'check'},ctx).canDismissReminder,true,'idle acceptance/continue tasks can quiet their reminder');
+  assert.equal(taskView({...goal,status:'active',run_id:'r'}, {...ctx,busy:true,runId:'r'}).canDismissReminder,false,'a running task cannot dismiss its live status');
+  assert.equal(taskView({...goal,run_id:'r'},{...ctx,confirming:true,runId:'r'}).canDismissReminder,false,'approval state remains visible and cannot be dismissed as a reminder');
   for (const changes of [{session_id:'other'},{session_id:''},{goal_id:'wrong\nid'},{status:'done'},{pause_reason:'abandoned'}]) assert.equal(taskView({...goal,...changes},ctx),null);
-  for (const changes of [{busy:true},{confirming:true},{cancelling:true},{agentMode:false}]) assert.deepEqual(taskView(goal,{...ctx,...changes}).actions,[]);
+  for (const changes of [{busy:true},{confirming:true},{cancelling:true},{agentMode:false}]) assert.deepEqual(taskView({...goal,run_id:'r'},{...ctx,...changes,runId:'r'}).actions,[]);
   for (const changes of [{multi_project_unverified:true},{status:'paused',pause_reason:'authorization_required'},{checkpoint_steps:[{step:1,tool:'t',status:'uncertain'}]}]) assert.ok(!taskView({...goal,...changes},ctx).actions.includes('resume'));
-  assert.equal(taskView({...goal,status:'active'}, {...ctx,busy:true,runId:'r'}).canStop,true);
-  assert.equal(taskView({...goal,status:'active'}, {...ctx,busy:true,cancelling:true,runId:'r'}).canStop,false);
+  for (const state of [{busy:true},{confirming:true},{cancelling:true}]) {
+    assert.equal(taskView({...goal,status:'active'}, {...ctx,...state}),null, 'live goal without run_id is hidden during unrelated activity');
+    assert.equal(taskView({...goal,status:'active',run_id:'other'}, {...ctx,...state,runId:'r'}),null, 'different-run goal is hidden during unrelated activity');
+  }
+  assert.equal(taskView({...goal,status:'active',run_id:'r'}, {...ctx,busy:true,runId:'r'}).canStop,true);
+  assert.equal(taskView({...goal,status:'active',run_id:'r'}, {...ctx,busy:true,cancelling:true,runId:'r'}).canStop,false);
 });
 
+test('GoalStateEvent run_title is preferred and ordinary empty active goals stay hidden', () => {
+  const oldWindow = globalThis.window;
+  const oldDocument = globalThis.document;
+  globalThis.window = { localStorage: { getItem: () => null, setItem: () => {} } };
+  globalThis.document = { activeElement: null };
+  const el = {
+    hidden: true, innerHTML: '', dataset: {},
+    classList: { toggle() {} }, addEventListener() {}, contains: () => false,
+    replaceChildren() { this.innerHTML = ''; },
+  };
+  const context = { ...ctx, busy: true, runId: 'run-1' };
+  const api = mountTaskStrip(el, () => context, () => {}, () => {}, value => String(value));
+  try {
+    const running = { ...goal, status: 'active', run_id: 'run-1', run_title: '本轮验收任务' };
+    api.accept(running);
+    assert.match(el.innerHTML, /本轮验收任务/);
+    assert.doesNotMatch(el.innerHTML, /剧本/, 'run_title replaces the legacy goal_text in the task bar');
+
+    api.accept({ ...running, run_title: undefined });
+    assert.match(el.innerHTML, /本轮任务/);
+    assert.doesNotMatch(el.innerHTML, /剧本/, 'a running task without run_title does not show stale goal_text');
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window; else globalThis.window = oldWindow;
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+  }
+
+  const emptyActive = { ...goal, status: 'active', checkpoint_steps: [], acceptance_command: undefined,
+    multi_project_unverified: false, next_step: '等待后续' };
+  assert.equal(taskView(emptyActive, ctx), null, 'ordinary active state with no acceptance or unverified work is hidden');
+  assert.ok(taskView({ ...emptyActive, acceptance_command: 'npm test' }, ctx), 'acceptance work stays visible');
+  assert.ok(taskView({ ...emptyActive, checkpoint_steps: [{ step: 1, tool: 'write_text', status: 'uncertain' }] }, ctx), 'steps needing verification stay visible');
+  assert.ok(taskView({ ...emptyActive, multi_project_unverified: true }, ctx), 'unverified multi-project work stays visible');
+});
 test('task strip exposes persistent reminder restore/query and execution overrides dismissal', () => {
   const oldWindow = globalThis.window;
   const oldDocument = globalThis.document;
@@ -60,14 +99,14 @@ test('task strip exposes persistent reminder restore/query and execution overrid
     assert.equal(el.hidden, true);
     context.busy = true;
     api.paint();
-    assert.equal(el.hidden, false,'busy execution overrides dismissal');
+    assert.equal(el.hidden, true,'unrelated busy execution cannot wake a dismissed reminder');
     context.busy = false;
     context.confirming = true;
     api.paint();
-    assert.equal(el.hidden, false,'approval overrides dismissal');
+    assert.equal(el.hidden, true,'unrelated approval cannot wake a dismissed reminder');
     context.confirming = false;
     api.paint();
-    assert.equal(el.hidden, true,'after execution/approval the saved dismissal applies again');
+    assert.equal(el.hidden, true,'dismissal remains in force after unrelated execution/approval');
     api.restoreReminder();
     assert.equal(api.hasDismissedReminder(), false);
     assert.equal(el.hidden, false);
@@ -143,12 +182,43 @@ test('unified shell displays receipts, preserves draft and binds recovery to the
       emitFake(g);
     },goal);
     assert.equal(await page.locator('#task-strip').isHidden(),true,'dismissal persists across shell remount');
+    // A stale dismissed goal is never revived by activity/approval from another run.
     await page.evaluate(g=>{
-      emitFake({type:'execution.state',state:'running',run_id:'r2',sequence:1});
-      emitFake({...g,run_id:'r2',status:'active'});
+      emitFake({type:'execution.state',state:'running',sequence:1});
+      emitFake({...g,status:'active'});
     },goal);
-    assert.equal(await page.locator('#task-strip').isVisible(),true,'same-task execution always re-shows a dismissed strip');
-    assert.equal(await page.locator('#task-strip [data-task=dismiss-reminder]').count(),0,'a live task cannot dismiss its running status');
+    assert.equal(await page.locator('#task-strip').isHidden(),true,'busy without run_id cannot wake an old reminder');
+    await page.evaluate(g=>{
+      emitFake({type:'execution.state',state:'running',run_id:'unrelated',sequence:2});
+      emitFake({type:'confirm.request',request_id:'confirm-unrelated',session_id:'s',run_id:'unrelated',preview:'confirm'});
+      emitFake({...g,run_id:'another-run',status:'active'});
+    },goal);
+    assert.equal(await page.locator('#task-strip').isHidden(),true,'unrelated confirmation and run cannot wake an old reminder');
+    await page.evaluate(g=>{
+      emitFake({type:'execution.state',state:'stopping',run_id:'unrelated',sequence:3});
+      emitFake({...g,run_id:'another-run',status:'active'});
+    },goal);
+    assert.equal(await page.locator('#task-strip').isHidden(),true,'unrelated cancellation cannot wake an old reminder');
+    // A matching run with no actual work is still just a stale start hint.
+    await page.evaluate(g=>{
+      emitFake({type:'confirm.done',request_id:'confirm-unrelated',run_id:'unrelated',decision:'n'});
+      emitFake({type:'execution.state',state:'settled',run_id:'unrelated',sequence:4,finish_reason:'cancelled'});
+      emitFake({type:'execution.state',state:'running',run_id:'r2',sequence:5});
+      emitFake({...g,run_id:'r2',status:'active',checkpoint_steps:[],next_step:'开始执行',budgets:{tool_turns_used:0}});
+    },goal);
+    assert.equal(await page.locator('#task-strip').isHidden(),true,'zero-tool matching run with no steps stays hidden');
+    // Once this run has real step receipts, render the live strip with pause/stop controls.
+    await page.evaluate(g=>emitFake({...g,run_id:'r2',status:'active',checkpoint_steps:[{step:1,tool:'write_text',status:'done',file:'workspace/demo/a.txt'}]}),goal);
+    const liveStrip=page.locator('#task-strip');
+    assert.equal(await liveStrip.isHidden(),true,'routine work does not push up the composer');
+    assert.equal(await page.locator('#unified-stop').isVisible(), true);
+    await page.locator('.unified-topbar-more').first().evaluate(el=>el.open=true);
+    await page.waitForSelector('[data-pause-current]',{state:'attached'});
+    await page.locator('.unified-topbar-more').first().evaluate(el=>el.open=false);
+    assert.equal(await liveStrip.locator('[data-task=pause]').count(),1,'matching active run exposes pause');
+    assert.equal(await liveStrip.locator('[data-task=stop]').count(),1,'matching active run exposes stop');
+    await page.evaluate(()=>emitFake({type:'execution.state',state:'settled',run_id:'r2',sequence:6,finish_reason:'completed'}));
+    assert.equal(await liveStrip.isHidden(),true,'settled execution returns to the dismissed reminder state');
     await page.evaluate(()=>emitFake({type:'session.banner',session_id:'other',topics:[],turn_mode:'agent',turn_mode_label:'',phase:'S4'}));
     assert.equal(await strip.isVisible(),false);
     assert.deepEqual(errors,[]);

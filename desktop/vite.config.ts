@@ -1,3 +1,4 @@
+import { snippetAssets } from './scripts/snippet-assets.mjs';
 declare global {
   namespace NodeJS {
     interface Process {
@@ -142,6 +143,7 @@ export default defineConfig(({ command }) => {
   return {
     cacheDir: path.join(localCacheRoot, "vite-cache"),
     plugins: [
+      snippetAssets(__dirname),
       electron({
         main: {
           entry: "electron/main.ts",

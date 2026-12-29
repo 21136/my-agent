@@ -111,12 +111,14 @@ async def dispatch_protocol(handler: Any, msg_type: str, message: dict[str, Any]
         await handler._dispatch_host_scope(message, bridge)
         return True
 
-    if msg_type.startswith("llm_keys."):
-        await handler._dispatch_llm_keys(message, bridge)
-        return True
-
-    if msg_type.startswith("llm_role_models."):
-        await handler._dispatch_llm_role_models(message, bridge)
+    if msg_type == "providers.manage" or msg_type.startswith(("llm_keys.", "llm_role_models.")):
+        if msg_type.startswith("llm_role_models."):
+            changed = await handler._dispatch_llm_role_models(message, bridge)
+        else:
+            changed = await handler._dispatch_llm_keys(message, bridge)
+        if changed is True and repl is not None:
+            from context import session_memory_event
+            bridge.emit(session_memory_event(repl.session, quick=True))
         return True
 
     if msg_type in {"web_search_preferences.get", "web_search_preferences.set"}:
@@ -133,6 +135,10 @@ async def dispatch_protocol(handler: Any, msg_type: str, message: dict[str, Any]
 
     if msg_type in {"terminal.list", "terminal.output", "terminal.close", "terminal.prune"}:
         await handler._dispatch_terminal(message, bridge)
+        return True
+
+    if msg_type in {"project.turn.diff", "project.turn.undo"}:
+        await handler._dispatch_project_turn_file_change(message, repl, bridge)
         return True
 
     if msg_type.startswith("project.doc.view."):

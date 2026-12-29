@@ -11,7 +11,7 @@ _CORE = Path(__file__).resolve().parents[1]
 if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
-import day_journal_intent as intent
+import day_journal.day_journal_intent as intent
 
 
 def install_registry(monkeypatch, *, entry=None):

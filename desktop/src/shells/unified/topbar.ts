@@ -65,7 +65,7 @@ export function renderTopbar(
 }
 
 const DESTINATIONS = [
-  ["docs", "文档"],
+  ["docs", "书阁"],
   ["music", "听歌"],
   ["shell-dev", "进化空间"],
   ["settings", "设置"],

@@ -16,7 +16,7 @@ from paths import AgentPaths
 from project_worker_host import ProjectWorkerHost
 from session import Session, SessionMeta
 from work_records import WorkRecordStore
-from work_records_schedule_advance import (
+from record_flow.work_records_schedule_advance import (
     build_run_project_workers_arguments,
     schedule_advance_limit,
     validate_schedule_dispatch,

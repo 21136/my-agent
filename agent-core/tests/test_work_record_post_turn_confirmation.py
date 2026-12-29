@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import work_record_post_turn_confirmation as confirmation
+from record_flow import work_record_post_turn_confirmation as confirmation
 from paths import AgentPaths
 from session import Session, SessionMeta
 

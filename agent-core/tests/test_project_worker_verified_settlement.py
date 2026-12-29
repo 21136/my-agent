@@ -10,13 +10,13 @@ sys.path.insert(0, str(_CORE))
 
 from paths import AgentPaths
 from project_worker_host import ProjectWorkerHostOutcome, ProjectWorkerHostRequest
-from project_worker_work_record_settlement import (
+from project_workers.project_worker_work_record_settlement import (
     ProjectWorkerVerificationReceipt,
     ProjectWorkerWorkRecordBinding,
     settle_project_worker_work_record,
 )
 from session import Session, SessionMeta
-from work_record_settlement import BoundExecution
+from record_flow.work_record_settlement import BoundExecution
 from work_records import WorkRecordStore
 
 
@@ -141,7 +141,7 @@ def test_matching_reserved_host_block_is_recorded_as_blocked_not_unknown(tmp_pat
     assert run["verification"]["status"] == "not_verified"
     assert run["verification"]["host_execution"]["host_status"] == "blocked"
 
-from project_worker_work_record_settlement import ProjectWorkerCancellationReceipt
+from project_workers.project_worker_work_record_settlement import ProjectWorkerCancellationReceipt
 
 
 def test_generic_worker_cancelled_event_remains_unknown_without_user_action_evidence(tmp_path):
@@ -474,7 +474,7 @@ def test_server_bound_blocked_worker_settlement_schedules_persisted_notice(tmp_p
     monkeypatch.setattr(server, "PROJECT_WORK_CARD_MERGE_SECONDS", 30.0)
     async def settle():
         from uuid import uuid4
-        from work_record_settlement import WorkRecordSettlementAdapter, ExecutionReceipt
+        from record_flow.work_record_settlement import WorkRecordSettlementAdapter, ExecutionReceipt
         previous = store.add_requirement(item_id, "Prior ordinary update", event_id="ordinary-before-blocked")
         prior_run = uuid4().hex
         store.begin_requirement_run(item_id, previous["requirement_id"], run_id=prior_run, expected_current_run_id=None)
@@ -499,7 +499,7 @@ def test_server_never_promotes_worker_model_test_claims_or_runs_verification(tmp
     import project_verify
     import server
     from project_worker_host import ProjectWorkerReservation
-    from project_worker_model_loop import ProjectWorkerModelOutcome
+    from project_workers.project_worker_model_loop import ProjectWorkerModelOutcome
     session, store, item_id, requirement_id, original, _ = _fixture(tmp_path, "abc12345-1234-4abc-8def-1234567890ab")
     events = []
     bridge = server.WsBridge(emit=events.append, paths=session.paths)
@@ -607,7 +607,7 @@ def test_settlement_rejects_record_store_from_another_session(tmp_path):
     wrong_execution = replace(binding.execution, session_id="other-session")
     wrong_binding = ProjectWorkerWorkRecordBinding(wrong_execution, binding.request)
     wrong_outcome = replace(outcome, conversation_id="other-session")
-    from project_worker_work_record_settlement import _requirement_matches_bound_scope
+    from project_workers.project_worker_work_record_settlement import _requirement_matches_bound_scope
     assert not _requirement_matches_bound_scope(store, store.get_item(_item_id), wrong_binding)
 
     result = settle_project_worker_work_record(

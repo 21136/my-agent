@@ -64,6 +64,10 @@ _EXACT: dict[str, str] = {
     "self_evolution_protection.py": "self-evolution protection policy",
     "self_evolution_auto.py": "self-evolution orchestration and patch policy",
     "self_evolution_auto_git.py": "experiment publication broker",
+    "self_evolution_draft_check.py": "local verification",
+    "self_evolution_draft_apply.py": "controlled adoption",
+    "draft-check.cjs": "local verification",
+    "self_evolution_draft.py": "isolated source boundary",
     "self_evolution_source_tools.py": "experiment source write boundary",
     "self_evolution_candidate_tools.py": "candidate write boundary",
     "self_evolution_worker.py": "candidate worker control",
@@ -100,7 +104,12 @@ def decision_for_model_write(path: str, *, operation: str = "write") -> Protecti
     rel = _normalize(path)
     name = rel.rsplit("/", 1)[-1].casefold()
     parts = tuple(part.casefold() for part in rel.split("/"))
-    category = "fixed experiment tests" if any(part in {"tests", "test", "__tests__"} for part in parts[:-1]) or name.startswith("test_") or name.endswith("_test.py") else _EXACT.get(name)
+    if "self_evolution_support" in parts and name == "__init__.py":
+        category = "self-evolution package initialization"
+    elif "day_journal" in parts:
+        category = "user data memory"
+    else:
+        category = "fixed experiment tests" if any(part in {"tests", "test", "__tests__"} for part in parts[:-1]) or name.startswith("test_") or name.endswith("_test.py") else _EXACT.get(name)
     if category is None:
         stem = name.removesuffix(".py")
         for prefix, label in _PREFIXES:

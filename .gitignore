@@ -1,6 +1,6 @@
-# 根目录一次性调试脚本 / 临时文件（移入 _trash/ 清理）
+# 根目录临时探针及应用的工作区回收站
 /_*
-!/_trash/
+/_trash/
 
 # 本地状态与运行时（RUNTIME / MAP：data 默认不进 Git）
 data/
@@ -20,6 +20,9 @@ workspace/test/.plan-agent/*
 
 # Python
 __pycache__/
+.pytest_cache/
+.ruff_cache/
+/.pytest-temp-*/
 *.py[cod]
 .venv/
 venv/
@@ -40,6 +43,7 @@ node_modules/
 dist/
 dist-electron/
 *.log
+/start-desktop-*.log.err
 
 # Local 0x567 E2E probe dumps (tools/e2e_0x567_flash.py --report)
 /e2e-0x567-*.json
@@ -68,6 +72,7 @@ Thumbs.db
 /side-right-canvas.png
 /side-right-tight.png
 /小魔王回忆录/
+/忆梦回忆录/
 
 # Local scratch / probe trees (never source)
 .vp/
@@ -79,3 +84,6 @@ storage-*/
 # Local sealed/managed Host runtime (never publish)
 .managed-runtime/
 
+
+# Local adoption backups and rollback records
+/.self-evolution-draft-apply/

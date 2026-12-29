@@ -17,6 +17,7 @@ export function wireComposerAttachments(options: {
   fileDrop: FileDropHandle;
   onStatus?: (text: string) => void;
   beforeSend?: () => void;
+  onSent?: (dispatch: { requestId: string; sessionId: string | null }) => void;
   /** Extra gate (e.g. workbench empty state requires a project). */
   allowSend?: () => boolean;
   /** Optional per-send extras (active doc context, etc.). */
@@ -28,7 +29,7 @@ export function wireComposerAttachments(options: {
     companionWorldContext?: CompanionWorldContextPayload;
   } | undefined;
 }): ComposerAttachmentWire {
-  const { input, sendBtn, client, chat, fileDrop, onStatus, beforeSend, allowSend, messageOpts } = options;
+  const { input, sendBtn, client, chat, fileDrop, onStatus, beforeSend, onSent, allowSend, messageOpts } = options;
 
   function canSend(): boolean {
     if (allowSend && !allowSend()) return false;
@@ -67,6 +68,7 @@ export function wireComposerAttachments(options: {
       return;
     }
 
+    onSent?.(dispatch);
     input.value = "";
     input.style.height = "";
     fileDrop.clearAttachments();

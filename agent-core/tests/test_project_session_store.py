@@ -11,8 +11,8 @@ _CORE = Path(__file__).resolve().parents[1]
 if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
-from day_journal_api import dispatch_day_journal_message
-from day_journal_events import record_project_boundary
+from day_journal.day_journal_api import dispatch_day_journal_message
+from day_journal.day_journal_events import record_project_boundary
 from paths import AgentPaths
 from project_session_store import (
     append_segment_pointer,

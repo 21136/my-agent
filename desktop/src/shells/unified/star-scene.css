@@ -20,9 +20,9 @@
   animation: lake-blink var(--speed) ease-in-out infinite;
 }
 .star-scene .petal {
-  width: 13px; height: 8px; border-radius: 95% 8% 85% 15%;
-  background: linear-gradient(140deg, #fff8 2%, #fff 24%, #ffc1e0 86%);
-  box-shadow: 0 1px 7px color-mix(in srgb, #f28dbc 30%, transparent);
+  width: 23px; height: 23px; border-radius: 0;
+  background: url('./assets/fx-petal.png') center / contain no-repeat;
+  box-shadow: none;
   animation: lake-petal-curve var(--speed) cubic-bezier(.37,.04,.63,.96) infinite;
   transform-origin: 48% 55%;
 }
@@ -36,42 +36,38 @@
 }
 .star-scene .star-depth-far.spark { width: 2px; height: 2px; }
 .star-scene .star-depth-far.spark--large { width: 6px; height: 6px; }
-.star-scene .star-depth-far.petal { width: 8px; height: 5px; }
+.star-scene .star-depth-far.petal { width: 16px; height: 16px; }
 .star-scene .star-depth-mid { z-index: 1; opacity: .64; filter: blur(.18px); }
 .star-scene .star-depth-near { z-index: 2; opacity: .88; filter: drop-shadow(0 2px 4px #4a2b7750); }
-.star-scene .star-depth-near.petal { width: 17px; height: 10px; }
+.star-scene .star-depth-near.petal { width: 30px; height: 30px; }
 html[data-theme="light"] .star-scene { color: #fff8e9; }
-html[data-theme="light"] .star-scene .petal {
-  background: linear-gradient(140deg, #fff 12%, #ffe4ef 62%, #eeb1d0);
-}
+
 html[data-theme="light"] .star-scene .spark { box-shadow: 0 0 8px 2px #ffe7b777; }
 html[data-theme="dark"] .star-scene { color: #dceaff; }
-html[data-theme="dark"] .star-scene .petal {
-  background: linear-gradient(140deg, #fffdf0 8%, #d9d4ff 53%, #9bd9ff);
-  box-shadow: 0 0 8px 2px #b8d8ff55, 0 0 18px 4px #9d8bff22;
-}
+html[data-theme="dark"] .star-scene .petal { filter: hue-rotate(-85deg) brightness(1.22); }
 html[data-theme="dark"] .star-scene .spark { box-shadow: 0 0 8px 2px #c9d9ff77; }
-html[data-theme="dark"] .star-scene::before {
-  content: ""; position: absolute; z-index: 0; top: 4%; right: 25%; width: 200px; height: 2px;
-  background: linear-gradient(90deg, #f5f8ff, transparent); transform-origin: left; animation: lake-meteor 19s infinite;
+@media (prefers-reduced-motion: no-preference) {
+  .unified-shell[data-show-paused=false]:is([data-show-level=rich],[data-show-level=immersive]) .star-scene:not(:empty) {
+    &::before, &::after { content:''; position:absolute; pointer-events:none; }
+    &::before {
+      top:-15%; left:52%; width:clamp(180px,23vw,380px); aspect-ratio:1;
+      background:url('./assets/fx-meteor.png') center / contain no-repeat;
+      animation: lake-meteor 19s -15s linear infinite;
+    }
+    &::after {
+      left:-4%; top:63%; width:min(44vw,680px); aspect-ratio:5;
+      background:url('./assets/fx-ribbon.png') center / 100% 100% no-repeat;
+      animation: lake-ribbon 14s ease-in-out infinite;
+    }
+  }
+  html[data-theme=light] .star-scene::after { filter:saturate(1.5) brightness(.89); }
 }
-.unified-shell:not([data-star-state="idle"])[data-star-state] .star-scene:not(:empty)::after {
-  content: ""; position: absolute; z-index: 1; left: 84%; top: 51%; width: clamp(108px, 15vw, 270px); aspect-ratio: 1; translate: -50% -50%;
-  border: 2px dashed currentColor; border-radius: 50%; color: #ddceff; outline: 1px solid currentColor; outline-offset: 8px;
-  box-shadow: inset 0 0 25px #9b72ff80, 0 0 19px #58dfff90; animation: lake-orbit 16s linear infinite;
+@keyframes lake-ribbon {
+  0%,100% { opacity:0; transform:translate(-22%,-50%) scaleX(.65); }
+  31% { opacity:.64; }
+  63% { opacity:.24; transform:translate(33%,-54%) scaleX(1.12); }
+  82% { opacity:0; transform:translate(52%,-50%); }
 }
-[data-star-state="coding"] .star-scene { --orbit: #78ffff; }
-[data-star-state="approval"] .star-scene { --orbit: #ffdc71; }
-[data-star-state="error"] .star-scene { --orbit: #ff667e; }
-[data-star-state="done"] .star-scene { --orbit: #fffac6; }
-.unified-shell:is([data-star-state="approval"],[data-star-state="done"],[data-star-state="error"],[data-star-state="coding"]) .star-scene:not(:empty)::after {
-  color: var(--orbit); border-style: double; border-width: 5px; box-shadow: 0 0 22px currentColor; animation: lake-pulse 1.6s ease-in-out infinite;
-}
-.unified-shell[data-star-state="coding"][data-star-tool] .star-scene:not(:empty)::after { border-style: dotted; animation: lake-orbit 6s linear infinite; }
-.unified-shell[data-star-state="coding"][data-star-tool="search"] .star-scene:not(:empty)::after { animation: lake-pulse 1.8s infinite; }
-.unified-shell[data-star-state="coding"][data-star-tool="read"] .star-scene:not(:empty)::after { border-radius: 50%; scale: 1 .38; rotate: -24deg; }
-.unified-shell[data-star-state="coding"][data-star-tool="dispatch"] .star-scene:not(:empty)::after { scale: 1 .45; outline-offset: 20px; }
-.unified-shell[data-star-state="coding"][data-star-tool="evolve"] .star-scene:not(:empty)::after { animation: lake-pulse 2s infinite reverse; color: #ffaaff; }
 @keyframes lake-petal-curve {
   0% { transform: translate3d(0, -2vh, 0) rotate(0deg) scale(var(--depth-scale)); }
   18% { transform: translate3d(var(--sway-a), 17vh, 0) rotate(var(--spin-1)) scale(var(--depth-scale)); }
@@ -93,12 +89,127 @@ html[data-theme="dark"] .star-scene::before {
   45% { opacity: .85; transform: translate3d(var(--sway-a),-1.5vh,0) rotate(-18deg) scaleX(1); }
 }
 @keyframes lake-meteor {
-  0%,87% { opacity: 0; transform: rotate(-25deg); }
+  0%,87% { opacity: 0; transform: translate(0,0); }
   88% { opacity: 1; }
-  94%,100% { opacity: 0; transform: rotate(-25deg) translateX(-52vw); }
+  94%,100% { opacity: 0; transform: translate(-48vw,36vw); }
 }
 @keyframes lake-pulse { from { transform: scale(.6); opacity: 0; } 35% { opacity: .9; } to { transform: scale(1.3); opacity: 0; } }
 @keyframes lake-orbit { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .star-scene .petal, .star-scene .spark, .star-scene .glint, .star-scene::before, .star-scene::after { animation-duration: 0s !important; }
+}
+
+/* A tilted astrolabe in the wallpaper layer, below the transcript and above the lake. */
+.work-sky {
+  --ray: #a7ffff; --second: #ecc5ff; --spin: 9s;
+  position: absolute; inset: 0; z-index: -1; pointer-events: none; overflow: hidden;
+  contain: strict; color: var(--ray); display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .unified-shell[data-show-paused=false]:is([data-show-level=rich],[data-show-level=immersive]):is([data-star-state=thinking],[data-star-state=coding],[data-star-state=read],[data-star-state=search],[data-star-state=web],[data-star-state=tool],[data-star-state=parallel],[data-star-state=dispatch],[data-star-state=testing],[data-star-state=test-passed],[data-star-state=approval],[data-star-state=done],[data-star-state=error]) .work-sky { display: block; }
+}
+.astral-wheel {
+  position: absolute; left: 86%; top: 52%; translate: -50% -50%; width: min(30vw,48vh); aspect-ratio: 1;
+  animation: astral-open .48s ease-out both;
+}
+.astral-wheel svg { width: 100%; overflow: visible; filter: drop-shadow(0 0 2px #4246b2) drop-shadow(0 0 5px var(--ray)); }
+.astral-wheel g { transform-origin: center; animation: lake-orbit var(--spin) linear infinite; }
+.astral-wheel .astral-dial { scale: 1 .38; rotate: -18deg; color: #fff; }
+.astral-wheel .astral-band { scale: 1.22 .32; rotate: -18deg; animation-duration: 3.8s; }
+.astral-wheel .astral-cross { scale: 1.36 .31; rotate: 19deg; animation-direction: reverse; color: var(--second); }
+.astral-wheel .astral-sigil { display: none; scale: 1 .54; rotate: -18deg; animation-direction: reverse; }
+.astral-wheel i {
+  position: absolute; top: 50%; left: 50%; rotate: var(--angle); color: white; font: 18px/1 serif;
+  text-shadow: 0 0 4px #4045b9,0 0 10px var(--ray); animation: astral-gather 3.5s var(--lag) ease-in infinite;
+}
+[data-show-level=rich] .astral-wheel i:nth-child(odd), [data-show-level=rich] .astral-cross { display: none; }
+[data-work-phase=thinking] .work-sky { --ray: #edd9ff; --spin: 16s; }
+[data-work-phase=thinking] .astral-wheel svg { opacity: .66; animation: astral-breathe 3s ease-in-out infinite alternate; }
+[data-work-phase=reply] .astral-wheel { opacity: .6; width: min(23vw,38vh); }
+[data-work-phase=code] .work-sky { --ray: #79faff; --spin: 4s; }
+:is([data-work-phase=tool],[data-work-phase=evolve],[data-work-phase=dispatch],[data-work-phase=parallel]) .astral-sigil { display: block; }
+:is([data-work-phase=dispatch],[data-work-phase=parallel]) .astral-cross { display: block; color: #ffb6eb; }
+:is([data-work-phase=search],[data-work-phase=web]) .astral-wheel .astral-band { animation: lake-pulse 1.9s ease-out infinite; scale: 1 .82; }
+:is([data-work-phase=approval],[data-work-phase=failed],[data-work-phase=error],[data-star-state=error]) .work-sky { --ray: #ffcd65; --second: #ff9b86; --spin: 18s; }
+[data-work-phase=stopping] .astral-wheel * { animation-play-state: paused; }
+.astral-code, .astral-sheet { display: none; position: absolute; top: 42%; left: 77%; rotate: -9deg; }
+[data-work-phase=code] .astral-code {
+  display: block; color: #fff; font: bold 16px/1.65 monospace; text-shadow: 0 0 3px #171753,0 0 10px #0ff;
+  animation: astral-scroll 2.2s ease-in-out infinite;
+}
+:is([data-work-phase=read],[data-work-phase=test]) .astral-sheet {
+  display: grid; gap: 8px; padding: 16px 10px; width: 54px; border: 1px solid white; border-radius: 4px 12px 4px 4px;
+  background: #4244a64d; box-shadow: -5px 4px 0 -1px #cfffff99,0 0 14px #72faff; transform: skewY(9deg);
+}
+.astral-sheet span { height: 2px; background: #fff; }
+.astral-sheet span:last-child { width: 62%; }
+.astral-sheet::after { content: ''; position: absolute; inset: 0 -5px auto; height: 3px; background: var(--ray); box-shadow: 0 0 9px var(--ray); animation: astral-scan 1.7s ease-in-out infinite alternate; }
+[data-work-phase=test] .work-sky { --ray: #83ffd4; }
+[data-work-phase=test] .astral-sheet span { animation: astral-check 2s steps(1) infinite; }
+.astral-sheet span:nth-child(2) { animation-delay: .25s; }
+.astral-sheet span:nth-child(3) { animation-delay: .5s; }
+.astral-sheet span:nth-child(4) { animation-delay: .75s; }
+[data-star-state=done] .work-sky { --ray: #fff3a9; }
+[data-star-state=done] .astral-wheel { animation: lake-pulse 1.45s ease-out both; }
+[data-star-state=done] .astral-comet {
+  position: absolute; top: 9%; left: 94%; width: 21vw; height: 3px; rotate: -24deg;
+  background: linear-gradient(90deg,#fff,#fdedb8,transparent); filter: drop-shadow(0 0 5px #a6ffff);
+  animation: astral-shoot 1.2s ease-out both;
+}
+[data-star-state=done] .astral-comet.twin { top: 17%; animation-delay: .2s; scale: .65; }
+@keyframes astral-open { from { scale: .45; opacity: 0; } to { scale: 1; } }
+@keyframes astral-gather { 0% { transform: translateX(min(16vw,24vh)) scale(.25); opacity: 0; } 35% { opacity: 1; } 100% { transform: translateX(16px) scale(.6); opacity: 0; } }
+@keyframes astral-breathe { to { scale: .84; opacity: .38; } }
+@keyframes astral-scan { from { transform: translateY(4px); } to { transform: translateY(64px); } }
+@keyframes astral-check { 0%,90% { opacity: .28; } 22% { opacity: 1; background: var(--ray); } }
+@keyframes astral-scroll { from { transform: translateY(42px); opacity: 0; } 38%,65% { opacity: 1; } to { transform: translateY(-25px); opacity: 0; } }
+@keyframes astral-shoot { from { transform: translateX(0); opacity: 0; } 20% { opacity: 1; } to { transform: translateX(-68vw); opacity: 0; } }
+@media (max-width: 920px) {
+  .astral-wheel { left: 91%; width: 36vw; }
+  .work-sky :is(.astral-code,.astral-sheet) { display: none; }
+}
+.astral-wheel g { transform-box: fill-box; }
+.unified-shell[data-show-paused=true] .unified-pet-avatar:is([class])::before,
+.unified-shell[data-show-paused=true] .unified-pet-avatar:is([class])::after { animation-play-state: paused !important; }
+
+
+/* Work signals stay restrained: one phase cue, no full-screen strobing. */
+.unified-shell[data-star-state=thinking] .work-sky { --ray:#d7b4ff; --second:#8c80ff; }
+.unified-shell[data-star-state=coding] .work-sky { --ray:#78ddf5; --second:#6c9cff; }
+.unified-shell[data-star-state=testing] .work-sky { --ray:#a4d8cf; --second:#76b7a9; }
+.unified-shell[data-star-state=test-passed] .work-sky { --ray:#49e0a7; --second:#a0f5d2; }
+.unified-shell[data-star-state=test-passed] .astral-wheel .astral-band { animation-duration:7s; }
+.unified-shell[data-star-state=test-passed] .test-wave { display:block; }
+.unified-shell[data-star-state=done] .completion-dust { display:block; }
+.unified-shell[data-star-state=error] .work-sky { --ray:#ffc16c; --second:#ff9a57; }
+.unified-shell[data-star-state=error] .astral-wheel { filter:drop-shadow(0 0 7px #f4a94d66); }
+.unified-shell[data-star-state=error] .astral-band { animation-duration:28s; }
+.astral-code { position:relative; overflow:hidden; }
+.astral-code .code-flow {
+  position:absolute; top:-20%; right:0; width:2px; height:140%;
+  background:linear-gradient(transparent,var(--ray),transparent);
+  opacity:.58; transform:rotate(18deg); pointer-events:none;
+}
+.test-wave { display:none; position:absolute; left:84%; top:52%; width:min(20vw,230px); height:2px; }
+.test-wave::before,.test-wave i {
+  content:""; position:absolute; top:0; left:0; width:100%; height:100%;
+  background:linear-gradient(90deg,transparent,var(--ray),#eafff6,transparent);
+  box-shadow:0 0 10px color-mix(in srgb,var(--ray) 60%,transparent);
+}
+.test-wave i:nth-child(1) { top:-9px; opacity:.44; }
+.test-wave i:nth-child(2) { top:9px; opacity:.3; }
+.completion-dust { display:none; position:absolute; left:78%; top:37%; color:#ffe9b6; font:14px/1.2 serif; letter-spacing:.55em; opacity:.88; text-shadow:0 0 10px #ffd986; }
+@media (prefers-reduced-motion:no-preference) {
+  .unified-shell[data-work-phase=code] .astral-code .code-flow { animation:code-flow 5.5s ease-in-out infinite; }
+  .unified-shell[data-star-state=test-passed] .test-wave { animation:test-wave 2.6s ease-out both; }
+  .unified-shell[data-star-state=done] .completion-dust { animation:completion-dust 1.2s ease-out both; }
+  .unified-shell[data-star-state=error] .work-sky { animation:error-arrive .22s ease-out both; }
+}
+@keyframes code-flow { 0%,100% { translate:0 -10%; opacity:.28; } 50% { translate:-18px 10%; opacity:.72; } }
+@keyframes test-wave { from { transform:scaleX(.2); opacity:0; } 30% { opacity:.9; } to { transform:scaleX(1.15); opacity:0; } }
+@keyframes completion-dust { from { transform:translateY(10px) scale(.8); opacity:0; } 35% { opacity:.9; } to { transform:translateY(-18px) scale(1.1); opacity:0; } }
+@keyframes error-arrive { from { filter:saturate(.6); } to { filter:saturate(1); } }
+@media (max-width:920px) { .test-wave,.completion-dust { left:72%; } }
+@media (prefers-reduced-motion:reduce) {
+  .test-wave,.completion-dust,.astral-code .code-flow { animation:none !important; }
 }

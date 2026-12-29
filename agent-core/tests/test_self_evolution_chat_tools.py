@@ -30,7 +30,7 @@ class FakeAuto:
 
     def run_and_promote(self, goal, *, cancelled):
         self.calls.append(("evolve_and_promote", goal, cancelled))
-        return SimpleNamespace(status="promoted", detail="done")
+        return SimpleNamespace(status="promoted", detail="done", stable_commit="b" * 40)
 
     def promote_last_candidate(self, *, cancelled):
         self.calls.append(("promote_last_candidate", cancelled))
@@ -47,7 +47,9 @@ class FakeScopedCommit:
         self.commits = []
     def preview(self, paths):
         self.previews.append(paths)
-        return {"status": "previewed", "plan_id": "p1", "files": []}
+        return {"status": "previewed", "plan_id": "p1", "head": "c" * 40,
+                "files": [{"path": path, "state": "modified", "hunks": [{"id": "a" * 64, "patch": "@@ -1 +1 @@"}]}
+                          for path in paths]}
     def commit(self, plan_id, selection, message, *, approve):
         self.commits.append((plan_id, selection, message))
         allowed = approve("EXACT PATCH: +wanted\n")
@@ -77,7 +79,7 @@ def _call(adapter, name, arguments, **kwargs):
 
 def test_tool_schemas_cover_five_operations_and_are_json_serializable():
     names = {item["function"]["name"] for item in TOOL_SCHEMAS}
-    assert names == {"evolve", "promote_last_candidate", "evolve_and_promote",
+    assert names == {"evolve", "inspect_evolution_lanes", "promote_last_candidate", "evolve_and_promote",
                      "sync_selected", "rebuild_sandbox", "preview_sandbox_commit", "commit_sandbox_changes", "recover_sandbox_commit"}
     json.dumps(TOOL_SCHEMAS, ensure_ascii=False)
     rebuild = next(item["function"] for item in TOOL_SCHEMAS
@@ -85,6 +87,9 @@ def test_tool_schemas_cover_five_operations_and_are_json_serializable():
     assert rebuild["parameters"]["properties"]["source"]["default"] == "stable_commit"
     guidance = TOOL_SYSTEM_INSTRUCTIONS.lower()
     assert "history" in guidance and "alone never authorizes" in guidance
+    assert "inspect_evolution_lanes" in guidance and "stale experiment files as current stable source" in guidance
+    assert "tool invocation or model prose is not a receipt" in guidance
+    assert "preview is not a commit" in guidance
     assert "stable is the source" in guidance and "sandbox is the target" in guidance
     assert "both stable_commit and stable_worktree" in guidance and "discard=true" in guidance
     assert "at most one worker lifecycle operation" in guidance
@@ -472,3 +477,72 @@ def test_auto_evolution_authorizes_only_the_scoped_recovery_marker():
     assert auto.authorize_tool_selection("recover_sandbox_commit", None) is False
     assert auto.authorize_tool_selection("recover_sandbox_commit", "commit-anything") is False
     assert auto.authorize_tool_selection("shell", "scoped-commit-recovery:v1") is False
+
+
+def test_lane_inspection_is_read_only_uses_current_real_receipt_and_does_not_consume_write_slot(monkeypatch):
+    import self_evolution_sandbox_rebuild
+
+    calls = []
+    receipt = {
+        "status": "inspected", "read_only": True,
+        "stable_sha": "1" * 40, "sandbox_sha": "2" * 40,
+        "stable_only_commits": 2, "sandbox_only_commits": 3,
+        "stable_source_diff_count": 1, "stable_source_paths": ["agent-core/current.py"],
+        "stable_source_untracked_count": 0, "stable_source_untracked_paths": [],
+        "stable_paths_truncated": False,
+        "sandbox_source_diff_count": 4, "sandbox_source_paths": ["agent-core/old.py"],
+        "sandbox_source_untracked_count": 1, "sandbox_source_untracked_paths": ["agent-core/new.py"],
+        "sandbox_paths_truncated": False,
+    }
+    def inspect(root, *, limit, cancelled):
+        calls.append((root, limit, cancelled()))
+        return receipt
+    monkeypatch.setattr(self_evolution_sandbox_rebuild, "inspect_sandbox_lanes", inspect)
+    adapter, auto, _ = _adapter()
+    result = _call(adapter, "inspect_evolution_lanes", {})
+    assert result == receipt
+    assert calls == [(Path("C:/stable/repo"), 20, False)]
+    assert not auto.authorizations and not auto.calls
+    write = _call(adapter, "evolve", {"goal": "use current stable source"})
+    assert write["status"] == "published"
+    assert auto.authorizations == [("evolve", "use current stable source")]
+
+
+def test_lane_inspection_rejects_stale_or_incomplete_receipt_without_guessing(monkeypatch):
+    import self_evolution_sandbox_rebuild
+
+    monkeypatch.setattr(self_evolution_sandbox_rebuild, "inspect_sandbox_lanes", lambda *_args, **_kwargs: {
+        "status": "inspected", "read_only": True, "stable_sha": "old", "sandbox_sha": "2" * 40,
+    })
+    adapter, auto, _ = _adapter()
+    result = _call(adapter, "inspect_evolution_lanes", {})
+    assert result["status"] == "unavailable"
+    assert "来源未确认" in result["detail"]
+    assert not auto.authorizations and not auto.calls
+
+
+def test_preview_requires_trusted_plan_head_and_explicit_file_hunk_receipt():
+    class BrokenPreview(FakeScopedCommit):
+        def preview(self, paths):
+            return {"status": "previewed", "plan_id": "p1", "head": "bad", "files": []}
+
+    adapter, auto, _ = _adapter(scoped=BrokenPreview())
+    result = _call(adapter, "preview_sandbox_commit", {"paths": ["agent-core/a.py"]})
+    assert result["status"] == "rejected"
+    assert result["code"] == "invalid_preview_receipt"
+    assert not auto.authorizations
+
+
+def test_published_or_promoted_claim_requires_matching_commit_receipt():
+    auto = FakeAuto()
+    auto.run = lambda _goal, *, cancelled: SimpleNamespace(status="published", detail="done")
+    adapter, _auto, _ = _adapter(auto=auto)
+    result = _call(adapter, "evolve", {"goal": "change"})
+    assert result["status"] == "unverified"
+    assert result["code"] == "missing_operation_receipt"
+
+    auto = FakeAuto()
+    auto.promote_last_candidate = lambda *, cancelled: SimpleNamespace(status="promoted", detail="done")
+    adapter, _auto, _ = _adapter(auto=auto)
+    result = _call(adapter, "promote_last_candidate", {})
+    assert result["status"] == "unverified"

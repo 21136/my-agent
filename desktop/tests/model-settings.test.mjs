@@ -1,0 +1,11 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+const ui = await readFile(new URL("../src/model-settings.ts", import.meta.url), "utf8");
+const css = await readFile(new URL("../src/model-settings.css", import.meta.url), "utf8");
+const legacy = await readFile(new URL("../src/legacy-model-settings.ts", import.meta.url), "utf8");
+test("managed requests correlate replies and locate saved providers by saved_id", () => { assert.ok(ui.includes('type: "providers.manage", request_id, action')); for (const a of ["list", "save", "delete", "test", "discover"]) assert.match(ui, new RegExp(`"${a}"`)); assert.match(ui, /saved_id\?: string/); assert.match(ui, /p\.id === event\.saved_id/); assert.match(ui, /saveThenTest: action === "save"/); });
+test("address changes require a key; discovery and cloning exclude legacy secrets", () => { assert.match(ui, /urlChanged && !apiKey/); assert.match(ui, /GET \/models/); assert.match(ui, /data-action="import"/); assert.match(ui, /configured: false, source: "", readonly: false/); assert.match(ui, /p\?\.configured && !p\.readonly/); });
+test("legacy key manager remains accessible and includes existing key operations", () => { assert.match(ui, /mountLegacyModelSettings\(client\)/); assert.match(ui, /旧版密钥管理/); assert.match(legacy, /listLlmKeys\(\)/); assert.match(legacy, /setLlmKey\(/); assert.match(css, /prefers-color-scheme:dark/); assert.match(css, /max-width:700px/); });
+test("browse controls are disabled, secrets clear on close, requests time out", () => { assert.match(ui, /!editable \? "disabled"/); assert.match(ui, /const close = \(\): void => \{ root\.classList\.add\("hidden"\); key = ""; draft = null/); assert.match(ui, /window\.setTimeout\(\(\) => \{ const item = pending\.get\(request_id\)/); });
+test("adding a model preserves the entered API key through redraws", () => { assert.match(ui, /password.value = key/); assert.match(ui, /selected = button\.dataset\.provider \?\? ""; draft = null; key = ""/); });

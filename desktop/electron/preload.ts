@@ -17,6 +17,8 @@ function isEvolutionHostRequest(value: unknown): value is EvolutionHostRequest {
 }
 
 contextBridge.exposeInMainWorld("myAgentDesktop", {
+  openLatestEvolutionDraftReport: () => ipcRenderer.invoke("evolution-draft:open-latest-report") as Promise<{ ok: boolean; message?: string }>,
+  openArtifact: (kind: string, source: string) => ipcRenderer.invoke('artifact:open', kind, source),
   getMcpSettingsStatus: () => ipcRenderer.invoke("mcp-settings:get-status") as Promise<McpSettingsPublicStatus>,
   testMcpSettingsService: (name: string) => ipcRenderer.invoke("mcp-settings:test-service", name) as Promise<McpSettingsProbeResponse>,
   reportSelfEvolutionRendererStatus: (status: "ready" | "failed") => ipcRenderer.send("self-evolution-auto:renderer-status", status),
@@ -120,6 +122,7 @@ contextBridge.exposeInMainWorld("myAgentDesktop", {
 });
 
 export type MyAgentDesktopApi = {
+  openLatestEvolutionDraftReport: () => Promise<{ ok: boolean; message?: string }>;
   getMcpSettingsStatus: () => Promise<McpSettingsPublicStatus>;
   testMcpSettingsService: (name: string) => Promise<McpSettingsProbeResponse>;
   getEvolutionState: () => Promise<EvolutionRequestResult>;

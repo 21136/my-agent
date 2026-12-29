@@ -15,7 +15,7 @@ from typing import Callable
 import os
 
 from llm_client import LLMClient
-from project_worker_readonly import prepare_project_summary, execute_project_summary
+from project_workers.project_worker_readonly import prepare_project_summary, execute_project_summary
 
 
 @dataclass(frozen=True, slots=True)

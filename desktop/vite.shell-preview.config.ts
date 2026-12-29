@@ -1,3 +1,4 @@
+import { snippetAssets } from './scripts/snippet-assets.mjs';
 /**
  * Shell preview lane (5174): renderer HMR only — no Electron, no sidecar.
  * Embedded by the main workbench via WebContentsView.
@@ -30,7 +31,7 @@ const devWatchIgnored = [
 
 export default defineConfig({
   cacheDir: path.join(localCacheRoot, "vite-cache-shell-preview"),
-  plugins: [],
+  plugins: [snippetAssets(__dirname)],
   build: {
     rollupOptions: {
       input: {

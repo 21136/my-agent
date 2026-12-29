@@ -16,7 +16,7 @@ from work_records import WorkRecordStore
 from work_record_cards import build_project_work_record_cards
 from work_card_ledger import WorkCardLedger
 from work_card_presentations import WorkCardPresentations
-import work_record_visibility_clock
+from record_flow import work_record_visibility_clock
 from multi_project_work_records import render_selected_projects_overview
 
 

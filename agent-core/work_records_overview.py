@@ -7,7 +7,7 @@ from typing import Any
 
 from session import Session
 from work_records import WorkRecordError, WorkRecordStore, _digest
-from work_record_visibility_projection import project_visible_items, trusted_worker_batch_projection
+from record_flow.work_record_visibility_projection import project_visible_items, trusted_worker_batch_projection
 
 _MAX_GROUPS = 6
 _MAX_ITEMS_PER_GROUP = 5

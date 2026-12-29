@@ -1950,7 +1950,7 @@ def create_sandbox_evolution_session(paths: AgentPaths) -> Session:
     )
 
     if not sandbox_worktree_ready(paths):
-        raise SessionError("sandbox 未初始化；请先运行 init-sandbox.bat")
+        raise SessionError("sandbox 未初始化；请先运行 scripts/init-sandbox.bat")
     scope = sandbox_write_scope_relative(paths)
     session = create_new(paths, write_scope_root=scope)
     session.goal = "实验进化（sandbox）"
@@ -2255,6 +2255,7 @@ def _build_chat_history_from_messages(
     pending_images: list[str] = []
     pending_videos: list[str] = []
     pending_files: list[str] = []
+    previous_partial_id = None
 
     for message in messages:
         if not isinstance(message, dict):
@@ -2332,9 +2333,14 @@ def _build_chat_history_from_messages(
             if pending_files:
                 item["inline_files"] = list(pending_files)
                 pending_files = []
+            # Identical partial text can come from separate provider retries.
+            partial_id = host_meta["stream_request_id"] if has_stream_identity and host_meta.get("stream_incomplete") is True else None
+            distinct_attempt = partial_id and previous_partial_id and partial_id != previous_partial_id
+            previous_partial_id = partial_id
             if (
                 items
                 and items[-1].get("role") == "assistant"
+                and not distinct_attempt
                 and _assistant_history_text_superseded(
                     _assistant_history_compare_text(str(items[-1].get("text", ""))),
                     text,

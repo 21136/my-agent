@@ -9,6 +9,7 @@ export interface TurnEvidenceSnapshot {
 
 const TEST_STATUSES = new Set(["passed", "failed", "blocked", "timeout"]);
 const TOOL_LABELS: Record<string, string> = {
+  verify_local_web: "验证本地页面",
   structured_test: "测试验证",
   interactive_terminal: "终端会话",
   git_snapshot: "检查变更",
@@ -139,6 +140,7 @@ function runSummaryLabel(state: {
 
 export function renderTurnEvidenceSummary(state: {
   runId: string;
+  turnId?: string;
   items: TurnEvidenceItem[];
   totalCount: number;
   omittedCount: number;
@@ -191,6 +193,9 @@ export function renderTurnEvidenceSummary(state: {
   const details = state.expanded && !state.running
     ? `<div class="sidebar-turn-summary-details">${rows ? `<ul>${rows}</ul>` : `<div class="sidebar-turn-summary-empty">本轮没有工具证据</div>`}${omitted}</div>`
     : "";
+  const changeReview = !state.running && state.turnId && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(state.turnId)
+    ? `<button type="button" class="sidebar-turn-summary-link" data-action="turn-change-review" data-turn-id="${escapeHtml(state.turnId)}">改动与测试</button>`
+    : "";
   return `<div class="sidebar-turn-summary-wrap" data-run-id="${escapeHtml(state.runId)}">
     <button type="button" class="sidebar-turn-summary" data-action="toggle-turn-evidence" aria-expanded="${state.expanded && !state.running ? "true" : "false"}" ${state.running ? "disabled" : ""}>
       <span class="sidebar-turn-summary-chevron" aria-hidden="true">${state.expanded ? "▾" : "▸"}</span>
@@ -198,5 +203,6 @@ export function renderTurnEvidenceSummary(state: {
       <span class="sidebar-turn-summary-jump" aria-hidden="true">${state.expanded ? "⌃" : "⌄"}</span>
     </button>
     ${details}
+    ${changeReview}
   </div>`;
 }

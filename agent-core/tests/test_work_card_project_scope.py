@@ -492,7 +492,7 @@ def test_project_scoped_snapshot_rejects_unreceipted_or_cross_project_task_claim
     assert snapshot.incomplete_reason == "untrusted_task_receipt"
 
 from project_worker_host import ProjectWorkerHostOutcome, ProjectWorkerReservation
-from project_worker_model_loop import ProjectWorkerModelOutcome, ProjectWorkerWriteReceipt
+from project_workers.project_worker_model_loop import ProjectWorkerModelOutcome, ProjectWorkerWriteReceipt
 from project_worker_execution import ProjectReadAttempt
 from agent import _record_current_dialogue_worker_lifecycle
 

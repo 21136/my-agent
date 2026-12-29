@@ -24,7 +24,7 @@
 首次创建时，在仓库根目录运行：
 
 ```bat
-init-sandbox.bat
+scripts/init-sandbox.bat
 ```
 
 脚本创建或复用 `experiment/sandbox` worktree，并在新建后为 sandbox 的 desktop 安装依赖；如果目录已经存在，脚本会提示并退出，不会自动更新该工作区。运行前应检查两个工作区的分支、未提交改动和磁盘空间；覆盖 sandbox 前须有用户明确授权。
@@ -41,9 +41,9 @@ init-sandbox.bat
 
 默认保留实验区的未提交和未跟踪源码。用户明确表示“实验区可以被无条件覆盖”时，该指令授权将 `.worktrees/sandbox/` 中的源码工作区替换为稳定区内容，无需逐文件再次确认；授权仅作用于这个 sandbox worktree，不作用于稳定区或其他 worktree。
 
-命令行方式也可以在明确分支和变更后执行 Git 合入；先运行 `check-stable-before-sandbox-merge.bat` 检查，再由操作者决定是否在目标分支执行 `git merge experiment/sandbox`。不要盲目切换分支或覆盖已有改动。
+命令行方式也可以在明确分支和变更后执行 Git 合入；先运行 `scripts/check-stable-before-sandbox-merge.bat` 检查，再由操作者决定是否在目标分支执行 `git merge experiment/sandbox`。不要盲目切换分支或覆盖已有改动。
 
-`sync-sandbox-worktree.bat` 只允许快进，不自动解决分叉冲突。稳定区未提交的产品文件无法通过 Git 快进带入实验区。桌面「用稳定刷实验」也会核对这部分文件，列出尚未同步的路径。工作树提交号相同，只说明提交历史一致。
+`scripts/sync-sandbox-worktree.bat` 只允许快进，不自动解决分叉冲突。稳定区未提交的产品文件无法通过 Git 快进带入实验区。桌面「用稳定刷实验」也会核对这部分文件，列出尚未同步的路径。工作树提交号相同，只说明提交历史一致。
 
 仓库换盘后，先运行 `git worktree list` 和 `git -C .worktrees/sandbox status`。若目录仍存在但 Git 指向旧盘，确认两个目录属于同一仓库且旧路径已失效后，从稳定根运行 `git worktree repair .worktrees/sandbox`，再核对分支、公共 Git 目录和两边未提交文件。不要清理仍有工作文件的失联工作树。
 

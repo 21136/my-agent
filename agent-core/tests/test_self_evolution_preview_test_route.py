@@ -115,7 +115,7 @@ def _prepare(f, text="测一下刚刚改的", *, allowed=True):
 
 def test_final_report_retests_new_revision_after_review_write(preview_chat, monkeypatch):
     from types import SimpleNamespace
-    import self_evolution_intent
+    from self_evolution_support import self_evolution_intent
     import self_evolution_source_tools
 
     f = preview_chat
@@ -171,7 +171,7 @@ def test_final_report_retests_new_revision_after_review_write(preview_chat, monk
 
 def test_preview_completion_reuses_same_session_receipt_revision_evidence(preview_chat, monkeypatch):
     from types import SimpleNamespace
-    import self_evolution_intent
+    from self_evolution_support import self_evolution_intent
     import self_evolution_source_tools
     from llm_client import HOST_INTERNAL_METADATA_KEY
     from self_evolution_preview_test_evidence import make_evidence
@@ -215,7 +215,7 @@ def test_preview_completion_reuses_same_session_receipt_revision_evidence(previe
 
 def test_noop_revise_runs_only_after_reading_a_current_receipt_owned_file(preview_chat, monkeypatch):
     from types import SimpleNamespace
-    import self_evolution_intent
+    from self_evolution_support import self_evolution_intent
     import self_evolution_source_tools
 
     f = preview_chat
@@ -243,7 +243,7 @@ def test_noop_revise_requires_exact_owned_read_and_current_receipt(
     preview_chat, monkeypatch, path, drifted, expected_runs,
 ):
     from types import SimpleNamespace
-    import self_evolution_intent
+    from self_evolution_support import self_evolution_intent
     import self_evolution_source_tools
 
     f = preview_chat
@@ -269,7 +269,7 @@ def test_noop_revise_requires_exact_owned_read_and_current_receipt(
 
 def test_blocked_final_report_uses_neutral_validation_wording(preview_chat, monkeypatch):
     from types import SimpleNamespace
-    import self_evolution_intent
+    from self_evolution_support import self_evolution_intent
     import self_evolution_source_tools
 
     f = preview_chat
@@ -295,7 +295,7 @@ def test_blocked_final_report_uses_neutral_validation_wording(preview_chat, monk
 
 def test_cancelled_final_report_does_not_claim_verification_ran(preview_chat, monkeypatch):
     from types import SimpleNamespace
-    import self_evolution_intent
+    from self_evolution_support import self_evolution_intent
     import self_evolution_source_tools
 
     f = preview_chat
@@ -318,7 +318,7 @@ def test_cancelled_final_report_does_not_claim_verification_ran(preview_chat, mo
 
 def test_explicit_no_test_request_suppresses_final_report_and_clears_pending_evidence(preview_chat, monkeypatch):
     from types import SimpleNamespace
-    import self_evolution_intent
+    from self_evolution_support import self_evolution_intent
     import self_evolution_source_tools
     from ordinary_auto_verification import requests_no_automatic_tests
 
@@ -346,7 +346,7 @@ def test_explicit_no_test_request_suppresses_final_report_and_clears_pending_evi
 
 def test_fresh_noop_preview_without_its_own_receipt_does_not_scan(preview_chat, monkeypatch):
     from types import SimpleNamespace
-    import self_evolution_intent
+    from self_evolution_support import self_evolution_intent
     import self_evolution_source_tools
 
     f = preview_chat
@@ -368,7 +368,7 @@ def test_fresh_noop_preview_without_its_own_receipt_does_not_scan(preview_chat, 
 
 def test_blocked_prior_evidence_is_retried_for_bound_noop_revise(preview_chat, monkeypatch):
     from types import SimpleNamespace
-    import self_evolution_intent
+    from self_evolution_support import self_evolution_intent
     import self_evolution_source_tools
     from llm_client import HOST_INTERNAL_METADATA_KEY
     from self_evolution_preview_test_evidence import make_evidence
@@ -582,7 +582,7 @@ def test_noop_repair_auto_test_receipt_survives_reopen_without_extra_model_turn(
     from agent import Agent
     from self_evolution_preview_test_evidence import recent_evidence
     from tests.test_agent_semantic_intent_routes import _response, _ScriptedMainModel
-    import self_evolution_intent
+    from self_evolution_support import self_evolution_intent
     import self_evolution_source_tools
 
     f = preview_chat
@@ -611,3 +611,103 @@ def test_noop_repair_auto_test_receipt_survives_reopen_without_extra_model_turn(
     history_receipts = recent_evidence(reopened.messages, reopened.conversation_id)
     assert history_receipts[0]['receipt_id'] == f['receipt'].receipt_id
     assert history_receipts[0]['status'] == 'passed'
+
+
+def test_isolated_draft_from_dirty_stable_roundtrip(preview_chat, monkeypatch):
+    import subprocess
+    import self_evolution_draft as drafts
+    f = preview_chat
+    stable = f['stable']
+    def git(*args):
+        subprocess.run(['git', '-C', str(stable), *args], check=True, capture_output=True)
+    git('init', '-q')
+    git('add', 'agent-core/calculator.py')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base')
+    monkeypatch.setattr(drafts, '_registered_sandbox', lambda root: f['sandbox'])
+    monkeypatch.setattr(f['bridge'], 'confirm_fn', lambda *_: 'y')
+    monkeypatch.setenv('MY_AGENT_SOURCE_DRAFT_ONLY', '1')
+    f['stable_source'].write_bytes(b'answer = 19\n')
+    extra = stable / 'desktop/src/new.css'
+    extra.parent.mkdir(parents=True)
+    extra.write_text('a{}')
+    (extra.parent / 'password.ts').write_text('excluded')
+    turn = _prepare(f, '最新副本：调整计算结果')
+    path = 'agent-core/calculator.py'
+    read = turn.invoke('inspect_experiment_source', {'action':'read', 'path':path})
+    assert read.get('sha256') == hashlib.sha256(b'answer = 19\n').hexdigest(), read
+    write = turn.invoke('edit_experiment_source', {'action':'replace','path':path,'expected_sha256':read['sha256'],'content':'answer = 20\n'})
+    assert write.get('preview_recorded'), write
+    assert '未运行测试' in turn.completion_report()
+    receipt = f['store'].list_recent(f['session_id'])[0]
+    assert receipt.isolated
+    root = drafts.open_draft(stable, receipt.receipt_id)
+    assert (root / 'desktop/src/new.css').is_file() and not (root / 'desktop/src/password.ts').exists()
+    assert (root / path).read_bytes() == b'answer = 20\n'
+    assert f['stable_source'].read_bytes() == b'answer = 19\n' and f['src'].read_bytes() == f['after']
+    f['auto'].selected_id = receipt.receipt_id
+    assert '源码副本模式' in _prepare(f, '去测试').reply
+    assert not f['runs']
+    monkeypatch.delenv('MY_AGENT_SOURCE_DRAFT_ONLY')
+    def check(root, changes, *, cancelled, draft_id):
+        assert draft_id == receipt.receipt_id and changes[path] == hashlib.sha256(b'answer = 20\n').hexdigest()
+        return f['run'](root, changes, cancelled=cancelled)
+    f['runner'].run_preview_tests = check
+    assert _prepare(f, '去测试').reply and len(f['runs']) == 1
+    (root / '.ready').write_text('wrong')
+    assert '无法建立' in _prepare(f, '去测试').reply and len(f['runs']) == 1
+
+
+def test_declined_draft_has_no_tools_or_fallback(preview_chat, monkeypatch):
+    monkeypatch.setattr(preview_chat['bridge'], 'confirm_fn', lambda *_: 'n')
+    turn = _prepare(preview_chat, '最新副本：改标题')
+    assert '未授权' in turn.reply
+    assert turn.invoke('edit_experiment_source', {})['status'] == 'rejected'
+    assert not (preview_chat['stable'] / '.worktrees/evolution-drafts').exists()
+
+
+def test_local_ui_draft_route_checks_each_revision_and_requires_confirmation(preview_chat, monkeypatch):
+    import self_evolution_draft as drafts
+    import self_evolution_draft_check as checks
+    f = preview_chat
+    monkeypatch.setenv('MY_AGENT_SOURCE_DRAFT_ONLY', '1')
+    monkeypatch.setattr(drafts, '_registered_sandbox', lambda _: f['sandbox'])
+    key = str(uuid.uuid4())
+    draft = drafts.draft_path(f['stable'], key, create=True)
+    (draft / '.ready').write_text(key)
+    name = 'desktop/src/chat.ts'
+    src = f['stable'] / name
+    dest = draft / name
+    src.parent.mkdir(parents=True)
+    dest.parent.mkdir(parents=True)
+    src.write_bytes(b'old')
+    dest.write_bytes(b'new')
+    receipts = PreviewReceiptStore(f['paths'].data / 'self-evolution-preview', draft)
+    receipts.record(f['session_id'], 'UI', {name:(b'old',b'new')}, receipt_id=key)
+    attempts = []
+    def run(stable, bound, out, files, cancelled):
+        assert bound == draft and files == [name]
+        attempts.append(files)
+        return len(attempts) > 1, 'local check'
+    monkeypatch.setattr(checks, '_run', run)
+    prompts = []
+    monkeypatch.setattr(f['bridge'], 'confirm_fn', lambda diff, _: prompts.append(diff) or 'n')
+    f['auto'].selected_id = key
+    f['auto'].action = 'try_ui'
+    assert '未打开预览' in _prepare(f, '我想看看改完是什么样子').reply and not attempts
+    f['auto'].action = 'test'
+    prompts.clear()
+    assert '未通过' in _prepare(f, '帮我跑一下看看有没有问题').reply and not prompts
+    f['auto'].action = 'promote'
+    assert '未确认' in _prepare(f, '就用这个吧').reply and src.read_bytes() == b'old'
+    dest.write_bytes(b'changed')
+    assert '未确认通过' in _prepare(f, '验证副本').reply and len(attempts) == 2
+    dest.write_bytes(b'new')
+    assert '-old' in prompts[0] and '+new' in prompts[0]
+    monkeypatch.setattr(f['bridge'], 'confirm_fn', lambda *_: 'y')
+    assert '已采用' in _prepare(f, '采用副本 '+key).reply and src.read_bytes() == b'new'
+    f['auto'].action = 'revert'
+    assert '已撤回' in _prepare(f, '我不喜欢，给我换回原来的吧').reply and src.read_bytes() == b'old'
+    assert len(attempts) == 3 and not f['runs']
+    dest.write_bytes(b'changed')
+    assert '还没找到' in _prepare(f, '验证副本').reply and len(attempts) == 3
+    assert not _prepare(f, '采用副本', allowed=False).tools

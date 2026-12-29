@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]));sys.path.insert(0,str(Path(__file__).resolve().parent))
 import server
-from work_record_recognition_queue import RecognitionQueue
+from record_flow.work_record_recognition_queue import RecognitionQueue
 
 class Store:
     def __init__(self,session): self._session=session;self.calls=[]
@@ -45,7 +45,7 @@ def test_split_service_real_atomic_write_is_guarded(tmp_path,monkeypatch):
     from test_work_records_service import make_session,FakeProvider
     from work_records_service import WorkRecordCaptureService,WorkRecordTerminalRunReceipt
     from work_records import WorkRecordStore
-    from work_record_recognition_queue import QueueStatus
+    from record_flow.work_record_recognition_queue import QueueStatus
     session=make_session(tmp_path);provider=FakeProvider();connection=object();queue=RecognitionQueue();queue.authorize(connection,session)
     registry=lambda *a,**k:type('R',(),{'get':lambda self,key:type('M',(),{'id':'0x567-flash','vendor':'0x567','provider_model':'gpt-6-luna','max_input_tokens':96000})()})()
     monkeypatch.setattr('work_records_service.get_registry',registry);monkeypatch.setattr('work_records_luna_intent.get_registry',registry)

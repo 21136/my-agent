@@ -135,9 +135,10 @@ def atomic_write_text(
     agent_root: Path | None = None,
     allow_truncate_to_empty: bool = False,
     backup: bool = True,
+    preserve_newlines: bool = False,
 ) -> None:
-    """LF-normalized atomic write with optional protected-path truncate guard."""
-    normalized = normalize_newlines(content)
+    """Normalize new writes to LF, retaining original endings for file restoration."""
+    normalized = content if preserve_newlines else normalize_newlines(content)
     root = agent_root
     if root is None:
         root = _discover_agent_root(path)

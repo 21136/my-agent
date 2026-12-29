@@ -24,7 +24,31 @@ function wrapCode(pre: HTMLElement): HTMLElement {
   button.className = 'msg-code-copy';
   button.setAttribute('aria-label', '复制代码');
   button.setAttribute('aria-live', 'polite');
-  bar.append(button);
+  const wrap = doc.createElement('button');
+  wrap.type = 'button';
+  wrap.className = 'msg-code-wrap';
+  wrap.setAttribute('aria-label', '自动换行');
+  wrap.setAttribute('aria-pressed', 'false');
+  wrap.title = '自动换行';
+  const normalized = ({ python: 'python', py: 'python', javascript: 'javascript', js: 'javascript', html: 'html', css: 'css' } as Record<string, string>)[(language ?? '').toLowerCase()];
+  const kind = ({jsx:'jsx',tsx:'jsx',react:'jsx',vue:'vue'} as Record<string,string>)[language?.toLowerCase() ?? ''] ?? normalized;
+  if (kind && kind !== 'python' && typeof kind === 'string') {
+    const preview = doc.createElement('button');
+    preview.type = 'button'; preview.className = 'snippet-action artifact-open';
+    preview.dataset.snippetAction = 'artifact'; preview.dataset.snippetLanguage = kind;
+    preview.textContent = '✦ 交互预览';
+    bar.append(preview);
+  }
+  if (normalized) {
+    const run = doc.createElement('button');
+    run.type = 'button';
+    run.className = 'snippet-action snippet-run';
+    run.dataset.snippetAction = 'run';
+    run.dataset.snippetLanguage = normalized;
+    run.textContent = normalized === 'html' || normalized === 'css' ? '预览' : '运行';
+    run.setAttribute('aria-label', `${run.textContent} ${normalized} 代码`);
+    bar.append(wrap, run, button);
+  } else bar.append(wrap, button);
   pre.tabIndex = 0;
   pre.setAttribute('role','region');
   pre.setAttribute('aria-label','代码，可横向滚动');
@@ -35,7 +59,17 @@ function wrapCode(pre: HTMLElement): HTMLElement {
 
 export function bindMessageCopy(root: HTMLElement): void {
   root.addEventListener('click', async event => {
-    const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('.msg-code-head > button.msg-code-copy') : null;
+    if (!(event.target instanceof Element)) return;
+    const wrap = event.target.closest<HTMLButtonElement>('.msg-code-head > button.msg-code-wrap');
+    if (wrap) {
+      const block = wrap.parentElement?.nextElementSibling;
+      if (block?.tagName !== 'PRE') return;
+      const enabled = block.classList.toggle('is-wrapped');
+      wrap.setAttribute('aria-pressed', String(enabled));
+      block.setAttribute('aria-label', enabled ? '代码，自动换行' : '代码，可横向滚动');
+      return;
+    }
+    const button = event.target.closest<HTMLButtonElement>('.msg-code-head > button.msg-code-copy');
     const pre = button?.parentElement?.nextElementSibling;
     if (!button || pre?.tagName !== 'PRE' || button.disabled) return;
     button.disabled = true;
@@ -97,10 +131,25 @@ export function prepareMessageParts(body: HTMLElement): void {
     parts.append(prose);
     prose = null;
   };
+  // Break only at authored boundaries. Move nodes rather than re-parsing rich text.
+  let blockCount = 0;
   for (const node of [...body.childNodes]) {
     const el = node.nodeType === 1 ? node as HTMLElement : null;
     const emoji = el?.tagName === 'P' && !el.childElementCount && isEmojiMessage(el.textContent ?? '');
     const media = el && standaloneMedia(el);
+    if (el?.tagName === 'HR') {
+      flush();
+      el.classList.add('msg-divider');
+      parts.append(el);
+      continue;
+    }
+    if (!prose) blockCount = 0;
+    if (el && blockCount >= 2 && (el.matches('h1,h2,h3') ||
+        (blockCount >= 4 && el.matches('p') && el.firstChild?.nodeName === 'STRONG'))) {
+      flush();
+      blockCount = 0;
+    }
+    if (el) blockCount++;
     if (el && (emoji || media || el.matches('pre,table,.mermaid-placeholder'))) {
       flush();
       const part = doc.createElement('div');

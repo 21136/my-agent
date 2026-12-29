@@ -17,7 +17,7 @@ if str(_TESTS) not in sys.path:
 from isolation_helpers import temporary_agent_paths
 from server import WsBridge, _AutoRecognitionClient
 from session import create_new
-from work_record_auto_recognition_preference import AutoRecognitionPreferenceStore
+from record_flow.work_record_auto_recognition_preference import AutoRecognitionPreferenceStore
 from work_records_luna_intent import MODEL_ID, _SYSTEM
 
 

@@ -9,8 +9,8 @@ if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
 from day_journal import DayJournal
-from day_journal_compact import refresh_mechanical_day_summary
-from day_journal_project_summary import evaluate_summary_readiness
+from day_journal.day_journal_compact import refresh_mechanical_day_summary
+from day_journal.day_journal_project_summary import evaluate_summary_readiness
 from paths import AgentPaths
 from session import Session, SessionMeta
 from work_records import WorkRecordStore

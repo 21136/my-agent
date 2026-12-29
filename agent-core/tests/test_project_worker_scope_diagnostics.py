@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from project_worker_scope_diagnostics import (
+from project_workers.project_worker_scope_diagnostics import (
     aggregate_recovered_scope_error_detail,
     batch_outbound_undeclared_read_correction_matches,
     batch_outbound_undeclared_write_correction_matches,

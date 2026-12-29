@@ -8,6 +8,7 @@ function esc(value: string): string {
 
 /** Product dual-lane: status + peer CTAs by default; git fields under details. */
 export function renderShellDevPanel(mainUrl: string, previewUrl: string): string {
+  bindDraftReportEntry();
   const main = esc(mainUrl.trim() || "http://127.0.0.1:5173/");
   const preview = esc(previewUrl.trim() || "http://127.0.0.1:5174/");
   return `<div class="shell-dev-page shell-dev-evolution-space" data-dual-lane-panel data-space-phase="loading">
@@ -18,6 +19,11 @@ export function renderShellDevPanel(mainUrl: string, previewUrl: string): string
         <button type="button" class="unified-btn unified-btn-accent dual-lane-back-chat" data-shell-dev-back-chat title="standalone 时返回聊天">回到对话</button>
       </div>
     </nav>
+    <ol class="shell-dev-flow-key" aria-label="进化空间工作流">
+      <li><strong>实验会话</strong><span>在隔离实验树工作</span></li>
+      <li><strong>预览</strong><span>只查看运行效果，不代表合入</span></li>
+      <li><strong>合入稳定</strong><span>按检查与确认流程集成源码</span></li>
+    </ol>
 
     <section class="shell-dev-space-core" aria-label="进化空间阶段与轨道">
       <div class="shell-dev-space-orbit shell-dev-space-orbit--outer" aria-hidden="true"></div>
@@ -58,11 +64,18 @@ export function renderShellDevPanel(mainUrl: string, previewUrl: string): string
           <span class="shell-dev-orbit-node-symbol" aria-hidden="true">✧</span>
           <div><h2>实验区</h2><p class="dual-lane-status" data-shell-dev-sandbox-status>读取中…</p></div>
         </header>
+        <div class="shell-dev-draft-report-entry">
+          <button type="button" class="unified-btn dual-lane-peer-cta" data-evolution-draft-open-report title="仅专属源码副本窗口可用；只读查看最近报告">查看最近副本改造报告</button>
+          <p role="status" aria-live="polite" data-evolution-draft-report-status>源码副本模式：可查看最近报告；想检查或预览时，直接在专属对话里说一声。采用或撤回前会先核对改动并请你确认，不用编号。</p>
+        </div>
+        <div class="shell-dev-auto-entry">
+          <div class="shell-dev-auto-entry-copy"><span class="shell-dev-auto-entry-kicker">首要操作 · 受保护的独立窗口</span><strong>启动自动改造</strong><span>选「源码副本」从当前源码开始，无需 Docker。这里可以查看最近报告；需要检查或预览时，回到专属对话直接说你的想法即可，不用编号。采用或撤回前会先核对改动并请你确认。</span></div>
+          <button type="button" class="unified-btn unified-btn-accent dual-lane-peer-cta shell-dev-auto-launch" data-self-evolution-auto-launch disabled title="正在检查 Windows 稳定开发主窗口及启动授权条件">检查启动条件…</button>
+          <p class="shell-dev-auto-availability" role="status" aria-live="polite" aria-atomic="true" data-self-evolution-auto-feedback>正在核对启动条件…</p>
+        </div>
         <button type="button" class="unified-btn unified-btn-accent dual-lane-peer-cta" data-shell-dev-sandbox-session title="仍用当前连接。新会话只能写实验树，改坏也不会弄断这次聊天">开实验会话</button>
         <button type="button" class="unified-btn dual-lane-peer-cta" data-shell-dev-restart-sandbox title="关掉实验 sidecar 再拉起，让刚改的 agent-core 生效">重载实验运行时</button>
         <button type="button" class="unified-btn dual-lane-peer-cta" data-shell-dev-one-click title="先检查合入状态，再走项目真实合入；取消不会改代码">合入稳定</button>
-        <button type="button" class="unified-btn dual-lane-peer-cta" data-self-evolution-auto-launch hidden disabled title="启动受保护的自动改造流程">启动自动改造</button>
-        <p class="shell-dev-feedback" role="status" aria-live="polite" aria-atomic="true" data-self-evolution-auto-feedback></p>
         <p class="shell-dev-dual-blockers" role="status" aria-live="polite" data-shell-dev-dual-blockers hidden></p>
         <details class="dual-lane-details shell-dev-tech-details" data-shell-dev-sandbox-details>
           <summary>技术细节</summary>
@@ -84,7 +97,7 @@ export function renderShellDevPanel(mainUrl: string, previewUrl: string): string
 
     <section class="dual-lane-preview shell-dev-preview-space" aria-label="预览轨道">
       <div class="dual-lane-preview-heading">
-        <strong>预览轨道</strong>
+        <strong>预览（仅运行效果，不等于源码合入）</strong>
         <div class="shell-dev-actions shell-dev-actions-primary" role="group" aria-label="预览操作">
           <button type="button" class="unified-btn" data-shell-dev-reload>重新加载</button>
           <details class="shell-dev-preview-more">
@@ -136,6 +149,30 @@ export function renderShellDevPanel(mainUrl: string, previewUrl: string): string
   </div>`;
 }
 
+let draftReportClickBound = false;
+function bindDraftReportEntry(): void {
+  if (draftReportClickBound || typeof document === "undefined") return;
+  draftReportClickBound = true;
+  document.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const button = target.closest<HTMLButtonElement>("[data-evolution-draft-open-report]");
+    if (!button || button.disabled) return;
+    const status = button.parentElement?.querySelector<HTMLElement>("[data-evolution-draft-report-status]");
+    const api = (window as unknown as { myAgentDesktop?: { openLatestEvolutionDraftReport?: () => Promise<{ ok: boolean; message?: string }> } }).myAgentDesktop;
+    if (!api?.openLatestEvolutionDraftReport) {
+      if (status) status.textContent = "此桌面版本未提供源码副本报告窗口。";
+      return;
+    }
+    button.disabled = true;
+    if (status) status.textContent = "正在安全读取最近报告…";
+    void api.openLatestEvolutionDraftReport().then(result => {
+      if (status) status.textContent = result.ok ? "报告已在独立只读窗口打开。操作仍须回到专属对话确认。" : (result.message || "报告暂不可用。请确认当前为专属源码副本模式。");
+    }).catch(() => { if (status) status.textContent = "无法打开报告；未对副本执行操作。"; })
+      .finally(() => { button.disabled = false; });
+  });
+}
+
 export type SelfEvolutionAutoLaunchResult =
   | { ok: true; reused: boolean }
   | { ok: false; message: string };
@@ -152,17 +189,30 @@ export async function bindSelfEvolutionAutoLaunch(
   feedback: (message: string, tone: "ok" | "error" | "busy") => void,
   status?: HTMLElement,
 ): Promise<void> {
-  button.hidden = true;
+  button.hidden = false;
   button.disabled = true;
   const launch = api?.launchSelfEvolutionAuto;
-  if (!launch) return;
-  try {
-    if (api?.launchSelfEvolutionAutoAvailable && !(await api.launchSelfEvolutionAutoAvailable())) return;
-  } catch {
+  if (!launch) {
+    if (status) { status.textContent = "当前桌面未提供自动改造桥接；请在受支持的 Windows 稳定开发主窗口中使用。"; status.dataset.tone = "unavailable"; }
+    button.textContent = "当前环境不可用";
     return;
   }
-  button.hidden = false;
+  try {
+    if (api?.launchSelfEvolutionAutoAvailable && !(await api.launchSelfEvolutionAutoAvailable())) {
+      if (status) { status.textContent = "当前运行环境未通过启动检查。此入口仅在可信的 Windows 未打包稳定开发主窗口可用；固定测试、自动改造子进程、实验区壳或特殊实验模式会被拒绝。"; status.dataset.tone = "unavailable"; }
+      button.title = "启动环境或可信窗口检查未通过；请从稳定开发主窗口打开进化空间。";
+      button.textContent = "当前环境不可用";
+      return;
+    }
+  } catch {
+    if (status) { status.textContent = "无法读取桌面启动授权状态；为避免误启动，入口已禁用。"; status.dataset.tone = "unavailable"; }
+    button.title = "启动授权状态读取失败。";
+    button.textContent = "无法核实启动条件";
+    return;
+  }
   button.disabled = false;
+  button.textContent = "启动自动改造";
+  if (status) { status.textContent = "启动条件已通过；点击后仍会执行实验区准备与启动检查。"; status.dataset.tone = "ready"; }
   const label = button.textContent || "启动自动改造";
   const report = (message: string, tone: "ok" | "error" | "busy") => {
     if (status) {

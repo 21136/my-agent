@@ -131,7 +131,7 @@ def test_python_projection_is_accepted_by_real_desktop_contract_and_drops_privat
     import subprocess
     from pathlib import Path
 
-    from self_evolution_projection import project_evolution
+    from self_evolution_support.self_evolution_projection import project_evolution
     from self_evolution_types import EvolutionEvent, EvolutionIdentity, EvolutionSnapshot
 
     snapshot = EvolutionSnapshot(

@@ -99,7 +99,6 @@ def _emit_auto_recognition_result(
             elif (callable(bridge._session_provider) and bridge._session_provider() is candidate.session):
                 bridge.emit({'type': 'notice', 'text': text})
             if diagnostic_id and not candidate.request_id:
-                bridge.schedule_captured_diagnostic(diagnostic_id)
                 bridge.publish_diagnostic(diagnostic_id, candidate.session)
         except Exception:
             pass
@@ -218,7 +217,7 @@ class _AutoRecognitionClient:
 def _auto_recognition_prepare(candidate: Any, bridge: WsBridge, state: dict[str, Any], deps: RuntimeDependencies) -> tuple[Any, Any, bool, BaseException | None]:
     from llm_client import LLMClient
     from work_records_service import WorkRecordCaptureService
-    from work_record_recognition_queue import QueueStatus
+    from record_flow.work_record_recognition_queue import QueueStatus
     raw_client = LLMClient(paths=bridge.paths)
     # Each claim owns this event; a later ordinary turn never clears it.
     raw_client.set_cancel_event(state['cancel_event'])
@@ -392,7 +391,7 @@ async def _auto_recognition_drain(bridge: WsBridge, deps: RuntimeDependencies) -
 
 
 async def _auto_recognition_drain_impl(bridge: WsBridge, deps: RuntimeDependencies) -> None:
-    from work_record_recognition_queue import QueueStatus
+    from record_flow.work_record_recognition_queue import QueueStatus
     while True:
         with bridge._result_view_write_lock:
             queue_ = bridge._auto_recognition_queue
@@ -473,7 +472,7 @@ async def _auto_recognition_drain_impl(bridge: WsBridge, deps: RuntimeDependenci
 
 
 def _enqueue_auto_recognition(bridge: WsBridge, candidate: Any, deps: RuntimeDependencies) -> None:
-    from work_record_recognition_queue import QueueStatus
+    from record_flow.work_record_recognition_queue import QueueStatus
     with bridge._result_view_write_lock:
         if not _auto_recognition_binding(bridge, candidate):
             _emit_auto_recognition_result(bridge, candidate, 'cancelled')

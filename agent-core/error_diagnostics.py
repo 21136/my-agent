@@ -226,12 +226,11 @@ class DiagnosticStore:
             "event": _scrub_json(event or {}),
             "exception": exception_data,
             "context": _scrub_json(context) if context is not None else None,
-            "status": "running",
+            "status": "captured",
             "report": "",
             "diagnosis_failure": "",
             "questions": [],
             "timeline": [],
-            "auto_dispatch_claimed": False,
             "occurrences": 1,
         }
         with self._lock:
@@ -258,7 +257,14 @@ class DiagnosticStore:
                         occurrences = 1
                     previous["occurrences"] = occurrences + 1
                     previous["last_seen_at"] = record["created_at"]
-                    previous.setdefault("auto_dispatch_claimed", True)
+                    # A recurrence after a finished investigation is a new incident.
+                    # Do not revive an old report in the current conversation.
+                    if previous.get("status") not in {"captured", "running"}:
+                        continue
+                    if previous.get("status") == "running":
+                        from background_tasks import is_active
+                        if not is_active("diagnostic", self.session_id, previous["diagnostic_id"]):
+                            continue
                     if not previous.get("exception") and record.get("exception"):
                         previous["exception"] = record["exception"]
                     if previous.get("context") is None and record.get("context") is not None:
@@ -279,17 +285,6 @@ class DiagnosticStore:
                 record["fingerprint"] = fingerprint
             self._write(record)
         return record
-
-    def claim_auto_dispatch(self, diagnostic_id: str) -> bool:
-        """Claim the one automatic launch for this incident; retries are explicit commands."""
-        with self._lock:
-            record = self.read(diagnostic_id)
-            if record.get("auto_dispatch_claimed") is True:
-                return False
-            record["auto_dispatch_claimed"] = True
-            record["updated_at"] = _now()
-            self._write(record)
-            return True
 
     def read(self, diagnostic_id: str) -> dict[str, Any]:
         with self._lock:
@@ -889,7 +884,7 @@ def run_investigation(
         else:
             failure = _scrub_text(f"{type(exc).__name__}: {exc}", 3000)
             try:
-                publish(status="failed", diagnosis_failure=f"自动调查未能完成：{failure}")
+                publish(status="failed", diagnosis_failure=f"调查未能完成：{failure}")
                 progress("调查 Agent 自身发生错误；原始故障现场仍已保存，可以修复模型后重新调查。")
             except Exception:
                 pass

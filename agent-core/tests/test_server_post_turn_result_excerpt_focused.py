@@ -35,6 +35,7 @@ def test_real_repl_turn_result_captured_without_message_matching(tmp_path):
     session,agent,bridge,events,freeze=setup(tmp_path,'Synthetic answer: important detail')
     candidate=asyncio.run(freeze())
     assert candidate is not None
+    assert candidate.reply_only
     assert 'Synthetic answer: important detail' in candidate.result_excerpt
     assert '未核验' in candidate.result_excerpt and '不可定位' in candidate.result_excerpt
     assert 'run_turn' not in agent.__dict__
@@ -49,7 +50,7 @@ def test_truncation_and_empty_are_explicit_and_bounded(tmp_path,text):
     assert len(candidate.result_excerpt.encode('utf-8'))<=4096
     assert '已截断' in candidate.result_excerpt
 
-@pytest.mark.parametrize('approve_excerpt',[True,False])
+@pytest.mark.parametrize('approve_excerpt',[True,False,None],ids=['approve','decline','auto-skip-chat'])
 def test_synthetic_ws_real_repl_excerpt_preview_and_atomic_store(tmp_path,monkeypatch,approve_excerpt):
     import json
     import llm_client
@@ -86,9 +87,12 @@ def test_synthetic_ws_real_repl_excerpt_preview_and_atomic_store(tmp_path,monkey
             if value is None: raise StopAsyncIteration
             return value
         async def send(self,raw): self.events.append(json.loads(raw))
-    handler=server.WsSessionHandler(paths);handler._post_turn_commit_ready=True
+    handler=server.WsSessionHandler(paths);handler._post_turn_commit_ready=approve_excerpt is not None
     async def run():
         ws=Transport();task=asyncio.create_task(handler.handle(ws));approved=set()
+        if approve_excerpt is None:
+            await ws.incoming.put(json.dumps({'type':'work-record.auto-recognition.set', 'action':'enable',
+                'session_id':session.conversation_id,'request_id':str(uuid.uuid4())}))
         await ws.incoming.put(json.dumps({'type':'user.message','text':'synthetic question','request_id':str(uuid.uuid4())}))
         for _ in range(500):
             for event in list(ws.events):
@@ -96,11 +100,16 @@ def test_synthetic_ws_real_repl_excerpt_preview_and_atomic_store(tmp_path,monkey
                     approved.add(event['request_id'])
                     is_excerpt=event['preview'].startswith('工作记录回合摘录与来源状态本地保存确认\n')
                     await ws.incoming.put(json.dumps({'type':'confirm.response','request_id':event['request_id'],'choice':'y' if approve_excerpt or not is_excerpt else 'n'}))
-            if any(e.get('type')=='work-record.post-turn.result' for e in ws.events): break
+            if any(e.get('type') in ('work-record.post-turn.result','work-record.auto-recognition.result') for e in ws.events): break
             await asyncio.sleep(.01)
         await ws.incoming.put(None);await task
         return ws.events,approved
     events,approved=asyncio.run(run())
+    if approve_excerpt is None:
+        assert any(e.get('type')=='work-record.auto-recognition.result' and e.get('status')=='skipped' for e in events), events[-3:]
+        assert not approved and not provider.calls
+        assert not WorkRecordStore(session).list_items()
+        return
     assert len(approved)==3
     preview=next(e['preview'] for e in events if e.get('type')=='confirm.request' and e['preview'].startswith('工作记录回合摘录与来源状态'))
     assert text in preview and '未核验' in preview and '不可定位' in preview

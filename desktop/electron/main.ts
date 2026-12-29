@@ -110,6 +110,7 @@ import { registerSelfEvolutionConfirmationIpc } from "./self-evolution-confirmat
 import { buildSelfEvolutionNativeApplyDetail, createSelfEvolutionNativeApplyTransport, resolveSelfEvolutionGitCommonRoot, validateSelfEvolutionDisposableTarget } from "./self-evolution-native-apply";
 import { buildSelfEvolutionSidecarEnvironment, resolveSelfEvolutionDisposableTarget, validateSelfEvolutionLaunchOptIn } from "./self-evolution-launch";
 import { stopSidecarGracefully as stopAutoEvolutionSidecarGracefully, type SidecarShutdownOutcome } from "./self-evolution-sidecar-shutdown";
+import { readLatestEvolutionDraftReport, renderEvolutionDraftReportPage } from "./evolution-draft-report";
 
 if (process.platform === "win32") {
   app.setAppUserModelId("my-agent.desktop");
@@ -1558,6 +1559,10 @@ async function createWorkbenchWindow(): Promise<void> {
     minWidth: 640,
     minHeight: 480,
     title: oneClickChildRoot ? "my-agent · 自动改造实验区" : "my-agent",
+    ...(process.platform === "win32" ? {
+      titleBarStyle: "hidden" as const,
+      titleBarOverlay: { color: "#00000000", symbolColor: "#35566d", height: 40 },
+    } : {}),
     show: false,
     autoHideMenuBar: true,
     backgroundColor: windowBackground(),
@@ -1668,7 +1673,7 @@ async function switchToCli(): Promise<void> {
   setPreferredUi("cli");
   stopSidecar();
 
-  const startBat = path.join(AGENT_ROOT, "start.bat");
+  const startBat = path.join(AGENT_ROOT, "scripts", "start.bat");
   if (process.platform === "win32") {
     spawn("cmd.exe", ["/c", "start", "cmd", "/k", startBat], {
       cwd: AGENT_ROOT,
@@ -1701,7 +1706,8 @@ function oneClickAutoAvailable(): boolean {
     && !process.env.MY_AGENT_SELF_EVOLUTION_AUTO_POLICY;
 }
 
-function prepareOneClickAuto(signal: AbortSignal): Promise<void> {
+let sourceDraftOnly = oneClickChildRequested && process.env.MY_AGENT_SOURCE_DRAFT_ONLY === "1";
+async function prepareOneClickAuto(signal: AbortSignal): Promise<void> {
   const registered = resolveRegisteredSandboxRoot(DESKTOP_SOURCE_ROOT);
   if (registered && (legacySandboxLane.active || samePath(activeSidecarRoot, registered))) {
     throw new Error("普通实验会话仍在运行。请退出该会话后从稳定桌面重试；不会中断现有工作。");
@@ -1709,8 +1715,15 @@ function prepareOneClickAuto(signal: AbortSignal): Promise<void> {
   const systemRoot = process.env.SystemRoot || "C:\\Windows";
   const powershell = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const script = path.join(DESKTOP_SOURCE_ROOT, "tools", "self-evolution-verifier", "prepare-one-click.ps1");
+  const { response } = await dialog.showMessageBox({
+    type: "question", title: "忆梦 · 自动改造", message: "从哪里开始改造？",
+    detail: "源码副本：从当前磁盘源码开始，不需要 Docker。桌面 TS/CSS 改动可在本地检查并查看日夜截图。需要采用改动或撤回副本时，会先核对差异并请你单独确认。仍需连接模型。\n完整模式：检查 Docker 和验证镜像，提供定向测试及审阅合入。",
+    buttons: ["源码副本", "完整模式", "取消"], defaultId: 0, cancelId: 2,
+  });
+  if (signal.aborted || response === 2) throw new Error("已取消启动，未更改源码。");
+  sourceDraftOnly = response === 0;
   return new Promise((resolve, reject) => {
-    const proc = spawn(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-StableRoot", DESKTOP_SOURCE_ROOT], {
+    const proc = spawn(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-StableRoot", DESKTOP_SOURCE_ROOT, ...(sourceDraftOnly ? ["-SourceDraftOnly"] : [])], {
       cwd: DESKTOP_SOURCE_ROOT, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, signal, timeout: 300_000,
     });
     let output = "";
@@ -1734,6 +1747,7 @@ function startOneClickAuto(): ChildProcess {
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NODE_OPTIONS;
   env.MY_AGENT_ONE_CLICK_AUTO = "1";
+  env.MY_AGENT_SOURCE_DRAFT_ONLY = sourceDraftOnly ? "1" : "0";
   env.VITE_DEV_SERVER_URL = oneClickDevBase;
   env.MY_AGENT_SELF_EVOLUTION_AUTO_POLICY = path.join(root, "data", "self-evolution-auto.policy.json");
   env.MY_AGENT_SELF_EVOLUTION_AUTO_TOKEN = randomBytes(32).toString("hex");
@@ -1803,6 +1817,32 @@ ipcMain.handle("agent-sidecar:emergency-stop", (event) => assertShellDevWorkbenc
 ipcMain.handle("agent-sidecar:resume", (event) => assertShellDevWorkbenchSender(event)
   ? resumeOwnedAgent()
   : { status: "unknown", message: "Only the trusted workbench can resume the Agent sidecar" });
+ipcMain.handle("evolution-draft:open-latest-report", async (event) => {
+  if (!assertShellDevWorkbenchSender(event) || !workbenchWindow || !sourceDraftOnly || !oneClickChildRoot) return { ok: false, message: "最近副本报告仅在专属源码副本模式的可信主窗口提供。" };
+  try {
+    const report = readLatestEvolutionDraftReport(DESKTOP_SOURCE_ROOT);
+    if (!report) return { ok: false, message: "尚未找到完整且安全的源码副本改造报告。" };
+    const reportWindow = new BrowserWindow({ width: 980, height: 780, minWidth: 640, minHeight: 480, title: "最近源码副本改造报告", parent: workbenchWindow, autoHideMenuBar: true, webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } });
+    reportWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    reportWindow.webContents.on("will-navigate", navigationEvent => navigationEvent.preventDefault());
+    // Two full-resolution images can exceed Chromium's data URL navigation limit.
+    const file = path.join(app.getPath("temp"), `ym-preview-${randomBytes(16).toString("hex")}.html`);
+    try {
+      writeFileSync(file, renderEvolutionDraftReportPage(report), { flag: "wx", mode: 0o600 });
+      try { await reportWindow.loadFile(file); }
+      finally { try { unlinkSync(file); } catch { /* locked by OS */ } }
+    } catch (error) {
+      if (!reportWindow.isDestroyed()) reportWindow.destroy();
+      throw error;
+    }
+    return { ok: true };
+  } catch { return { ok: false, message: "读取报告失败；报告未打开。" }; }
+});
+import { openArtifact } from './artifact-window';
+ipcMain.handle('artifact:open', async (event, kind, source) => {
+  if (!assertShellDevWorkbenchSender(event) || !workbenchWindow) throw Error('仅允许主窗口预览');
+  await openArtifact(workbenchWindow, kind, source);
+});
 ipcMain.handle("sidecar:get", (event) => {
   if (!sidecarInfo) return null;
   if (!sidecarOwned || !sidecarAutoToken) return sidecarInfo;

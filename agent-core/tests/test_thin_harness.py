@@ -235,3 +235,22 @@ def test_thin_read_only_does_not_arm_next_turn(monkeypatch):
         assert agent.executor.session.ordinary_work_intent == "read_only"
         assert session.next_work_intent is None
         assert not session.direct_implement_turn
+
+
+def test_plain_answer_does_not_present_prior_tool_usage_as_current_work(monkeypatch):
+    from goal_runtime import goal_runtime_for_session
+    monkeypatch.setenv('MY_AGENT_HARNESS', 'thin')
+    with temporary_agent_paths() as paths:
+        session = _new_session(paths, 'previous-goal-stream', mode='agent')
+        runtime = goal_runtime_for_session(session)
+        runtime.ensure_goal(goal_text='创建测试文件夹', workspace_scope='grow')
+        runtime.begin_run('agent')
+        runtime.record_segment_usage(tool_turns=3)
+        runtime.save()
+        agent = Agent.create(session, llm=_ScriptedMainModel([_response(text='用滑动窗口。')]), confirm_fn=lambda *_: 'n')
+        events = []
+        agent.on_turn_event = events.append
+        agent.run_turn('看看你的解法', spawn_explore=False)
+        active = [e for e in events if e.get('type') == 'goal.state' and e.get('status') == 'active']
+        assert active and active[0]['budgets']['tool_turns_used'] == 3
+        assert all(e.get('awaiting_first_action') for e in active)

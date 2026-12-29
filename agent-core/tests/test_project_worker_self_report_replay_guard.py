@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from project_worker_work_record_settlement import settle_project_worker_work_record
+from project_workers.project_worker_work_record_settlement import settle_project_worker_work_record
 from tests.test_project_worker_requirement_integration import setup_case
 
 
@@ -107,8 +107,8 @@ def test_cross_run_ticket_cannot_replace_the_newer_run_result(tmp_path):
     import server
     from types import SimpleNamespace
     from project_worker_host import ProjectWorkerHostOutcome, ProjectWorkerHostRequest
-    from project_worker_work_record_settlement import ProjectWorkerWorkRecordBinding
-    from work_record_settlement import BoundExecution
+    from project_workers.project_worker_work_record_settlement import ProjectWorkerWorkRecordBinding
+    from record_flow.work_record_settlement import BoundExecution
 
     bridge, host, session, store, binding, outcome, live, events = setup_case(tmp_path)
     token = bridge.verify_project_worker_requirement(

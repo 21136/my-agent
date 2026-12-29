@@ -13,13 +13,13 @@ if str(_CORE) not in sys.path:
 
 from context import CompactResult, append_digest_section
 from day_journal import DayJournal
-from day_journal_compact import (
+from day_journal.day_journal_compact import (
     _digest_excerpt,
     refresh_day_journal_after_compact,
     seal_elapsed_day_summaries,
 )
-from day_journal_directory import build_directory_payload, list_recent_days
-from day_journal_events import record_dialogue_segment
+from day_journal.day_journal_directory import build_directory_payload, list_recent_days
+from day_journal.day_journal_events import record_dialogue_segment
 from paths import AgentPaths
 from session import Session, SessionMeta
 
@@ -41,7 +41,7 @@ def test_compact_refreshes_day_summary_and_project_hint(tmp_path: Path, monkeypa
         def now(cls, tz=None):
             return datetime(2026, 11, 5, 10, tzinfo=timezone.utc).astimezone(tz)
 
-    monkeypatch.setattr("day_journal_compact.datetime", FixtureClock)
+    monkeypatch.setattr("day_journal.day_journal_compact.datetime", FixtureClock)
     session = _session(tmp_path, "sess-compact", project_id="proj-a")
     journal = DayJournal(tmp_path / "data" / "day-journal")
     record_dialogue_segment(

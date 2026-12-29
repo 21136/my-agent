@@ -15,7 +15,7 @@ from project_switch import PROJECT_SESSIONS_KEY
 from session import META_FILENAME, SESSIONS_DIRNAME, Session, SessionMeta
 from work_records import WorkRecordStore
 from work_records_overview import _format_overview
-from work_record_visibility_projection import project_visible_items
+from record_flow.work_record_visibility_projection import project_visible_items
 
 
 _MAX_STATE_BYTES = 8 * 1024 * 1024

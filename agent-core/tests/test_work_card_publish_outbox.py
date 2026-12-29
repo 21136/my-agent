@@ -16,7 +16,7 @@ from session import Session, SessionMeta
 from work_card_publish_outbox import WorkCardPublicationOutbox, WorkCardPublishOutboxError
 from work_card_ledger import WorkCardLedger
 from work_record_cards import WorkCardChangeFocus, build_project_work_record_cards
-from work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
+from record_flow.work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
 from work_records import WorkRecordStore
 
 

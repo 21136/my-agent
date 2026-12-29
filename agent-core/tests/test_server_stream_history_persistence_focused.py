@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import websockets
 from websockets.asyncio.server import serve
 
@@ -336,7 +337,8 @@ def test_session_switch_saves_stream_to_bound_session_only(tmp_path, monkeypatch
     assert not any(row.get("content") in {"bound old session request", "assistant partial exact raw text"}
                    for row in target_rows)
 
-def test_persist_false_keeps_journal_until_session_save_confirms_durability(tmp_path, monkeypatch):
+@pytest.mark.parametrize("guarded", [False, True])
+def test_persist_false_keeps_journal_until_session_save_confirms_durability(tmp_path, monkeypatch, guarded):
     root = tmp_path / "isolated-deferred-agent"
     root.mkdir()
     (root / "evolve").mkdir()
@@ -357,7 +359,17 @@ def test_persist_false_keeps_journal_until_session_save_confirms_durability(tmp_
         repl.agent.llm = fixture
         clients.append(fixture)
         def handle_line(_line):
-            response = fixture.chat([], stream=repl.agent.stream_handlers)
+            from llm_client import StreamHandlers
+            handlers = repl.agent.stream_handlers
+            if guarded:
+                buffered = []
+                handlers = StreamHandlers(on_content_delta=buffered.append, on_checked_reply=handlers.on_content_delta)
+            response = fixture.chat([], stream=handlers)
+            if guarded:
+                assert buffered == [response.content]
+                handlers.on_checked_reply(response.content)
+                with pytest.raises(OSError, match="duplicate"):
+                    handlers.on_checked_reply(response.content)
             repl.session.append_message({"role": "assistant", "content": response.content}, persist=False)
             journal_dir = repl.session.session_dir / ".stream-journal"
             observed_journal_before_save.append(bool(list(journal_dir.glob("*.jsonl"))))

@@ -35,6 +35,7 @@ class PreviewReceipt:
     title: str
     changes: dict[str, tuple[bytes | None, bytes | None]]
     stable_commit: str | None = None
+    isolated: bool = False
 
 
 class _ReceiptWindowsMetadataProvider:
@@ -400,11 +401,12 @@ class PreviewReceiptStore:
             "changes": {path: [cls._encode_bytes(before), cls._encode_bytes(after)]
                         for path, (before, after) in sorted(receipt.changes.items())},
             "stable_commit": receipt.stable_commit,
+            **({"isolated": True} if receipt.isolated else {}),
         }
 
     @classmethod
     def _from_payload(cls, raw: Any) -> PreviewReceipt:
-        if type(raw) is not dict or set(raw) != {"receipt_id", "session_id", "title", "changes", "stable_commit"}:
+        if type(raw) is not dict or type(raw.get("isolated", False)) is not bool or set(raw) - {"isolated"} != {"receipt_id", "session_id", "title", "changes", "stable_commit"}:
             raise ValueError("invalid receipt record")
         parsed_id = str(uuid.UUID(raw["receipt_id"]))
         if parsed_id != raw["receipt_id"] or uuid.UUID(parsed_id).version != 4:
@@ -434,7 +436,7 @@ class PreviewReceiptStore:
         stable_commit = raw["stable_commit"]
         if stable_commit is not None and (not isinstance(stable_commit, str) or not _SHA_RE.fullmatch(stable_commit)):
             raise ValueError("invalid stable commit")
-        return PreviewReceipt(parsed_id, session_id, title, changes, stable_commit)
+        return PreviewReceipt(parsed_id, session_id, title, changes, stable_commit, raw.get("isolated", False))
 
     def _load(self) -> list[PreviewReceipt]:
         try:
@@ -597,7 +599,10 @@ class PreviewReceiptStore:
             if combined_total > MAX_TOTAL_BYTES:
                 raise PreviewReceiptError("consolidated receipt exceeds byte bound")
             result_id = prior.receipt_id if prior else (receipt_id or str(uuid.uuid4()))
-            result = PreviewReceipt(result_id, session_id, title, aggregate, None)
+            isolated = self.sandbox.parent.name == "evolution-drafts" and self.sandbox.name == result_id
+            if prior is not None and prior.isolated != isolated:
+                raise PreviewReceiptError("preview workspace mismatch")
+            result = PreviewReceipt(result_id, session_id, title, aggregate, None, isolated)
             receipts = [item for item in receipts if prior is None or item.receipt_id != prior.receipt_id]
             receipts.append(result)
             self._save(receipts)
@@ -628,6 +633,8 @@ class PreviewReceiptStore:
 
     def _validate_current_locked(self, receipt: PreviewReceipt) -> None:
         durable = next((item for item in self._load() if item.receipt_id == receipt.receipt_id), None)
+        if receipt.isolated and (self.sandbox.parent.name != 'evolution-drafts' or self.sandbox.name != receipt.receipt_id):
+            raise PreviewReceiptError('wrong draft root')
         if durable != receipt:
             raise PreviewReceiptError("receipt is stale or no longer authoritative")
         if durable.stable_commit is not None:
@@ -647,7 +654,7 @@ class PreviewReceiptStore:
                 raise PreviewReceiptError("promotion compare-and-swap failed")
             self._validate_current_locked(receipt)
             promoted = PreviewReceipt(receipt.receipt_id, receipt.session_id, receipt.title,
-                                      dict(receipt.changes), stable_commit)
+                                      dict(receipt.changes), stable_commit, receipt.isolated)
             receipts[index] = promoted
             self._save(receipts)
             return promoted

@@ -18,7 +18,7 @@ from multi_project_work_record_bindings import AuthorizedProjectRecordSource, _i
 from project_worker_host import ProjectWorkerHostOutcome, ProjectWorkerHostRequest, ProjectWorkerReservation, project_worker_outcome_matches_reservation
 from session import Session
 from work_records import WorkRecordStore, _digest
-from work_record_settlement import SettlementResult
+from record_flow.work_record_settlement import SettlementResult
 
 
 @dataclass(frozen=True, eq=False)

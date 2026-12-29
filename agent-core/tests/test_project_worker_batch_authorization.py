@@ -220,7 +220,7 @@ def test_run_many_uses_one_batch_grant_for_two_workers_and_queues_third(monkeypa
 
 
 def test_outbound_grant_accepts_only_exact_worker_transcript_and_listed_read_sources(monkeypatch):
-    from project_worker_model_loop import TOOL_DEFINITIONS, build_worker_system_prompt
+    from project_workers.project_worker_model_loop import TOOL_DEFINITIONS, build_worker_system_prompt
 
     with temporary_agent_paths(copy_tool_dirs=("common/write_text", "coding/patch_file")) as paths:
         create_project(paths, "project-alpha", project_template="light")
@@ -281,8 +281,8 @@ def test_outbound_grant_accepts_only_exact_worker_transcript_and_listed_read_sou
 
 
 def test_outbound_grant_accepts_in_loop_undeclared_read_scope_error_then_continues(monkeypatch):
-    from project_worker_model_loop import TOOL_DEFINITIONS, build_worker_system_prompt
-    from project_worker_scope_diagnostics import build_worker_tool_scope_error
+    from project_workers.project_worker_model_loop import TOOL_DEFINITIONS, build_worker_system_prompt
+    from project_workers.project_worker_scope_diagnostics import build_worker_tool_scope_error
 
     with temporary_agent_paths(copy_tool_dirs=("common/write_text", "coding/patch_file")) as paths:
         create_project(paths, "project-alpha", project_template="light")
@@ -398,7 +398,7 @@ def test_outbound_grant_accepts_in_loop_undeclared_read_scope_error_then_continu
 
 @pytest.mark.parametrize("tamper", ["missing", "modified"])
 def test_outbound_grant_rejects_missing_or_tampered_skill_suffix(monkeypatch, tamper):
-    from project_worker_model_loop import TOOL_DEFINITIONS, build_worker_system_prompt
+    from project_workers.project_worker_model_loop import TOOL_DEFINITIONS, build_worker_system_prompt
 
     with temporary_agent_paths(copy_tool_dirs=("common/write_text", "coding/patch_file")) as paths:
         create_project(paths, "project-alpha", project_template="light")

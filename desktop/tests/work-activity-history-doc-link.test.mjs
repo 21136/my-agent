@@ -43,7 +43,7 @@ test("work activity history doc link opens reader with visible markdown", {
     logLevel: "silent",
   });
   const themeCss = readFileSync(path.join(desktopRoot, "src/styles/theme.css"), "utf8");
-  const shellCss = ["unified.css", "neon-twin.css", "sidebar-v2.css", "single-chat-tools.css", "composer-companion.css", "current-work-overview.css", "message-reading.css", "work-beacon.css", "work-timeline.css", "workspace-orbit.css"]
+  const shellCss = ["unified.css", "neon-twin.css", "sidebar-v2.css", "single-chat-tools.css", "composer-companion.css", "current-work-overview.css", "message-reading.css", "work-beacon.css", "work-timeline.css", "workspace-orbit.css", "star-scene.css", "lake-video.css", "history-refine.css"]
     .map((file) => readFileSync(path.join(desktopRoot, "src/shells/unified", file), "utf8"))
     .join("\n");
   const candidate = readFileSync(

@@ -36,7 +36,7 @@ def _project_fixture(tmp_path):
 
 
 def test_legacy_project_result_replay_reports_no_intent_without_claiming_incomplete(tmp_path):
-    from work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
+    from record_flow.work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
 
     session, store, item_id, requirement_id = _project_fixture(tmp_path)
     events = []

@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from llm_client import LLMClient
 from llm_models import ModelEntry, ModelRegistry
 from test_confirmed_llm_request import make_registry, install_transport
-from project_worker_readonly import prepare_project_summary, execute_project_summary
+from project_workers.project_worker_readonly import prepare_project_summary, execute_project_summary
 
 pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows safe project reader only')
 

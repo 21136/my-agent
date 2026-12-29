@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from project_worker_limits import _MAX_WORKER_BATCH_SIZE, schedule_dispatch_batch_max
+from project_workers.project_worker_limits import _MAX_WORKER_BATCH_SIZE, schedule_dispatch_batch_max
 
 if TYPE_CHECKING:
     from project_worker_host import ProjectWorkerHostRequest

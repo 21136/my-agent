@@ -77,6 +77,10 @@ def dispatch_llm_keys_message(
     if not isinstance(msg_type, str):
         raise LlmSecretsError("message type is required")
 
+    if msg_type == "providers.manage":
+        from llm_providers import dispatch
+        return dispatch(paths, message)
+
     if msg_type == "llm_keys.list":
         return [llm_keys_state_payload(paths)]
 

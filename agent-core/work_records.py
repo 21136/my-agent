@@ -162,7 +162,7 @@ def _valid_server_publication_result(
         return run.get("result_id") == "worker-blocked-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
     if run.get("status") != "completed" or verification.get("status") != "passed":
         return False
-    from project_worker_work_record_settlement import _VERIFIER_ID_RE, _EVIDENCE_REF_RE
+    from project_workers.project_worker_work_record_settlement import _VERIFIER_ID_RE, _EVIDENCE_REF_RE
     verifier, refs = verification.get("host_verifier"), verification.get("evidence_refs")
     if (type(verifier) is not str or _VERIFIER_ID_RE.fullmatch(verifier) is None
             or type(refs) is not list or not 1 <= len(refs) <= 16

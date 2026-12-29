@@ -480,7 +480,7 @@ class ConversationWorkRecordBindings:
                         or re.fullmatch(r"[0-9a-f]{64}", row["source_item_digest"]) is None):
                     raise WorkRecordCorrupt("source item snapshot digest is invalid")
                 if read_attempt_keys.issubset(row):
-                    from project_worker_read_evidence import validate_project_worker_read_attempts
+                    from project_workers.project_worker_read_evidence import validate_project_worker_read_attempts
                     if not validate_project_worker_read_attempts(
                         row["read_attempts_available"], row["read_attempts"],
                     ):
@@ -1785,7 +1785,7 @@ class ConversationWorkRecordBindings:
         if (read_attempts_available is None) != (read_attempts is None):
             raise ValueError("read-attempt availability and rows must be supplied together")
         if read_attempts_available is not None:
-            from project_worker_read_evidence import validate_project_worker_read_attempts
+            from project_workers.project_worker_read_evidence import validate_project_worker_read_attempts
             if not validate_project_worker_read_attempts(read_attempts_available, read_attempts):
                 raise ValueError("invalid content-free project worker read-attempt evidence")
         self._validate_scope()

@@ -35,7 +35,7 @@ if (-not (Test-Path (Join-Path $RepoRoot ".git"))) {
 
 $sandboxPath = Join-Path $RepoRoot ".worktrees\sandbox"
 if (-not (Test-Path $sandboxPath)) {
-    Warn "Sandbox worktree missing ($sandboxPath). Run init-sandbox.bat first if you still need experiments."
+    Warn "Sandbox worktree missing ($sandboxPath). Run scripts/init-sandbox.bat first if you still need experiments."
 }
 
 function Test-GitRef([string]$BranchName) {
@@ -44,7 +44,7 @@ function Test-GitRef([string]$BranchName) {
 }
 
 if (-not (Test-GitRef $SandboxBranch)) {
-    Fail "Branch '$SandboxBranch' not found. Run init-sandbox.bat first."
+    Fail "Branch '$SandboxBranch' not found. Run scripts/init-sandbox.bat first."
 }
 
 if (-not (Test-GitRef $StableBranch)) {

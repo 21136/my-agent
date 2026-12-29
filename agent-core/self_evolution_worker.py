@@ -18,7 +18,7 @@ from llm_client import (
     LLMCancelledError, LLMOutboundConfirmationError,
     LLMOutboundConfigurationChangedError, LLMOutboundRequestError, LLMResponse,
 )
-from self_evolution_guidance import GuidanceBatch
+from self_evolution_support.self_evolution_guidance import GuidanceBatch
 
 MAX_TOOL_CALLS = 64
 DEFAULT_MAX_REQUESTS = 32

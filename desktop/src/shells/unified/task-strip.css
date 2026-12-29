@@ -28,3 +28,10 @@
 #task-strip.is-reminder-dismissed:not([hidden]) {
   border-color: color-mix(in srgb, var(--ma-border) 82%, var(--ma-text-muted));
 }
+
+/* The composer already owns stop. Keep the full strip for attention and batch work. */
+.unified-shell:has(.unified-topbar-more):not(:has(#workspace-batch:not([hidden]))) #task-strip.is-compact-run {display:none!important}
+.unified-main:has(> .work-beacon.is-expanded:not([hidden]):not(.is-summary)) #unified-status[data-phase-clock] { display:none }
+#unified-composer-meta:has(#unified-status[data-phase-clock]:only-child) { min-height:0 }
+#unified-chat details.error-diagnostic-captured { width:fit-content; max-width:100%; box-sizing:border-box; padding:.5rem .85rem; margin:.35rem 0; font-size:.85rem; }
+#unified-chat details.error-diagnostic-captured summary { cursor:pointer; overflow-wrap:anywhere; }

@@ -19,7 +19,7 @@ if str(_TESTS) not in sys.path:
 from isolation_helpers import temporary_agent_paths
 from server import WsBridge, WsSessionHandler
 from session import create_new
-from work_record_auto_recognition_preference import AutoRecognitionPreferenceStore
+from record_flow.work_record_auto_recognition_preference import AutoRecognitionPreferenceStore
 
 
 @pytest.fixture
@@ -93,7 +93,8 @@ def test_wrong_session_toggle_is_rejected_and_does_not_grant(paths):
     assert bridge._auto_recognition_session is session
 
 
-def test_global_role_model_preferences_are_read_and_written_over_websocket_dispatch(paths):
+def test_global_role_model_preferences_are_read_and_written_over_websocket_dispatch(paths, monkeypatch):
+    monkeypatch.delenv("LLM_CONTEXT_LIMIT", raising=False)
     from llm_role_model_preferences import load_role_model_preferences
 
     session = _session(paths, "role-api")
@@ -105,12 +106,13 @@ def test_global_role_model_preferences_are_read_and_written_over_websocket_dispa
 
     async def dispatch():
         await handler._dispatch({"type": "llm_role_models.get"}, repl, bridge)
-        await handler._dispatch({"type": "llm_role_models.set", "role": "main", "model": "0x567-flash"}, repl, bridge)
+        await handler._dispatch({"type": "llm_role_models.set", "role": "main", "model": "tokeness-luna"}, repl, bridge)
     asyncio.run(dispatch())
 
-    assert [event["type"] for event in events] == ["llm_role_models.state", "llm_role_models.done"]
-    assert events[-1]["preferences"]["main"] == "0x567-flash"
-    assert load_role_model_preferences(paths)["main"] == "0x567-flash"
+    assert [event["type"] for event in events] == ["llm_role_models.state", "llm_role_models.done", "session.memory"]
+    assert events[-1]["token_limit"] == 372_000
+    assert events[1]["preferences"]["main"] == "tokeness-luna"
+    assert load_role_model_preferences(paths)["main"] == "tokeness-luna"
 
 
 def test_invalid_role_model_selection_returns_rejected_websocket_event(paths):
@@ -238,7 +240,7 @@ def test_other_bridge_revoke_invalidates_current_automatic_recognition_authoriza
 
 
 def test_failed_preference_write_rejects_enable_and_keeps_session_unauthorized(paths, monkeypatch):
-    import work_record_auto_recognition_preference as preference
+    from record_flow import work_record_auto_recognition_preference as preference
 
     session = _session(paths, "write-failure")
     bridge = WsBridge(emit=lambda _event: None, paths=paths)

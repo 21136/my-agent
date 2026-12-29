@@ -3,7 +3,7 @@ import os
 import subprocess
 import pytest
 
-from project_worker_read import ProjectTextReader, ProjectReadError
+from project_workers.project_worker_read import ProjectTextReader, ProjectReadError
 
 
 @pytest.mark.parametrize('name', ['', '.', '../b/x', 'a/../x', '/absolute', r'C:\\outside', r'\\server\share\x', 'host/x', 'file:stream', 'CON.txt', 'trailing.', 'trailing ', 'a//b', r'a\b', 'bad\x00name'])
@@ -66,7 +66,7 @@ def test_windows_hardlink_rejected(tmp_path):
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows native handles')
 def test_relative_directory_replacement_detected(tmp_path, monkeypatch):
-    import project_worker_read as module
+    from project_workers import project_worker_read as module
     a=tmp_path/'a'; b=tmp_path/'b'; a.mkdir(); b.mkdir(); sub=a/'sub'; sub.mkdir()
     (sub/'x.txt').write_text('A'); (b/'x.txt').write_text('B')
     reader=ProjectTextReader(a); opened=threading.Event(); resume=threading.Event(); original=module._open_child

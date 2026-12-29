@@ -8,7 +8,7 @@ if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
 from project_worker_host import ProjectWorkerHostRequest
-from work_records_schedule_preview import build_schedule_preview
+from record_flow.work_records_schedule_preview import build_schedule_preview
 
 
 def test_schedule_candidate_cannot_be_promoted_to_worker_request_without_fresh_host_inputs():

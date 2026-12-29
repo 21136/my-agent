@@ -1441,7 +1441,8 @@ export function createChatSession(
     if (!diagnostic || typeof diagnostic !== "object"
       || typeof diagnostic.diagnostic_id !== "string" || !USER_MESSAGE_REQUEST_UUID.test(diagnostic.diagnostic_id)
       || diagnostic.session_id !== model.sessionId || typeof diagnostic.title !== "string"
-      || typeof diagnostic.summary !== "string" || typeof diagnostic.status !== "string") return false;
+      || typeof diagnostic.summary !== "string"
+      || !["captured", "running", "completed", "failed", "interrupted", "cancelled"].includes(diagnostic.status)) return false;
     const existing = model.blocks.find((block) => block.kind === "error-diagnostic"
       && block.diagnostic.diagnostic_id === diagnostic.diagnostic_id);
     if (existing?.kind === "error-diagnostic") existing.diagnostic = diagnostic;
@@ -1670,7 +1671,10 @@ export function createChatSession(
       case "error-diagnostic.list": {
         if (event.session_id !== model.sessionId || !Array.isArray(event.diagnostics)) return false;
         model.blocks = model.blocks.filter((block) => block.kind !== "error-diagnostic");
-        for (const diagnostic of event.diagnostics) upsertErrorDiagnostic(diagnostic);
+        for (const diagnostic of event.diagnostics) {
+          // Only an active investigation belongs in restored chat history.
+          if (diagnostic?.status === "running") upsertErrorDiagnostic(diagnostic);
+        }
         notify();
         break;
       }

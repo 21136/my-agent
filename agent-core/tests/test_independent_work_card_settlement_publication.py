@@ -19,7 +19,7 @@ from session import Session, SessionMeta
 from server import WsBridge, _begin_work_record_run_binding, _settle_work_record_run
 from work_card_ledger import WorkCardLedger
 from work_records import WorkRecordStore
-from work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
+from record_flow.work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
 
 
 def _fixture(tmp_path: Path, *, capture: bool = True, batch: bool = False):

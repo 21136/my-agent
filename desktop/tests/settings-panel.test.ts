@@ -329,3 +329,10 @@ test('web search settings renders only confirmed providers and blocks duplicate 
   assert.match(shell, /case "client\.connection\.opened":/);
   assert.match(shell, /refreshWebSearchPreferences\(\)/);
 });
+
+test('host execution is distinct from write and global approval', async () => {
+  const p = await panel();
+  const html = p.renderSettingsPane({...data,section:'models',hostRoots:[{id:'desktop',label:'<桌面>',read:true,write:true,execute:false}]});
+  assert.match(html, /&lt;桌面&gt;.*写入 · 允许.*执行 · 关闭/);
+  assert.match(html, /settings-open-host-scope/);
+});

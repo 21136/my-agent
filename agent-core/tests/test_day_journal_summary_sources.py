@@ -12,7 +12,7 @@ if str(CORE) not in sys.path:
 from paths import AgentPaths
 from session import Session, SessionMeta
 from work_records import WorkRecordStore
-from day_journal_summary_sources import DayJournalSummarySourceSelector
+from day_journal.day_journal_summary_sources import DayJournalSummarySourceSelector
 
 
 def make_session(tmp_path, conversation_id="s-1", project_id="p-1"):

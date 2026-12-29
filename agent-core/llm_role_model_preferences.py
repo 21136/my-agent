@@ -123,12 +123,12 @@ def dispatch_llm_role_models_message(paths: AgentPaths, message: dict[str, Any])
     model_id = message.get("model")
     if type(role) is not str or role not in _ROLE_KEYS or type(model_id) is not str or not model_id.strip():
         return [_state_payload(paths, status="rejected", message="角色或模型无效")]
-    registry = get_registry(paths)
-    entry = registry.resolve(model_id.strip())
-    if entry is None:
-        return [_state_payload(paths, status="rejected", message="所选模型不在当前模型目录中")]
-
     with _LOCK:
+        registry = get_registry(paths)
+        entry = registry.resolve(model_id.strip())
+        if entry is None:
+            return [_state_payload(paths, status="rejected", message="所选模型不在当前模型目录中")]
+
         current_settings: dict[str, Any] = {"preferences": dict(DEFAULT_ROLE_MODELS), "explicit_roles": []}
         try:
             current_settings = load_role_model_settings(paths)

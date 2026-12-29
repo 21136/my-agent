@@ -2231,7 +2231,7 @@ def test_offline_synthetic_batch_accepts_unlisted_and_non_ascii_wording_without_
         True, "approved_bounded_synthetic_batch",
     )
     assert _parent_unlinked_preview_scope_diagnostic(preview) == "none"
-    from project_worker_model_loop import TOOL_DEFINITIONS
+    from project_workers.project_worker_model_loop import TOOL_DEFINITIONS
     assert {item["function"]["name"] for item in TOOL_DEFINITIONS} == {
         "read_project_file", "write_project_file", "patch_project_file",
     }

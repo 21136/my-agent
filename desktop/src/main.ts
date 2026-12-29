@@ -21,6 +21,23 @@ async function boot(): Promise<void> {
     throw new Error("#app missing");
   }
 
+  // Reserve the actual Windows caption rectangle, including changes on maximize or DPI switch.
+  const overlay = (navigator as Navigator & { windowControlsOverlay?: EventTarget & {
+    visible: boolean; getTitlebarAreaRect(): DOMRect;
+  } }).windowControlsOverlay;
+  if (overlay) {
+    const syncCaption = () => {
+      const root = document.documentElement;
+      const rect = overlay.getTitlebarAreaRect();
+      root.toggleAttribute('data-dream-caption', overlay.visible);
+      root.style.setProperty('--caption-w', Math.max(138, innerWidth - rect.right) + 'px');
+      root.style.setProperty('--caption-h', Math.max(40, rect.height) + 'px');
+    };
+    syncCaption();
+    overlay.addEventListener('geometrychange', syncCaption);
+    window.addEventListener('resize', syncCaption);
+  }
+
   const managedBridge = window.myAgentManaged;
   if (managedBridge) {
     applyTheme();

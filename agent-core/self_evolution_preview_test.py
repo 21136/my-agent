@@ -478,6 +478,7 @@ def run_preview_tests(
     changes: Mapping[str, str | None],
     *,
     cancelled: Callable[[], bool],
+    draft_id: str | None = None,
 ) -> dict:
     """Run only hash-bound, source-related Python/Desktop regressions in local Docker.
 
@@ -494,10 +495,14 @@ def run_preview_tests(
     scope_contents: dict[str, bytes | None] = {}
     try:
         stable = _canonical_no_links(Path(stable_root), "stable root")
-        sandbox = _registered_sandbox(stable)
-        expected = _canonical_no_links(stable / ".worktrees" / "sandbox", "registered sandbox path")
-        if sandbox != expected:
-            raise _Blocked("登记的沙盒与 stable_root/.worktrees/sandbox 不一致。")
+        if draft_id is not None:
+            from self_evolution_draft import open_draft
+            sandbox = open_draft(stable, draft_id)
+        else:
+            sandbox = _registered_sandbox(stable)
+            expected = _canonical_no_links(stable / ".worktrees" / "sandbox", "registered sandbox path")
+            if sandbox != expected:
+                raise _Blocked("登记的沙盒与 stable_root/.worktrees/sandbox 不一致。")
         if _cancelled(cancelled):
             return _result("cancelled", "检查测试范围前已取消。")
         for raw, digest in changes.items():

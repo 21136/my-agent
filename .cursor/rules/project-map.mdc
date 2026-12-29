@@ -11,7 +11,7 @@ alwaysApply: true
 
 - **权限与操作**：LLM 只能经当前注册工具操作；遵循工具自身授权、确认和路径校验。未经用户授权不得读取或输出凭据，或修改个人记忆；不得擅自提交、推送、重置、清理或覆盖他人改动。
 - **导入**：在 `agent-core/` 下使用 `from paths import AgentPaths`、`from tools.schema import ToolResult`、`from tools.registry import ToolRegistry`；目录名带连字符，不可 `import agent_core`。Builtin 实现位于 `tools/builtin/<name>.py`，入口为 `run(arguments) -> ToolResult`。
-- **入口**：Desktop `start-desktop.bat`；Terminal `start-terminal.bat`；CLI 备用 `start.bat`。具体状态见 README 和 MAP。
+- **入口**：Desktop `start-desktop.bat`；Terminal `scripts/start-terminal.bat`；CLI 备用 `scripts/start.bat`。具体状态见 README 和 MAP。
 - **Evolution sandbox**：实验性产品演进按根目录 `AGENTS.md` 执行，仅写 `.worktrees/sandbox/`；稳定版与 sandbox 的预览/合并规则见 [SANDBOX-EVOLUTION](../../docs/SANDBOX-EVOLUTION.md)。
 - Windows Python 验证优先 `.venv\Scripts\python.exe`；先确认解释器及依赖。避免无关全量测试。
 

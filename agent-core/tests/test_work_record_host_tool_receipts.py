@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paths import AgentPaths
 from session import Session, SessionMeta
-from work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
+from record_flow.work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
 from work_records import WorkRecordStore
 from work_records_experiment import WorkRecordExperimentController
 from evolution.context import normalize_host_run_id

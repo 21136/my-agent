@@ -1945,7 +1945,7 @@ def test_run_many_marks_each_reservation_terminal_before_sibling_finishes(monkey
 
 
 def test_first_request_batch_feedback_requires_exact_host_admission(monkeypatch):
-    from project_worker_model_loop import TOOL_DEFINITIONS, build_worker_system_prompt
+    from project_workers.project_worker_model_loop import TOOL_DEFINITIONS, build_worker_system_prompt
 
     with temporary_agent_paths() as paths:
         create_project(paths, "project-alpha", project_template="light")

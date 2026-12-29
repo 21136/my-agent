@@ -8,7 +8,7 @@ _AGENT_CORE = Path(__file__).resolve().parents[1]
 if str(_AGENT_CORE) not in sys.path:
     sys.path.insert(0, str(_AGENT_CORE))
 
-from self_evolution_guidance import GuidanceInbox  # noqa: E402
+from self_evolution_support.self_evolution_guidance import GuidanceInbox  # noqa: E402
 
 
 class GuidanceInboxTests(unittest.TestCase):

@@ -520,6 +520,7 @@ class GoalRuntime:
         self,
         mode: str = "agent",
         *,
+        run_title: str = "",
         auto_continue_tool_turns_limit: int = _DEFAULT_AUTO_CONTINUE_TOOL_TURNS_LIMIT,
         auto_continue_wall_seconds_limit: float = _DEFAULT_AUTO_CONTINUE_WALL_SECONDS_LIMIT,
     ) -> tuple[GoalState, ExecutionSnapshot]:
@@ -537,6 +538,8 @@ class GoalRuntime:
         state.status = "active"
         state.pause_reason = None
         state.last_run_id = snapshot.run_id
+        # Presentation only: a new message must not reset goal budgets or checkpoints.
+        self._display_run = (snapshot.run_id, " ".join(run_title.split())[:120])
         state.process_instance_id = _PROCESS_INSTANCE_ID
         state.next_step = state.next_step or "执行中"
         self._run_wall_started_at = self._clock()
@@ -834,6 +837,9 @@ class GoalRuntime:
         payload = self._state.to_dict()
         payload.pop("process_instance_id", None)
         payload["type"] = "goal.state"
+        display = getattr(self, "_display_run", None)
+        if display and display[0] == self._state.last_run_id and display[1]:
+            payload["run_title"] = display[1]
         payload["can_auto_continue"] = self.should_auto_continue()
         checkpoint = getattr(self, "checkpoint", None)
         summary = getattr(checkpoint, "summary", None)

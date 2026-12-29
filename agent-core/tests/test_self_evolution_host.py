@@ -27,8 +27,8 @@ from self_evolution_verification import WorkspaceBinding  # noqa: E402
 from self_evolution_worker import HostTool, SelfEvolutionWorkerResult
 from self_evolution_store import EvolutionStore, StoreOwnershipError
 from self_evolution_types import EvolutionEvent, EvolutionIdentity, EvolutionSnapshot, EvolutionRequest, VerificationEvidence
-from self_evolution_projection import project_evolution
-from self_evolution_guidance import GuidanceInbox
+from self_evolution_support.self_evolution_projection import project_evolution
+from self_evolution_support.self_evolution_guidance import GuidanceInbox
 
 
 def _test_store(path):

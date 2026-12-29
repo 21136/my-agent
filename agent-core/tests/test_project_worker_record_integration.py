@@ -15,11 +15,11 @@ if str(_CORE) not in sys.path:
 from llm_client import LLMResponse
 from project_mode import create_project
 from project_worker_host import ProjectWorkerHostOutcome, ProjectWorkerReservation
-from project_worker_work_record_settlement import ProjectWorkerWorkRecordBinding
+from project_workers.project_worker_work_record_settlement import ProjectWorkerWorkRecordBinding
 from server import WsBridge, _build_repl, _run_line
 from session import create_new
 from project_switch import record_project_session
-from work_record_settlement import BoundExecution
+from record_flow.work_record_settlement import BoundExecution
 from multi_project_work_record_bindings import ConversationWorkRecordBindings
 from work_records import WorkRecordStore
 from tests.isolation_helpers import temporary_agent_paths
@@ -186,7 +186,7 @@ def test_parent_record_remains_independent_from_multi_project_worker_bindings(
 
         events: list[dict[str, Any]] = []
         confirmations: list[str] = []
-        import project_worker_work_record_settlement as worker_settlement
+        from project_workers import project_worker_work_record_settlement as worker_settlement
         settlement_calls = []
         original_worker_settlement = worker_settlement.settle_project_worker_work_record
 

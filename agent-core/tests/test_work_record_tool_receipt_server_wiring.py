@@ -22,7 +22,7 @@ from paths import AgentPaths
 from server import WsBridge, _run_line
 from session import Session, SessionMeta
 from work_records import WorkRecordStore
-from work_record_settlement import BoundExecution
+from record_flow.work_record_settlement import BoundExecution
 
 
 class ReadOnlyToolLLM:

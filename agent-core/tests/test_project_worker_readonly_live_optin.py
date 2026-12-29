@@ -17,7 +17,7 @@ from session import Session, SessionMeta
 from llm_client import LLMClient, load_config
 from llm_models import ModelRegistry
 import llm_client as client_module
-import project_worker_readonly as worker
+from project_workers import project_worker_readonly as worker
 
 OPT_IN = "MY_AGENT_LIVE_PROJECT_WORKER_READONLY_OPTIN"
 SECRET_ENV = "MY_AGENT_SYNTHETIC_PROJECT_WORKER_SECRET"

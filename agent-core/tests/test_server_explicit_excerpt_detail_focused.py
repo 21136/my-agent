@@ -11,7 +11,7 @@ from work_records import WorkRecordStore
 from work_record_cards import build_independent_work_record_card
 from work_card_ledger import WorkCardLedger
 from work_card_presentations import WorkCardPresentations
-from work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
+from record_flow.work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
 
 
 def setup(tmp_path, with_excerpt=True):

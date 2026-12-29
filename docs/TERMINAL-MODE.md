@@ -31,7 +31,7 @@ my-agent terminal                 # 无参数 = 就用这个 cwd
 
 | 现象 | 说明 |
 |------|------|
-| `start.bat` 继承桌面 project 门 | `项目 确认` · plan_dirty · 采纳队列 · task_paused |
+| `scripts/start.bat` 继承桌面 project 门 | `项目 确认` · plan_dirty · 采纳队列 · task_paused |
 | 用户要 CLI「像 Claude 终端」 | cwd 内直接改代码、跑命令，**不要**繁琐流程 |
 | 与 Desktop 混会话 | `meta` 打架（plan 态、壳线、采纳） |
 
@@ -43,7 +43,7 @@ my-agent terminal                 # 无参数 = 就用这个 cwd
 
 | ID | 决议 |
 |----|------|
-| **TM-1** | 新入口 **`my-agent terminal [path?]`**（及 `start-terminal.bat`）；**默认无参 = 进程 `getcwd()`**（Claude 同款）；**不**改变 `start.bat` |
+| **TM-1** | 新入口 **`my-agent terminal [path?]`**（及 `scripts/start-terminal.bat`）；**默认无参 = 进程 `getcwd()`**（Claude 同款）；**不**改变 `scripts/start.bat` |
 | **TM-2** | 会话创建时写入 **`meta.harness`**：`"terminal"` \| `"desktop"`；**终身不可变** |
 | **TM-3** | **禁止中途切换**：无「接管会话」「改用终端保留当前 chat」；换界面 = **exit 结束** → 另一入口 **新建或续接同 harness 会话** |
 | **TM-4** | **禁止跨 harness 续接**：`resume` 时 `meta.harness` 与入口不匹配 → **硬拒绝** + 可读文案 |
@@ -87,9 +87,9 @@ my-agent terminal                 # 无参数 = 就用这个 cwd
 
 ## 3. 与 Desktop / 旧 CLI 对照
 
-| 维度 | Desktop | Terminal（Claude 式） | `start.bat`（旧 REPL） |
+| 维度 | Desktop | Terminal（Claude 式） | `scripts/start.bat`（旧 REPL） |
 |------|---------|----------------------|------------------------|
-| 入口 | `start-desktop.bat` | **先 `cd` 仓库 →** `my-agent terminal` | `start.bat` |
+| 入口 | `start-desktop.bat` | **先 `cd` 仓库 →** `my-agent terminal` | `scripts/start.bat` |
 | 工作区 | **`project_id`** → `workspace/<id>` | **`getcwd()`**（可选 `[path]` 覆盖） | agent root |
 | harness | `desktop` | `terminal` | 默认 `desktop`（遗留） |
 | `项目 …` 命令 | 有 | **无** | 有（遗留） |
@@ -212,7 +212,7 @@ my-agent terminal                 # 无参数 = 就用这个 cwd
 | 场景 | 行为 |
 |------|------|
 | `terminal` 启动 | 无锁或 stale → `ui=terminal`；活锁 `electron`/`cli`/`terminal` → **硬拒**（无 `--takeover`） |
-| `start.bat` / desktop | 活锁 `terminal` → **硬拒** 或提示 exit terminal |
+| `scripts/start.bat` / desktop | 活锁 `terminal` → **硬拒** 或提示 exit terminal |
 | **废止** | DESKTOP §3.8 CLI ↔ Electron **接管**；terminal 为第三档，**永不 takeover** |
 
 ### 4.6 生命周期（冻结）
@@ -442,13 +442,13 @@ cd D:\my-agent\workspace\huiyi
 
 # 2. 启动（无参 = 当前目录）
 python D:\my-agent\my-agent terminal
-# 或仓库内提供的 start-terminal.bat（不 chdir 走，保留你的 cwd）
+# 或仓库内提供的 scripts/start-terminal.bat（不 chdir 走，保留你的 cwd）
 
 # 可选：显式指定目录（覆盖 cwd）
 my-agent terminal path/to/other-dir
 ```
 
-**`start-terminal.bat` 约定**：只设 UTF-8 + 调 `my-agent terminal`；**不要** `cd` 到 agent 根（否则不像 Claude）。
+**`scripts/start-terminal.bat` 约定**：只设 UTF-8 + 调 `my-agent terminal`；**不要** `cd` 到 agent 根（否则不像 Claude）。
 
 - Banner 一行：`Terminal · <cwd 短路径> · exit 结束`  
 - **无** `项目 …` · **无** `只聊`/`动手`（TM-23）；保留 `exit` · `新会话`  
@@ -490,7 +490,7 @@ my-agent terminal path/to/other-dir
 | NG2 | 不抄 Claude **官方**商标与品牌 mascot（自有「打工仔」像素图 OK） |
 | NG3 | M1 **不改** harness / scope / 门控 / `terminal.txt` 语义 |
 | NG4 | M1 **不做**手动 `plan` 权限档 · `/btw`；自动 Plan-and-Execute 另列 TM-24～TM-28 |
-| NG5 | M1 **不替换** `start.bat`（desktop harness CLI 保持 M0 文本） |
+| NG5 | M1 **不替换** `scripts/start.bat`（desktop harness CLI 保持 M0 文本） |
 
 #### 6.4.2 参考布局（线框 · **默认 bottom**）
 
@@ -567,7 +567,7 @@ flash · D:/…/huiyi · agent · ● idle
 | TTY + `prompt_toolkit` OK + `LAYOUT` 非 `scroll`/`plain` | **bottom** | **默认**：全屏 Welcome + 底栏输入 |
 | `MY_AGENT_TERMINAL_LAYOUT=scroll` | **scroll** | 原生回滚缓冲 + Claude 式输入（无钉底全屏欢迎） |
 | `stdout.isatty()` 且 Rich import OK + `MY_AGENT_TERMINAL_UI=rich` | **rich** | 滚动式 Rich 输出（非 bottom 时） |
-| `WT_SESSION` 存在（Windows Terminal） | **推荐** | `start-terminal.bat` 自动尝试 `wt` 重开 |
+| `WT_SESSION` 存在（Windows Terminal） | **推荐** | `scripts/start-terminal.bat` 自动尝试 `wt` 重开 |
 | 否则（cmd 重定向 / CI / `NO_COLOR`） | **plain** | M0 文本：`Terminal · <abs-root> · exit` + `❯` |
 
 环境变量（M1 · **现行默认**）：
@@ -612,7 +612,7 @@ flash · D:/…/huiyi · agent · ● idle
 **IT-578**：`build_welcome()` 含 `effective_root` 绝对路径 · `llm_model` · `terminal_scope_kind`  
 **IT-579**：`MY_AGENT_TERMINAL_UI=plain` → 无 Rich import 亦可启动；输出含绝对 root  
 
-**S-572**：Windows Terminal · `cd workspace/huiyi` · `start-terminal.bat` → 见 Welcome + 一轮对话流式 + 状态栏 idle
+**S-572**：Windows Terminal · `cd workspace/huiyi` · `scripts/start-terminal.bat` → 见 Welcome + 一轮对话流式 + 状态栏 idle
 
 #### 6.4.8 开放项（M1 内可签）
 
@@ -631,10 +631,10 @@ flash · D:/…/huiyi · agent · ● idle
 
 ```powershell
 cd D:\my-agent\workspace\huiyi    # 你的仓库
-.\start-terminal.bat               # 或: python ..\my-agent terminal
+.\scripts\start-terminal.bat               # 或: python ..\my-agent terminal
 ```
 
-- `start-terminal.bat`：**不** `cd` 到 agent 根；保留当前 shell cwd（Claude 同款）
+- `scripts/start-terminal.bat`：**不** `cd` 到 agent 根；保留当前 shell cwd（Claude 同款）
 - 检测到未在 Windows Terminal 内时，会尝试 `wt -d "%CD%"` 重开（更好的 Unicode / 鼠标）
 - 推荐 **Windows Terminal** + 字体支持中文与框线字符
 
@@ -747,10 +747,10 @@ cli_terminal.py
 
 | 项 | 行为 |
 |----|------|
-| 默认 UI | `MY_AGENT_TERMINAL_UI=ink`（`start-terminal.bat` 已设） |
+| 默认 UI | `MY_AGENT_TERMINAL_UI=ink`（`scripts/start-terminal.bat` 已设） |
 | 回退 legacy | `MY_AGENT_TERMINAL_UI=legacy` 或 Ink 入口不可用 |
 | 源码优先 | 默认 `tsx` 跑 `terminal-ui/src/cli.tsx`，避免 stale `dist/` |
-| 依赖自检 | `start-terminal.bat` 缺 `tsx` 时自动 `npm install` |
+| 依赖自检 | `scripts/start-terminal.bat` 缺 `tsx` 时自动 `npm install` |
 | file-sentinel | 启动时后台 `tools/file-sentinel/start-sentinel.ps1`（防零字节截断） |
 
 #### 6.6.3 渲染架构（独立 pane）
@@ -834,7 +834,7 @@ legacy Bottom TUI 另有 §6.5.3 的 `MY_AGENT_TERMINAL_MARKDOWN` 等变量；In
 | meta | `session.py` | `harness` · scope 字段 |
 | scope 解析 | `terminal_scope.py` | R1～R4 · R3 提示 |
 | 入口 | `main.py` · `cli_terminal.py` | `terminal` 子命令 · Ink/legacy 分支 |
-| 启动脚本 | `start-terminal.bat` | WT 重开 · npm install · file-sentinel |
+| 启动脚本 | `scripts/start-terminal.bat` | WT 重开 · npm install · file-sentinel |
 | 续接守卫 | `session.py` · `interface_lock.py` | harness 校验；`ui=terminal` |
 | 门控 | `tools/executor.py` · `agent.py` | terminal 分支 · plan phase 禁写 · 跳过 G14 |
 | **Plan-and-Execute** | `terminal_plan.py` · `subagent.py` · `file_guard.py` | TM-24～28 · artifact I/O |
@@ -905,7 +905,7 @@ legacy Bottom TUI 另有 §6.5.3 的 `MY_AGENT_TERMINAL_MARKDOWN` 等变量；In
 
 ### S-572
 
-- Windows Terminal · `cd workspace/huiyi` · `start-terminal.bat` → Welcome 双栏 · 一轮流式 · 状态栏 idle
+- Windows Terminal · `cd workspace/huiyi` · `scripts/start-terminal.bat` → Welcome 双栏 · 一轮流式 · 状态栏 idle
 
 ---
 
@@ -915,7 +915,7 @@ legacy Bottom TUI 另有 §6.5.3 的 `MY_AGENT_TERMINAL_MARKDOWN` 等变量；In
 |----|------|------|
 | T-5700 | 本文 + TASKS Phase 57 | **doc** |
 | T-5701 | `SessionMeta.harness` + scope 字段 + 创建/保存 | **done** |
-| T-5702 | `my-agent terminal` + `start-terminal.bat` + `terminal_last_session` | **done** |
+| T-5702 | `my-agent terminal` + `scripts/start-terminal.bat` + `terminal_last_session` | **done** |
 | T-5708 | `terminal_scope.py` · R1～R4 · R3 提示 | **done** |
 | T-5703 | executor/agent terminal 门控 + effective root | **done** |
 | T-5704 | 废止跨 harness 接管；resume 硬拒 | **done** |
@@ -949,7 +949,7 @@ legacy Bottom TUI 另有 §6.5.3 的 `MY_AGENT_TERMINAL_MARKDOWN` 等变量；In
 |---|------|------|
 | ~~TM-Q1~~ | terminal `turn_mode` / `只聊` | **Q1-A** → TM-23 |
 | TM-Q2 | `plan_partner` 在 terminal 是否从工具列表隐藏？ | M0 **保留可调用**；**M1 仍保留**（§6.4.8）；M2 可 hide |
-| TM-Q3 | 旧 `start.bat` 何时 deprecated？ | M0 不动 |
+| TM-Q3 | 旧 `scripts/start.bat` 何时 deprecated？ | M0 不动 |
 | ~~TM-Q4~~ | agent 外 cwd | **已关闭** → TM-12/13 · §4.3 |
 | TM-Q5 | `MY_AGENT_TERMINAL_SKIP_GATE` 跳过 R3？ | **M2 defer** |
 | ~~TM-Q6~~ | Host 写 confirm | **1A** → TM-14 |
@@ -999,7 +999,7 @@ Phase 57 Terminal Ink 收尾。设计真源：docs/TERMINAL-MODE.md v0.3.2（§6
 纪律：
 - 一动一停：本轮只做 S-576（或用户指定的单个 task）
 - 先读 TERMINAL-MODE.md §6.6 + §5.5
-- start-terminal.bat 应显示 Welcome v0.3.2（非 v0.2.1 legacy）
+- scripts/start-terminal.bat 应显示 Welcome v0.3.2（非 v0.2.1 legacy）
 - 验证：流式 reasoning 流畅 · thinking 结束后折叠 · auto-plan notice 5s 消失 · status bar 工具/plan 段
 - 跑 terminal-ui npm test + agent-core pytest test_terminal_*
 - 更新本文件 §9 与相关专题文档（勿写已退役的仓库级 `docs/TASKS.md`）

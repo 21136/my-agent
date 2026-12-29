@@ -1,4 +1,4 @@
-"""Preflight check for start-terminal.bat (interface lock before WT hand-off)."""
+"""Preflight check for scripts/start-terminal.bat (interface lock before WT hand-off)."""
 
 from __future__ import annotations
 

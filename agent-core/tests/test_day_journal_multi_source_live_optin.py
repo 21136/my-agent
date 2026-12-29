@@ -114,7 +114,7 @@ def test_live_multi_source_project_day_journal_summary_is_appended_unverified(tm
 
     def service_factory(*, client, confirm, current_context_token):
         assert isinstance(client, LLMClient)
-        from day_journal_summary import DayJournalSummaryService
+        from day_journal.day_journal_summary import DayJournalSummaryService
         return DayJournalSummaryService(
             client=GuardedRealClient(client), confirm=confirm,
             current_context_token=current_context_token,

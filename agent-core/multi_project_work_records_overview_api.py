@@ -21,7 +21,7 @@ from multi_project_work_record_bindings import (
 from multi_project_work_records import _mapping_matches, _read_project_sessions, _validate_project_selection
 from session import Session
 from work_records import WorkRecordScopeError, _WORK_RECORD_PROCESS_INSTANCE_ID
-from work_records_schedule_preview import build_schedule_preview
+from record_flow.work_records_schedule_preview import build_schedule_preview
 
 _MAX_ITEMS_PER_PROJECT = 5
 _MAX_REQUIREMENTS_PER_ITEM = 6

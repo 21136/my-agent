@@ -90,6 +90,7 @@ class HostRoot:
     added_at: str
     read: bool = True
     write: bool = False
+    execute: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -99,6 +100,7 @@ class HostRoot:
             "added_at": self.added_at,
             "read": self.read,
             "write": self.write,
+            "execute": self.execute,
         }
 
     @classmethod
@@ -122,10 +124,13 @@ class HostRoot:
             raise HostScopeConfigError("host_roots[].added_at must be an ISO timestamp string")
         read = payload.get("read", True)
         write = payload.get("write", False)
-        if not isinstance(read, bool) or not isinstance(write, bool):
-            raise HostScopeConfigError("host_roots[].read/write must be booleans")
+        execute = payload.get("execute", False)
+        if not isinstance(read, bool) or not isinstance(write, bool) or not isinstance(execute, bool):
+            raise HostScopeConfigError("host_roots[].read/write/execute must be booleans")
         if write and not read:
             raise HostScopeConfigError("host_roots[].write requires read=true")
+        if execute and not write:
+            raise HostScopeConfigError("host_roots[].execute requires write=true")
         return cls(
             id=raw_id,
             path=path,
@@ -133,6 +138,7 @@ class HostRoot:
             added_at=added_at.strip(),
             read=read,
             write=write,
+            execute=execute,
         )
 
 
@@ -609,6 +615,37 @@ def set_host_root_write(
         added_at=entry.added_at,
         read=True if write else entry.read,
         write=write,
+        execute=entry.execute if write else False,
+    )
+    for index, existing in enumerate(config.host_roots):
+        if existing.id == host_id:
+            config.host_roots[index] = updated
+            break
+    validate_host_scope(paths, config)
+    return updated
+
+
+def set_host_root_execute(
+    paths: AgentPaths,
+    config: HostScopeConfig,
+    host_id: str,
+    *,
+    execute: bool,
+) -> HostRoot:
+    """Toggle explicit host execution authorization; it is never implied by write."""
+    entry = config.host_by_id(host_id)
+    if entry is None:
+        raise HostScopeConfigError(f"host root id not found: {host_id!r}")
+    if execute and not entry.write:
+        raise HostScopeConfigError(f"host root {host_id!r} must be writable before execute=true")
+    updated = HostRoot(
+        id=entry.id,
+        path=entry.path,
+        label=entry.label,
+        added_at=entry.added_at,
+        read=entry.read,
+        write=entry.write,
+        execute=execute,
     )
     for index, existing in enumerate(config.host_roots):
         if existing.id == host_id:
@@ -637,6 +674,7 @@ def set_host_root_path(
         added_at=entry.added_at,
         read=entry.read,
         write=entry.write,
+        execute=False,
     )
     for index, existing in enumerate(config.host_roots):
         if existing.id == host_id:

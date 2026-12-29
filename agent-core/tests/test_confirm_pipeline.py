@@ -273,6 +273,7 @@ class ConfirmPipelineTests(unittest.TestCase):
         self.assertIn("tool.end", types)
         end = next(p for et, p in events if et == "tool.end")
         self.assertFalse(end["ok"])
+        self.assertEqual(end["code"], "execution_error")
 
 
     def test_ordinary_confirm_events_carry_the_bound_session(self) -> None:

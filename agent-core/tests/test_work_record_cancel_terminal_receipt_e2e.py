@@ -20,10 +20,10 @@ import server
 from paths import AgentPaths
 from project_mode import create_project
 from project_worker_host import ProjectWorkerHost, ProjectWorkerHostRequest
-from project_worker_work_record_settlement import ProjectWorkerWorkRecordBinding
+from project_workers.project_worker_work_record_settlement import ProjectWorkerWorkRecordBinding
 from session import Session, SessionMeta
 from tests.isolation_helpers import temporary_agent_paths
-from work_record_settlement import BoundExecution
+from record_flow.work_record_settlement import BoundExecution
 from work_records import WorkRecordStore
 
 _REAL_HTTPX_CLIENT = httpx.Client
@@ -151,7 +151,7 @@ def test_ws_cancel_runs_real_worker_to_terminal_receipt_and_record_settlement(tm
             assert len(outcomes) == 1 and outcomes[0].status == "cancelled"
             assert host._terminal_user_stops.get(reservation.reservation_id) is not None
             assert host._accepted_worker_stops.get(reservation.reservation_id) == target
-            from project_worker_work_record_settlement import project_worker_outcome_matches_binding
+            from project_workers.project_worker_work_record_settlement import project_worker_outcome_matches_binding
             assert project_worker_outcome_matches_binding(binding, outcomes[0])
 
             assert bridge.finish_execution("cancelled", ok=False, run_id=lifecycle.run_id)

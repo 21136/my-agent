@@ -106,7 +106,7 @@ def _seed_summary(paths, session, tmp_path, monkeypatch):
             return json.dumps({"summary": "synthetic summary", "source_ids": [source_id], "insufficient": False})
 
     entry = SimpleNamespace(id="0x567-flash", vendor="0x567", provider_model="gpt-6-luna", max_input_tokens=32000)
-    monkeypatch.setattr("day_journal_summary.get_registry", lambda *_args: SimpleNamespace(get=lambda _model: entry))
+    monkeypatch.setattr("day_journal.day_journal_summary.get_registry", lambda *_args: SimpleNamespace(get=lambda _model: entry))
     monkeypatch.setattr("llm_client.LLMClient", lambda paths: Client())
     return journal, now
 

@@ -9,14 +9,16 @@ if str(_CORE) not in sys.path:
 
 import pytest
 from threading import Event
+from types import SimpleNamespace
 from project_worker_host import ProjectWorkerHost, ProjectWorkerHostRequest
-from work_records_schedule_dispatch import (
+from record_flow.work_records_schedule_dispatch import (
     dispatch_prepared_schedule,
     prepare_schedule_dispatch as _prepare_schedule_dispatch,
 )
 
 
 class Session:
+    paths = SimpleNamespace(evolve=_CORE.parent / "evolve")
     conversation_id = "synthetic-session"
 
 
@@ -24,7 +26,7 @@ def prepare_schedule_dispatch(candidate, **kwargs):
     kwargs.setdefault("authorized_projection", [{
         "kind": "project", "id": "synthetic-project", "items": [{
             "item_id": "synthetic-item", "priority": 3, "requirements": [{
-                "requirement_id": "synthetic-requirement", "status": "queued", "depends_on": [],
+                "requirement_id": "synthetic-requirement", "text": "Synthetic task", "status": "queued", "depends_on": [],
                 "schedule_claim": None,
             }],
         }],
@@ -117,7 +119,7 @@ def test_rejects_candidate_when_fresh_authorized_projection_changed():
     projection = [{
         "kind": "project", "id": "synthetic-project", "items": [{
             "item_id": "synthetic-item", "priority": 3, "requirements": [{
-                "requirement_id": "synthetic-requirement", "status": "completed", "depends_on": [],
+                "requirement_id": "synthetic-requirement", "text": "Synthetic task", "status": "completed", "depends_on": [],
             }],
         }],
     }]

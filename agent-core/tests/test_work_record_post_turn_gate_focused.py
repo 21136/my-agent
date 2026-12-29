@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from work_record_post_turn_gate import PostTurnSendGate
+from record_flow.work_record_post_turn_gate import PostTurnSendGate
 
 
 def candidate():
@@ -185,7 +185,7 @@ def test_connection_close_denies_new_candidates_without_losing_started_fact():
 
 
 def test_legacy_create_raises_instead_of_silently_dropping_capacity(monkeypatch):
-    from work_record_post_turn_gate import PostTurnGateCapacityError
+    from record_flow.work_record_post_turn_gate import PostTurnGateCapacityError
     monkeypatch.setattr(PostTurnSendGate, '_MAX_TICKETS', 1)
     gate, session, ticket = candidate()
     with pytest.raises(PostTurnGateCapacityError):

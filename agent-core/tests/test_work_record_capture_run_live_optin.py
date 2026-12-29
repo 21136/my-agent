@@ -27,7 +27,7 @@ from session import Session, SessionMeta
 from server import WsBridge, WsSessionHandler
 from work_records import WorkRecordStore
 from work_records_service import WorkRecordCaptureService
-from work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
+from record_flow.work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
 from work_records_luna_intent import EXPECTED_PROVIDER_MODEL, EXPECTED_VENDOR, MODEL_ID
 
 

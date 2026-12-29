@@ -9,7 +9,7 @@ from project_mode import create_project
 from server import WsBridge, WsSessionHandler, _build_repl, _run_line
 from session import create_new
 from work_records import WorkRecordStore
-from work_record_settlement import BoundExecution
+from record_flow.work_record_settlement import BoundExecution
 from tests.isolation_helpers import temporary_agent_paths
 from tests.test_project_worker_record_integration import ParentToolModel
 from tests.test_project_worker_host import _host, _response

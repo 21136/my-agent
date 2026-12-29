@@ -87,7 +87,7 @@ def test_explicit_summary_uses_one_synthetic_source_two_confirmations_and_unveri
     bridge = _Bridge()
     fake_client = _FakeClient(paths)
     entry = SimpleNamespace(id="0x567-flash", vendor="0x567", provider_model="gpt-6-luna", max_input_tokens=32000)
-    monkeypatch.setattr("day_journal_summary.get_registry", lambda *args: SimpleNamespace(get=lambda model_id: entry))
+    monkeypatch.setattr("day_journal.day_journal_summary.get_registry", lambda *args: SimpleNamespace(get=lambda model_id: entry))
     monkeypatch.setattr("llm_client.LLMClient", lambda paths: SimpleNamespace(
         paths=paths, set_cancel_event=lambda event: None, chat=fake_client.chat
     ))
@@ -145,7 +145,7 @@ def test_multiple_current_session_sources_are_eligible_as_distinct_requirements(
         return json.dumps({"summary": "multi", "source_ids": selected_ids, "insufficient": False})
     fake.chat = respond
     entry = SimpleNamespace(id="0x567-flash", vendor="0x567", provider_model="gpt-6-luna", max_input_tokens=32000)
-    monkeypatch.setattr("day_journal_summary.get_registry", lambda *args: SimpleNamespace(get=lambda model_id: entry))
+    monkeypatch.setattr("day_journal.day_journal_summary.get_registry", lambda *args: SimpleNamespace(get=lambda model_id: entry))
     monkeypatch.setattr("llm_client.LLMClient", lambda paths: SimpleNamespace(paths=paths, set_cancel_event=lambda event: None, chat=fake.chat))
     handler = _bare_handler(paths, journal)
     import asyncio
@@ -167,7 +167,7 @@ def test_refuses_persistence_when_second_confirmation_is_declined(tmp_path, monk
     bridge = _Bridge(choices=("y", "n"))
     fake_client = _FakeClient(paths)
     entry = SimpleNamespace(id="0x567-flash", vendor="0x567", provider_model="gpt-6-luna", max_input_tokens=32000)
-    monkeypatch.setattr("day_journal_summary.get_registry", lambda *args: SimpleNamespace(get=lambda model_id: entry))
+    monkeypatch.setattr("day_journal.day_journal_summary.get_registry", lambda *args: SimpleNamespace(get=lambda model_id: entry))
     monkeypatch.setattr("llm_client.LLMClient", lambda paths: SimpleNamespace(
         paths=paths, set_cancel_event=lambda event: None, chat=fake_client.chat
     ))
@@ -232,7 +232,7 @@ def test_multiple_current_session_sources_are_summarized_with_exact_ordered_prev
         return json.dumps({"summary": "合成多来源摘要", "source_ids": source_ids, "insufficient": False})
     fake_client.chat = multi_source_response
     entry = SimpleNamespace(id="0x567-flash", vendor="0x567", provider_model="gpt-6-luna", max_input_tokens=32000)
-    monkeypatch.setattr("day_journal_summary.get_registry", lambda *args: SimpleNamespace(get=lambda model_id: entry))
+    monkeypatch.setattr("day_journal.day_journal_summary.get_registry", lambda *args: SimpleNamespace(get=lambda model_id: entry))
     monkeypatch.setattr("llm_client.LLMClient", lambda paths: SimpleNamespace(
         paths=paths, set_cancel_event=lambda event: None, chat=fake_client.chat
     ))
@@ -314,7 +314,7 @@ def test_new_source_during_outbound_confirmation_invalidates_snapshot(tmp_path, 
     bridge.confirm_with_receipt = confirm_then_change
     fake = _FakeClient(paths)
     entry = SimpleNamespace(id="0x567-flash", vendor="0x567", provider_model="gpt-6-luna", max_input_tokens=32000)
-    monkeypatch.setattr("day_journal_summary.get_registry", lambda *args: SimpleNamespace(get=lambda model_id: entry))
+    monkeypatch.setattr("day_journal.day_journal_summary.get_registry", lambda *args: SimpleNamespace(get=lambda model_id: entry))
     monkeypatch.setattr("llm_client.LLMClient", lambda paths: SimpleNamespace(paths=paths, set_cancel_event=lambda event: None, chat=fake.chat))
     handler = _bare_handler(paths, journal)
     import asyncio

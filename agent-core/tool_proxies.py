@@ -15,7 +15,7 @@ PROXY_EVOLVED_TOOL_NAMES: tuple[str, ...] = (
 
 _PROXY_DESCRIPTIONS: dict[str, str] = {
     "run_command": (
-        "Run a one-shot shell command under agent root; captures stdout/stderr/exit. "
+        "Run a one-shot shell command under agent root or an execution-enabled host directory; captures stdout/stderr/exit. "
         "Call this function directly. Do not wrap it in run_evolved."
     ),
     "write_text": (
@@ -48,7 +48,7 @@ _PROXY_PARAMETERS: dict[str, dict[str, Any]] = {
             },
             "working_dir": {
                 "type": "string",
-                "description": "Working directory relative to agent root",
+                "description": "Agent-relative directory or host:<id>/subdir with explicit execution permission (foreground only)",
             },
             "timeout_sec": {
                 "type": "integer",

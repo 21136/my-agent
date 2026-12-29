@@ -8,7 +8,7 @@ import server
 from work_card_ledger import WorkCardLedger
 from work_card_presentations import WorkCardPresentations
 from linked_snapshot_view_evidence import LinkedSnapshotViewEvidence, _SnapshotEvidenceStore
-import work_record_visibility_clock as clock
+from record_flow import work_record_visibility_clock as clock
 from test_linked_snapshot_view_evidence import sample
 
 
@@ -156,8 +156,8 @@ from work_records import WorkRecordStore
 from work_card_ledger import WorkCardLedger
 from work_card_presentations import WorkCardPresentations
 from linked_snapshot_view_evidence import LinkedSnapshotViewEvidence, _SnapshotEvidenceStore
-from work_record_visibility_clock import ElapsedClockSample
-import work_record_visibility_clock as clock
+from record_flow.work_record_visibility_clock import ElapsedClockSample
+from record_flow import work_record_visibility_clock as clock
 from server import WsBridge, WsSessionHandler
 from work_records_overview_api import query_work_records_overview
 paths = AgentPaths(agent_root=root, workspace=root / "workspace", data=root / "data", evolve=root / "evolve")

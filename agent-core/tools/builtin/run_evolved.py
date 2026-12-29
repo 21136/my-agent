@@ -255,7 +255,9 @@ def run(
             summary = details.get("failure_summary")
             if isinstance(summary, str) and summary.strip():
                 message = summary.strip().splitlines()[0][:500]
-        return _fail(message, ToolErrorCode.VALIDATION_ERROR, started, tool_name=tool.name, details=details)
+        code = inner.get("code")
+        error_code = code if isinstance(code, str) and code else ToolErrorCode.VALIDATION_ERROR
+        return _fail(message, error_code, started, tool_name=tool.name, details=details)
 
     data = {"tool_name": tool.name}
     for key, value in inner.items():
@@ -393,9 +395,10 @@ def execute_evolved_tool(
         message = str(inner.get("error") or inner.get("message") or stderr.strip() or "")
         if not message:
             message = f"process exited with code {proc.returncode}"
+        inner_code = inner.get("code")
         raise _EvolvedExecutionError(
             message,
-            code=ToolErrorCode.VALIDATION_ERROR,
+            code=inner_code if isinstance(inner_code, str) and inner_code else ToolErrorCode.VALIDATION_ERROR,
             details={
                 "exit_code": proc.returncode,
                 "stderr": stderr.strip(),

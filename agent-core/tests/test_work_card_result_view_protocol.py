@@ -12,7 +12,7 @@ if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
 import server
-import work_record_visibility_clock
+from record_flow import work_record_visibility_clock
 from server import WsBridge, WsSessionHandler
 from paths import AgentPaths
 from project_cli import bind_project_session
@@ -22,7 +22,7 @@ from work_records import WorkRecordStore
 from work_card_ledger import WorkCardLedger
 from work_card_presentations import WorkCardPresentations
 from work_record_cards import build_project_work_record_cards
-from work_record_visibility_clock import ElapsedClockSample
+from record_flow.work_record_visibility_clock import ElapsedClockSample
 from work_records_overview import render_work_records_overview
 
 

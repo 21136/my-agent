@@ -17,7 +17,11 @@ export function taskView(goal: GoalStateEvent | null, ctx: TaskContext) {
       !/^[a-zA-Z0-9_-]{1,96}$/.test(goal.goal_id) || goal.pause_reason === 'abandoned' ||
       goal.status === 'idle' || goal.status === 'done') return null;
   const active = goal.status === 'active';
-  if (active && ctx.busy && goal.run_id && goal.run_id !== ctx.runId) return null;
+  // Chat streaming and tool execution share the busy flag. Only the current
+  // run can own live task controls, never a hydrated or dismissed reminder.
+  const live = ctx.busy || ctx.confirming || ctx.cancelling;
+  if (live && (!ctx.runId || goal.run_id !== ctx.runId)) return null;
+  if (active && (goal.reply_only || (live && goal.awaiting_first_action))) return null;
   const stopped = goal.status === 'stopped';
   const paused = goal.status === 'paused';
   const steps = Array.isArray(goal.checkpoint_steps) ? goal.checkpoint_steps.slice(-8).filter(s =>
@@ -25,9 +29,11 @@ export function taskView(goal: GoalStateEvent | null, ctx: TaskContext) {
   // Earlier clients kept a no-tool reply active with a stale start hint.
   const answeredBeforeRestart = paused && goal.pause_reason === 'process_restart' && !!goal.goal_text
     && ctx.hasAnsweredGoal?.(goal.goal_text, goal.goal_id);
-  if ((active || answeredBeforeRestart) && !ctx.busy && !ctx.confirming && !ctx.cancelling && !steps.length && !goal.multi_project_unverified
+  if ((active || answeredBeforeRestart) && !ctx.confirming && !ctx.cancelling && !steps.length && !goal.multi_project_unverified
       && !goal.acceptance_command && goal.budgets?.tool_turns_used === 0 && goal.next_step === '开始执行') return null;
   const uncertain = steps.some(s => s.status === 'pending' || s.status === 'uncertain');
+  // An open long-term goal alone does not mean a foreground task is pending.
+  if (active && !live && !uncertain && !goal.multi_project_unverified && !goal.acceptance_command) return null;
   const label = active ? (ctx.cancelling ? '正在停止' : ctx.confirming ? '等待确认' : ctx.busy ? '正在执行' : '待验收或继续')
     : stopped ? '已停止' : paused ? '已暂停' : '执行失败';
   const actions: Action[] = [];
@@ -75,10 +81,17 @@ export function mountTaskStrip(el: HTMLElement, context: () => TaskContext,
     try { window.localStorage.setItem(key, dismissed ? '1' : '0'); }
     catch { /* The UI still works for this mount when persistent storage is unavailable. */ }
   }
+  function compactRun() {
+    const ctx = context();
+    const view = taskView(goal, ctx);
+    return !!(view?.canStop && !ctx.confirming && !goal?.multi_project_unverified && !goal?.acceptance_command
+      && !view.steps.some(step => step.status === 'uncertain' || step.status === 'pending'));
+  }
   function paint() {
     const ctx = context();
     if (!ctx.cancelling) pausePending = false;
     const view = taskView(goal, ctx);
+    el.classList?.toggle('is-compact-run', compactRun());
     if (!view || !goal) {
       el.hidden = true;
       if (last) el.replaceChildren();
@@ -97,7 +110,8 @@ export function mountTaskStrip(el: HTMLElement, context: () => TaskContext,
     const b = goal.budgets;
     const usage = b && [b.tool_turns_used,b.tool_turns_limit,b.repair_count].every(Number.isSafeInteger)
       ? `工具轮次 ${b.tool_turns_used} / ${b.tool_turns_limit} · 返工 ${b.repair_count} 次` : '';
-    const title = escape(String(goal.goal_text || '当前任务').slice(0, 500));
+    const live = ctx.busy || ctx.confirming || ctx.cancelling;
+    const title = escape((goal.run_title?.trim() || (live ? '本轮任务' : goal.goal_text || '当前任务')).slice(0, 500));
     const html = `<div class="task-line"><button type="button" data-task="toggle" aria-expanded="${expanded}" aria-controls="task-evidence"><strong role="status">${pausePending && ctx.cancelling ? '正在暂停' : view.label}</strong><span title="${title}">${title}</span><i aria-hidden="true">${expanded ? '▴' : '▾'}</i></button>
       ${view.canStop ? button('pause', '暂停') + button('stop', '停止当前任务') : ''}${view.actions.map(a => button(a,titles[a])).join('')}${reminderAction}</div>
       <div id="task-evidence" ${expanded ? '' : 'hidden'}><small>${escape(String(view.hint || ''))} ${usage}</small>${rows ? `<ul aria-label="最近操作回执">${rows}</ul>` : ''}</div>`;
@@ -131,7 +145,9 @@ export function mountTaskStrip(el: HTMLElement, context: () => TaskContext,
     send(`/goal ${key}:${goal.goal_id}`, ctx.sessionId, titles[key]);
     paint();
   });
-  return { paint, isPaused: () => goal?.status === 'paused' && goal.pause_reason === 'user_pause',
+  return { paint, compactRun, pauseCurrent() {
+    if (goal && compactRun()) { pausePending = true; stop(goal.goal_id); paint(); }
+  }, isPaused: () => goal?.status === 'paused' && goal.pause_reason === 'user_pause',
     hasDismissedReminder: () => Boolean(reminderDismissed && taskView(goal, context())?.canDismissReminder),
     restoreReminder() {
       if (!reminderKey) return;

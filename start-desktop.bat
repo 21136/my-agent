@@ -57,7 +57,7 @@ REM Set MY_AGENT_SKIP_PREVIEW_DEV=1 to skip 5174.
 if exist "%~dp0.worktrees\sandbox\desktop\package.json" (
     echo [my-agent] 5173 stable desktop ^| 5174 sandbox preview ^(.worktrees/sandbox^)
 ) else if not defined MY_AGENT_SKIP_PREVIEW_DEV (
-    echo [my-agent] 5173 stable ^| 5174 preview ^(no sandbox — run init-sandbox.bat for isolated experiments^)
+    echo [my-agent] 5173 stable ^| 5174 preview ^(no sandbox — run scripts/init-sandbox.bat for isolated experiments^)
 ) else (
     echo [my-agent] Dev: main 5173 only ^(preview lane skipped^)
 )

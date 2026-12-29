@@ -20,7 +20,8 @@
     "test:sandbox-adopt": "node --test tests/sandbox-adopt.test.ts tests/shell-dev-adoption.test.ts tests/shell-dev-panel.test.ts",
     "test:fixed-control": "node --test tests/launcher/integrity.test.mjs tests/launcher/lifecycle.test.mjs tests/launcher/preparation.test.mjs tests/launcher/python-bootstrap.test.mjs tests/fixed-host-context.test.ts tests/launcher-adoption.test.ts",
     "fixed-control:prepare": "node ./scripts/prepare-fixed-control.mjs --prepare",
-    "fixed-control:build": "node ./scripts/fixed-control-build.mjs --build"
+    "fixed-control:build": "node ./scripts/fixed-control-build.mjs --build",
+    "setup:plots": "node scripts/install-plot-runtime.mjs"
   },
   "devDependencies": {
     "electron": "^45.0.0",
@@ -34,9 +35,15 @@
     "vite-plugin-electron-renderer": "^0.14.6"
   },
   "dependencies": {
+    "@babel/standalone": "7.28.4",
+    "dompurify": "3.4.14",
     "highlight.js": "^11.11.1",
     "marked": "^18.0.6",
     "marked-highlight": "^2.2.4",
-    "mermaid": "^11.10.1"
+    "mermaid": "^11.10.1",
+    "pyodide": "0.27.7",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "vue": "3.5.22"
   }
 }

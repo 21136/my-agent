@@ -232,8 +232,8 @@ def test_linked_snapshot_view_evidence_collapses_completed_capture_only_after_30
     from datetime import datetime, timedelta, timezone
     from work_card_presentations import WorkCardPresentations
     from linked_snapshot_view_evidence import LinkedSnapshotViewEvidence
-    import work_record_visibility_clock as clock
-    from work_record_visibility_clock import ElapsedClockSample
+    from record_flow import work_record_visibility_clock as clock
+    from record_flow.work_record_visibility_clock import ElapsedClockSample
 
     parent, store, _bindings, _rows, _sources, _events, _bridge, _repl = _confirmed_project_copies(
         tmp_path, terminal_source=True,
@@ -271,8 +271,8 @@ def test_overview_cursor_survives_monotonic_checkpoint_but_expires_on_maturity(t
     from datetime import datetime, timedelta, timezone
     from work_card_presentations import WorkCardPresentations
     from linked_snapshot_view_evidence import LinkedSnapshotViewEvidence
-    import work_record_visibility_clock as clock
-    from work_record_visibility_clock import ElapsedClockSample
+    from record_flow import work_record_visibility_clock as clock
+    from record_flow.work_record_visibility_clock import ElapsedClockSample
 
     parent, store, _bindings, _rows, _sources, _events, _bridge, _repl = _confirmed_project_copies(
         tmp_path, terminal_source=True,
@@ -319,8 +319,8 @@ def test_explicit_view_action_changes_overview_fingerprint_and_expires_old_curso
     from datetime import datetime, timezone
     from work_card_presentations import WorkCardPresentations
     from linked_snapshot_view_evidence import LinkedSnapshotViewEvidence
-    import work_record_visibility_clock as clock
-    from work_record_visibility_clock import ElapsedClockSample
+    from record_flow import work_record_visibility_clock as clock
+    from record_flow.work_record_visibility_clock import ElapsedClockSample
 
     parent, store, _bindings, _rows, _sources, _events, _bridge, _repl = _confirmed_project_copies(
         tmp_path, terminal_source=True,
@@ -353,8 +353,8 @@ def test_linked_snapshot_captured_active_or_unviewed_never_collapses_after_30_mi
     from datetime import datetime, timedelta, timezone
     from work_card_presentations import WorkCardPresentations
     from linked_snapshot_view_evidence import LinkedSnapshotViewEvidence
-    import work_record_visibility_clock as clock
-    from work_record_visibility_clock import ElapsedClockSample
+    from record_flow import work_record_visibility_clock as clock
+    from record_flow.work_record_visibility_clock import ElapsedClockSample
 
     parent, store, _bindings, _rows, _sources, _events, _bridge, _repl = _confirmed_project_copies(tmp_path)
     ledger = WorkCardLedger(parent, store)
@@ -385,8 +385,8 @@ def test_latest_completed_viewed_snapshot_is_not_pinned_by_superseded_nontermina
     from datetime import datetime, timedelta, timezone
     from linked_snapshot_view_evidence import LinkedSnapshotViewEvidence
     from work_card_presentations import WorkCardPresentations
-    import work_record_visibility_clock as clock
-    from work_record_visibility_clock import ElapsedClockSample
+    from record_flow import work_record_visibility_clock as clock
+    from record_flow.work_record_visibility_clock import ElapsedClockSample
 
     parent, store, bindings, rows, sources, _events, _bridge, _repl = _confirmed_project_copies(tmp_path)
     source_a = _reader_for(sources["project-a"].store)
@@ -449,8 +449,8 @@ def test_linked_snapshot_clock_anomaly_and_legacy_ack_keep_attention_unknown(tmp
     from datetime import datetime, timedelta, timezone
     from work_card_presentations import WorkCardPresentations
     from linked_snapshot_view_evidence import LinkedSnapshotViewEvidence
-    import work_record_visibility_clock as clock
-    from work_record_visibility_clock import ElapsedClockSample
+    from record_flow import work_record_visibility_clock as clock
+    from record_flow.work_record_visibility_clock import ElapsedClockSample
 
     parent, store, _bindings, _rows, _sources, _events, _bridge, _repl = _confirmed_project_copies(
         tmp_path, terminal_source=True,

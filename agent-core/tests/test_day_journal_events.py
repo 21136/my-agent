@@ -13,7 +13,7 @@ if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
 from day_journal import DayJournal, JournalConflict
-from day_journal_events import record_dialogue_segment, record_project_boundary
+from day_journal.day_journal_events import record_dialogue_segment, record_project_boundary
 from paths import AgentPaths
 from session import Session, SessionMeta
 
@@ -188,7 +188,7 @@ def test_untrusted_ids_rejected_before_session_path_or_meta_read(tmp_path, field
         event_id = value
     else:
         event_id = "boundary-valid"
-    import day_journal_events
+    import day_journal.day_journal_events as day_journal_events
     def unexpected_meta_read(*_args, **_kwargs):
         raise AssertionError("meta.json must not be read before identity validation")
     monkeypatch.setattr(day_journal_events, "_read_meta", unexpected_meta_read)
@@ -207,7 +207,7 @@ def test_symlinked_sessions_root_is_rejected_before_meta_read(tmp_path, monkeypa
         sessions_root.symlink_to(moved_root, target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("symlink creation is unavailable")
-    import day_journal_events
+    import day_journal.day_journal_events as day_journal_events
     monkeypatch.setattr(day_journal_events, "_read_meta", lambda *_a, **_k: pytest.fail("meta read through linked root"))
     with pytest.raises(ValueError, match="sessions root"):
         record_project_boundary(session, occurred_at=datetime.now(timezone.utc), event_id="boundary-valid", journal=DayJournal(tmp_path / "journal"))
@@ -222,7 +222,7 @@ def test_symlinked_session_directory_is_rejected_before_meta_read(tmp_path, monk
         pytest.skip("symlinks unavailable")
     session.conversation_id = "session-linked"
     session.session_dir = link
-    import day_journal_events
+    import day_journal.day_journal_events as day_journal_events
     monkeypatch.setattr(day_journal_events, "_read_meta", lambda *_a, **_k: pytest.fail("meta read through linked session"))
     with pytest.raises(ValueError, match="session directory"):
         record_project_boundary(session, occurred_at=datetime.now(timezone.utc), event_id="boundary-valid", journal=DayJournal(tmp_path / "journal"))
@@ -239,7 +239,7 @@ def test_symlinked_meta_is_rejected_before_metadata_parser(tmp_path, monkeypatch
         meta.symlink_to(target)
     except (OSError, NotImplementedError):
         pytest.skip("symlink creation is unavailable")
-    import day_journal_events
+    import day_journal.day_journal_events as day_journal_events
     monkeypatch.setattr(day_journal_events, "_read_meta", lambda *_a, **_k: pytest.fail("meta parser called on linked file"))
     with pytest.raises(ValueError, match="metadata"):
         record_project_boundary(session, occurred_at=datetime.now(timezone.utc), event_id="boundary-valid", journal=DayJournal(tmp_path / "journal"))

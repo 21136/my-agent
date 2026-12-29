@@ -27,16 +27,19 @@ test("chat appearance defaults to original wallpaper, 93% bubbles, and local blu
   assert.match(html, /data-chat-wallpaper-value>100%/);
   assert.match(html, /data-chat-local-blur checked/);
   assert.match(html, /data-chat-bubble-opacity[^>]*value="0\.93"/);
+  assert.match(html, /data-chat-dynamic-wallpaper(?![^>]* checked)/);
+  assert.match(html, /昼夜 1080p 动态壁纸/);
+  assert.match(html, /细节更清晰的静态原画/);
 });
 
 test("chat appearance clamps persisted values and writes the three CSS variables", () => {
   stored.set("chat_appearance_v1", JSON.stringify({ wallpaperVeil: 9, bubbleOpacity: 0.2, localBlur: false }));
-  assert.deepEqual(appearance.readChatAppearance(), { wallpaperVeil: 0.6, bubbleOpacity: 0.8, localBlur: false, starFx: "medium" });
+  assert.deepEqual(appearance.readChatAppearance(), { wallpaperVeil: 0.6, bubbleOpacity: 0.8, localBlur: false, starFx: "medium", dynamicWallpaper: false });
   const target = shell();
   const result = appearance.writeChatAppearance(target, { wallpaperVeil: -1, bubbleOpacity: 2, localBlur: true });
-  assert.deepEqual(result, { wallpaperVeil: 0, bubbleOpacity: 1, localBlur: true, starFx: "medium" });
+  assert.deepEqual(result, { wallpaperVeil: 0, bubbleOpacity: 1, localBlur: true, starFx: "medium", dynamicWallpaper: false });
   assert.deepEqual([...target.style.values], [["--chat-wallpaper-veil", "0"], ["--chat-bubble-opacity", "1"], ["--chat-bubble-blur", "10px"]]);
-  assert.deepEqual(JSON.parse(stored.get("chat_appearance_v1")!), result);
+  assert.deepEqual(JSON.parse(stored.get("chat_appearance_v1")!), { ...result, wallpaperOptInVersion: 1 });
 });
 
 
@@ -46,7 +49,10 @@ test("star-fantasy effect has four persisted levels, defaults to medium, and syn
   const priorInput = Object.getOwnPropertyDescriptor(globalThis, "HTMLInputElement");
   const root = { dataset: {} as Record<string, string> };
   Object.defineProperty(globalThis, "document", { configurable: true, value: { documentElement: root } });
-  class FakeInput {}
+  class FakeInput {
+    checked = false;
+    matches(selector: string) { return selector === "[data-chat-dynamic-wallpaper]"; }
+  }
   class FakeSelect {
     value = "";
     matches(selector: string) { return selector === "[data-chat-star-fx]"; }
@@ -56,7 +62,7 @@ test("star-fantasy effect has four persisted levels, defaults to medium, and syn
   try {
     assert.equal(appearance.readChatAppearance().starFx, "medium");
     const markup = appearance.renderChatAppearanceControls();
-    for (const [value, label] of [["off", "关闭"], ["low", "低"], ["medium", "中"], ["high", "高"]]) {
+    for (const [value, label] of [["off", "简约（关闭特效）"], ["low", "灵动"], ["medium", "华丽"], ["high", "沉浸"]]) {
       assert.match(markup, new RegExp(`<option value="${value}"[^>]*>${label}</option>`));
     }
     const listeners = new Map<string, (event: Event) => void>();
@@ -64,12 +70,24 @@ test("star-fantasy effect has four persisted levels, defaults to medium, and syn
     const settings = {
       addEventListener: (type: string, fn: (event: Event) => void) => listeners.set(type, fn),
       removeEventListener: () => {},
-      querySelectorAll: (selector: string) => selector === "[data-chat-star-fx]" ? [select] : [],
+      querySelectorAll: (selector: string) => selector === "[data-chat-star-fx]" ? [select] : selector === "[data-chat-dynamic-wallpaper]" ? [dynamicWallpaper] : [],
     } as unknown as HTMLElement;
+    const dynamicWallpaper = new FakeInput();
     const rootEl = shell();
     const dispose = appearance.bindChatAppearance(rootEl, settings);
     assert.equal(select.value, "medium");
     assert.equal(root.dataset.starFx, "medium");
+    assert.equal(root.dataset.lakeVideo, "off");
+    assert.equal(dynamicWallpaper.checked, false);
+    dynamicWallpaper.checked = false;
+    listeners.get("change")!({ target: dynamicWallpaper } as unknown as Event);
+    assert.equal(root.dataset.lakeVideo, "off");
+    assert.equal(JSON.parse(stored.get("chat_appearance_v1")!).dynamicWallpaper, false);
+    dynamicWallpaper.checked = true;
+    listeners.get("change")!({ target: dynamicWallpaper } as unknown as Event);
+    assert.equal(root.dataset.lakeVideo, "on");
+    assert.equal(appearance.readChatAppearance().dynamicWallpaper, true);
+    assert.equal(JSON.parse(stored.get("chat_appearance_v1")!).wallpaperOptInVersion, 1);
     select.value = "high";
     listeners.get("change")!({ target: select } as unknown as Event);
     assert.equal(root.dataset.starFx, "high");
@@ -93,4 +111,14 @@ test("star-fantasy effect normalizes unknown persisted values to medium", () => 
   assert.equal(appearance.normalizeChatAppearance({ starFx: "extreme" }).starFx, "medium");
   stored.set("chat_appearance_v1", JSON.stringify({ starFx: "off" }));
   assert.equal(appearance.readChatAppearance().starFx, "off");
+});
+
+
+test("dynamic wallpaper defaults off and requires explicit opt-in for legacy saved settings", () => {
+  assert.equal(appearance.normalizeChatAppearance({ starFx: "low", dynamicWallpaper: false }).dynamicWallpaper, false);
+  assert.equal(appearance.normalizeChatAppearance({ starFx: "off" }).dynamicWallpaper, false);
+  stored.set("chat_appearance_v1", JSON.stringify({ starFx: "low", dynamicWallpaper: true }));
+  assert.equal(appearance.readChatAppearance().dynamicWallpaper, false);
+  stored.set("chat_appearance_v1", JSON.stringify({ starFx: "low", dynamicWallpaper: true, wallpaperOptInVersion: 1 }));
+  assert.equal(appearance.readChatAppearance().dynamicWallpaper, true);
 });

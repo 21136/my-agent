@@ -13,20 +13,25 @@ class FakeButton {
 }
 
 
-test("双车道菜单提供默认隐藏的自动改造入口", () => {
+test("进化空间把自动改造作为首要入口并标明实验、预览、合入边界", () => {
   const html = renderShellDevPanel("", "");
   assert.match(html, /data-self-evolution-auto-launch/);
   assert.match(html, /启动自动改造/);
-  assert.match(html, /data-self-evolution-auto-launch[^>]*hidden/);
+  assert.match(html, /shell-dev-auto-entry[\s\S]*data-self-evolution-auto-launch/);
+  assert.doesNotMatch(html.match(/<button[^>]*data-self-evolution-auto-launch[^>]*>/)?.[0] || "", /\shidden(?:\s|>)/);
+  assert.match(html, /data-self-evolution-auto-launch[\s\S]*data-shell-dev-sandbox-session/);
+  assert.match(html, /实验会话[\s\S]*只查看运行效果，不代表合入[\s\S]*按检查与确认流程集成源码/);
+  assert.match(html, /预览（仅运行效果，不等于源码合入）/);
 });
 
-test("自动改造入口在没有桥接能力时保持隐藏且不可用", async () => {
+test("没有桥接时保留可见的禁用入口并解释原因", async () => {
   const { bindSelfEvolutionAutoLaunch } = await import("../src/shells/unified/shell-dev-panel.ts");
   const button = new FakeButton();
   const feedback: Array<[string, string]> = [];
   await bindSelfEvolutionAutoLaunch(button as never, undefined, (message, tone) => feedback.push([message, tone]));
-  assert.equal(button.hidden, true);
+  assert.equal(button.hidden, false);
   assert.equal(button.disabled, true);
+  assert.match(button.textContent, /不可用/);
   assert.equal(feedback.length, 0);
 });
 
@@ -71,13 +76,16 @@ test("自动改造失败展示中文错误，preload 使用约定 IPC channel", 
 });
 
 
-test("显式不可用时入口仍隐藏", async () => {
+test("真实环境检查拒绝时保留入口并说明安全条件", async () => {
   const { bindSelfEvolutionAutoLaunch } = await import("../src/shells/unified/shell-dev-panel.ts");
   const button = new FakeButton();
   const api = { launchSelfEvolutionAutoAvailable: async () => false, launchSelfEvolutionAuto: async () => ({ ok: true as const, reused: false }) };
-  await bindSelfEvolutionAutoLaunch(button as never, api, () => assert.fail("不可用时不应触发反馈"));
-  assert.equal(button.hidden, true);
+  const status = new FakeStatus();
+  await bindSelfEvolutionAutoLaunch(button as never, api, () => assert.fail("不可用时不应触发反馈"), status as never);
+  assert.equal(button.hidden, false);
   assert.equal(button.disabled, true);
+  assert.match(status.textContent, /可信的 Windows 未打包稳定开发主窗口/);
+  assert.match(button.textContent, /不可用/);
 });
 
 class FakeStatus {
@@ -136,4 +144,27 @@ test("启动自动改造失败写入专属行内 aria 状态", async () => {
   assert.equal(status.textContent, "启动条件未满足");
   assert.equal(status.dataset.tone, "error");
   assert.equal(button.disabled, false);
+});
+
+
+test("evolution user entrance CSS styles only its scoped CTA and lane legend", () => {
+  const css = readFileSync(new URL("../src/shells/unified/dream-evolution.css", import.meta.url), "utf8");
+  assert.match(css, /\.shell-dev-evolution-space \.shell-dev-auto-entry/);
+  assert.match(css, /\.shell-dev-auto-launch:disabled/);
+  assert.match(css, /data-tone=\"unavailable\"/);
+  assert.match(css, /@media \(max-width:760px\)/);
+  assert.match(css, /prefers-reduced-motion:reduce/);
+  assert.match(css, /html\[data-theme=\"dark\"\] \.shell-dev-evolution-space \.shell-dev-auto-entry/);
+});
+
+test("启动授权状态读取失败时入口禁用并给出安全说明", async () => {
+  const { bindSelfEvolutionAutoLaunch } = await import("../src/shells/unified/shell-dev-panel.ts");
+  const button = new FakeButton();
+  const status = new FakeStatus();
+  const api = { launchSelfEvolutionAutoAvailable: async () => { throw new Error("ipc unavailable"); }, launchSelfEvolutionAuto: async () => ({ ok: true as const, reused: false }) };
+  await bindSelfEvolutionAutoLaunch(button as never, api, () => {}, status as never);
+  assert.equal(button.hidden, false);
+  assert.equal(button.disabled, true);
+  assert.match(status.textContent, /无法读取桌面启动授权状态/);
+  assert.match(button.textContent, /无法核实启动条件/);
 });

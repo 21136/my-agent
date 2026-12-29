@@ -16,7 +16,7 @@ _CORE = Path(__file__).resolve().parents[1]
 if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
-from day_journal_summary import DayJournalSummaryService, SummaryError
+from day_journal.day_journal_summary import DayJournalSummaryService, SummaryError
 from llm_client import LLMClient, load_config
 from llm_models import get_registry
 from paths import AgentPaths
@@ -154,7 +154,7 @@ def test_live_day_journal_summary_real_single_session_end_to_end(tmp_path):
     import asyncio
 
     from day_journal import DayJournal
-    from day_journal_summary import DayJournalSummaryService
+    from day_journal.day_journal_summary import DayJournalSummaryService
     from server import WsSessionHandler
     test_dir = str(Path(__file__).resolve().parent)
     if test_dir not in sys.path:

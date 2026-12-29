@@ -20,14 +20,14 @@ from llm_models import ModelRegistry
 from paths import AgentPaths
 from project_mode import create_project
 from project_worker_host import ProjectWorkerHost, ProjectWorkerHostRequest
-from project_worker_work_record_settlement import (
+from project_workers.project_worker_work_record_settlement import (
     ProjectWorkerWorkRecordBinding,
     _requirement_matches_bound_scope,
     settle_project_worker_work_record,
 )
 from server import WsBridge
 from session import create_new
-from work_record_settlement import BoundExecution
+from record_flow.work_record_settlement import BoundExecution
 from work_records import WorkRecordStore
 from tests.isolation_helpers import temporary_agent_paths
 

@@ -42,7 +42,7 @@
 
 ```powershell
 Set-Location 'F:\my-agent-main\.worktrees\sandbox'
-.\start-self-evolution-auto.ps1 -Initialize -ModelId 0x567-flash
+.\scripts\start-self-evolution-auto.ps1 -Initialize -ModelId 0x567-flash
 ```
 
 默认档案仅允许改 `execution_lifecycle.py` 并验证对应测试，适合先体验。其他模块请调整策略的源码与测试列表。若需从零准备镜像或自定义档案，可手动执行下面步骤（不要在已经初始化后再次 clone）：
@@ -84,7 +84,7 @@ if (Test-Path -LiteralPath $policy) { throw '已存在启动策略：请直接�
 
 ```powershell
 Set-Location 'F:\my-agent-main\.worktrees\sandbox'
-.\start-self-evolution-auto.ps1
+.\scripts\start-self-evolution-auto.ps1
 ```
 
 策略文件会被保留；以后只运行这个启动器。它为本次启动随机生成连接令牌并使用独立的本地端口；端口占用时改用参数 `-Port 5176`，不要连到稳定实例。关闭自动模式时改用普通启动入口。不设置系统环境变量。

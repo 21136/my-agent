@@ -25,7 +25,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Callable, Mapping, Sequence
 
-from self_evolution_attribution import Baseline, AttributionError, capture_baseline, check_changes
+from self_evolution_support.self_evolution_attribution import Baseline, AttributionError, capture_baseline, check_changes
 from self_evolution_candidate_tools import build_self_evolution_candidate_tools
 from self_evolution_store import (EventPage, EvolutionStore, StartRequestClaim, StoreConflict,
                                   StoreError, StoreOwnershipError)
@@ -34,7 +34,7 @@ from self_evolution_types import (CandidateBinding, CancelReceipt, EvolutionEven
 from self_evolution_worker import (DEFAULT_MAX_REQUESTS, MAX_REQUESTS, ConfirmedToolClient, HostTool,
                                    SelfEvolutionWorkerContext, SelfEvolutionWorkerResult,
                                    run_self_evolution_worker)
-from self_evolution_guidance import GuidanceInbox
+from self_evolution_support.self_evolution_guidance import GuidanceInbox
 from self_evolution_verification import VerificationResult, VerificationRunner, WorkspaceBinding
 from self_evolution_workspace import SelfEvolutionWorkspace, WorkspaceError
 from self_evolution_materializer import SafeSnapshotMaterializer

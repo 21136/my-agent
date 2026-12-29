@@ -5,7 +5,7 @@ import json
 
 from incident_repair import IncidentStore
 from paths import AgentPaths
-from self_evolution_incident_proposals import (
+from self_evolution_support.self_evolution_incident_proposals import (
     aggregate_incidents,
     generate_incident_proposals,
 )
@@ -79,7 +79,7 @@ def test_single_incident_does_not_create_proposal(tmp_path):
 
 
 def test_tool_failure_filter_and_pending_dedup(tmp_path):
-    from self_evolution_incident_proposals import record_failure
+    from self_evolution_support.self_evolution_incident_proposals import record_failure
 
     (tmp_path / "evolve").mkdir(parents=True)
     (tmp_path / "evolve/_index.core.toml").write_text(
@@ -95,7 +95,7 @@ def test_tool_failure_filter_and_pending_dedup(tmp_path):
         rows = record_failure(paths, "run_evolved", "verification_failed", "a")
         assert rows[0].status == status
     assert len(list((paths.evolve / "proposals").glob("*.md"))) == 1
-    from self_evolution_incident_proposals import experiment_request
+    from self_evolution_support.self_evolution_incident_proposals import experiment_request
 
     assert experiment_request(paths, "查看提案 " + rows[0].proposal_id) is None
     task = experiment_request(paths, "实验区处理提案 " + rows[0].proposal_id)
@@ -114,7 +114,7 @@ def _paths_with_workflow(tmp_path):
 
 
 def test_additional_fixed_signal_pairs_create_safe_experiment_targets(tmp_path):
-    from self_evolution_incident_proposals import experiment_request, record_failure
+    from self_evolution_support.self_evolution_incident_proposals import experiment_request, record_failure
 
     paths = _paths_with_workflow(tmp_path)
     pairs = (
@@ -146,7 +146,7 @@ def test_additional_fixed_signal_pairs_create_safe_experiment_targets(tmp_path):
 def test_failure_counts_use_only_the_rolling_30_day_window(tmp_path):
     from datetime import timedelta
     import hashlib
-    from self_evolution_incident_proposals import record_failure
+    from self_evolution_support.self_evolution_incident_proposals import record_failure
 
     paths = _paths_with_workflow(tmp_path)
     tool, code = "run_evolved", "verification_failed"
@@ -166,7 +166,7 @@ def test_failure_counts_use_only_the_rolling_30_day_window(tmp_path):
 def test_rejected_and_accepted_incident_proposals_are_not_recreated(tmp_path):
 
     from evolve import accept_proposal, reject_proposal
-    from self_evolution_incident_proposals import record_failure
+    from self_evolution_support.self_evolution_incident_proposals import record_failure
 
     for disposition in ("rejected", "accepted"):
         case = tmp_path / disposition

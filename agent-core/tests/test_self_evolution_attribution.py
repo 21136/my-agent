@@ -13,7 +13,7 @@ _AGENT_CORE = Path(__file__).resolve().parents[1]
 if str(_AGENT_CORE) not in sys.path:
     sys.path.insert(0, str(_AGENT_CORE))
 
-from self_evolution_attribution import (  # noqa: E402
+from self_evolution_support.self_evolution_attribution import (  # noqa: E402
     AttributionError,
     capture_baseline,
     check_changes,
@@ -172,7 +172,7 @@ class AttributionTests(unittest.TestCase):
 
     def test_non_windows_path_reader_fails_closed_without_opening_files(self) -> None:
         from unittest import mock
-        import self_evolution_attribution as attribution
+        from self_evolution_support import self_evolution_attribution as attribution
         root = self.sandbox
         with mock.patch.object(attribution.os, "name", "posix"), \
              mock.patch.object(attribution.os, "open", side_effect=AssertionError("must not open")):
@@ -194,7 +194,7 @@ class AttributionTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows handle traversal")
     def test_windows_attribution_does_not_open_candidate_by_absolute_path(self) -> None:
         from unittest import mock
-        import self_evolution_attribution as attribution
+        from self_evolution_support import self_evolution_attribution as attribution
         rel = self.paths[0]
         self.put(self.stable, rel, b"same")
         self.put(self.sandbox, rel, b"same")
@@ -252,7 +252,7 @@ class AttributionTests(unittest.TestCase):
                     yield handle
 
         # Exercise only sandbox; stable is captured without intervention first.
-        import self_evolution_attribution as attribution
+        from self_evolution_support import self_evolution_attribution as attribution
         _, identity = attribution._root(self.sandbox)
         with mock.patch.object(manifest, "_windows_open_relative", controlled_open):
             state = attribution._read_state(self.sandbox, rel, [0], identity)

@@ -18,12 +18,12 @@ from typing import Any
 from session import Session
 from work_card_ledger import WorkCardLedger
 from work_card_presentations import WorkCardPresentations
-from work_record_visibility_projection import (
+from record_flow.work_record_visibility_projection import (
     _WAIT_NS, _WALL_SKEW_NS, _advance_evidence, _wall_ns,
     _current_results,
     _snapshot_matches,
 )
-import work_record_visibility_clock
+from record_flow import work_record_visibility_clock
 from work_records import WorkRecordCorrupt, WorkRecordError, WorkRecordScopeError, WorkRecordStore, _file_lock
 from work_records_overview import _make_groups, _overview_items, _trusted_worker_batch_projects
 

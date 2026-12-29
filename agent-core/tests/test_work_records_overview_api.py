@@ -13,7 +13,7 @@ _CORE = Path(__file__).resolve().parents[1]
 if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
-import work_record_visibility_clock as clock_module
+from record_flow import work_record_visibility_clock as clock_module
 from paths import AgentPaths
 from agent import Agent
 from session import Session, SessionMeta

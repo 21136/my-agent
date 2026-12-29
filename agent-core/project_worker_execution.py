@@ -26,7 +26,7 @@ import time
 from tools.executor import ToolExecutor
 from tool_proxies import rewrite_proxy_tool_call
 from tools.schema import ToolResult
-from project_worker_read import ProjectReadError, ProjectReadTransientError, ProjectTextReader
+from project_workers.project_worker_read import ProjectReadError, ProjectReadTransientError, ProjectTextReader
 
 T = TypeVar("T")
 WorkerKind = Literal["project", "independent"]

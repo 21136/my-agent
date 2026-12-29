@@ -158,3 +158,33 @@ def test_learning_batch_opt_in_and_semantic_topics(monkeypatch):
         assert '草稿' in recall(s,'断电') and not recall(s,'你好')
         assert not change(paths,3,'auto',enabled=False)['autoLearn']
         assert ml._merge(paths,3,[],[],[],threading.Event()) is None
+
+
+def test_codex_pending_review_provenance_and_forget():
+    from personal_memory import import_codex_candidates
+    with temporary_agent_paths() as paths:
+        s = create_new(paths)
+        entries = [('impression', '可能偏爱实践反馈', '印象 实践'), ('project', '在做月光绘本', '绘本 月光')]
+        assert import_codex_candidates(paths, entries + entries) == 2
+        assert not recall(s, '你对我的印象')
+        view = dispatch(paths, {'type':'user-memory.list'})
+        a, b = view['items']
+        assert a['status'] == b['status'] == 'pending' and 'Codex' in a['source']
+        change(paths, 1, 'accept', id=a['id'])
+        change(paths, 2, 'reject', id=b['id'])
+        text = recall(s, '对我的印象')
+        assert '推断' in text and '非亲历' in text and '实践反馈' in text and '月光绘本' not in text
+        assert '实践反馈' not in recall(s, '晚安')
+        change(paths, 3, 'forget', id=a['id'])
+        assert import_codex_candidates(paths, entries) == 0
+        assert not recall(s, '你对我的印象')
+
+
+def test_codex_batch_is_atomic():
+    from personal_memory import import_codex_candidates
+    with temporary_agent_paths() as paths:
+        with pytest.raises(ValueError):
+            import_codex_candidates(paths, [('core','常用电脑','环境'),('project','包含密码','示例')])
+        with pytest.raises(ValueError):
+            import_codex_candidates(paths, [('project', f'绘本第{i}册','绘本') for i in range(21)])
+        assert not dispatch(paths, {'type':'user-memory.list'})['items']

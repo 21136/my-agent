@@ -596,9 +596,10 @@ export function renderIntimatePresenceStageHtml(projectId = "", totalMessages = 
     </div>
 
     <div class="unified-presence-prompts">
-      <button type="button" class="unified-presence-chip" data-quick-prompt="去看看我刚改的代码，帮我把把关">👀 看看我刚改的代码</button>
-      <button type="button" class="unified-presence-chip" data-quick-prompt="帮我跑一遍相关测试，看看稳不稳">🧪 跑把测试验验成色</button>
-      <button type="button" class="unified-presence-chip" data-quick-prompt="今天不写代码，纯粹陪我聊聊天解解闷">🌙 不写代码，纯聊会儿天</button>
+      <button type="button" class="unified-presence-chip" data-home-action="recent">↶　继续上次对话</button>
+      <button type="button" class="unified-presence-chip" data-home-action="create">＋　开始新项目</button>
+      <button type="button" class="unified-presence-chip" data-quick-prompt="帮我整理文件。先确认目录，列出整理方案，暂时不要移动或删除文件。">▤　整理文件</button>
+      <button type="button" class="unified-presence-chip" data-quick-prompt="今天想和你随便聊聊。">✦　随便聊聊</button>
     </div>
   </div>`;
 }

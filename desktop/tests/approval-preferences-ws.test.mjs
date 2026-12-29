@@ -66,6 +66,18 @@ test("approval preference state and done events are forwarded only with valid co
 });
 
 
+test("user memory WS validation accepts impression and project kinds and rejects unknown kinds", async () => {
+  const Client = loadClient(Socket), client = new Client("127.0.0.1", 8765), received = [];
+  await client.connect(); client.onEvent(event => received.push(event));
+  const base = { type: "user-memory.state", revision: 3, autoLearn: false, autoReview: false };
+  const item = (kind, id) => ({ id, kind, text: "示例记忆内容", status: "pending", date: "2026-12-27", source: "来自 Codex · 印象推断" });
+  client.ws.emit("message", { data: JSON.stringify({ ...base, items: [item("impression", "impression-1"), item("project", "project-1")] }) });
+  client.ws.emit("message", { data: JSON.stringify({ ...base, items: [item("unexpected", "bad")] }) });
+  assert.equal(received.filter(event => event.type === "user-memory.state").length, 1);
+  assert.deepEqual(received.find(event => event.type === "user-memory.state").items.map(row => row.kind), ["impression", "project"]);
+  client.destroy();
+});
+
 test("WebSocket lifecycle reports initial connection readiness and disconnect to mounted listeners", async () => {
   const Client = loadClient(Socket), client = new Client("127.0.0.1", 8765), received = [];
   client.onEvent(event => received.push(event.type));

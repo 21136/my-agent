@@ -16,7 +16,7 @@ if str(_CORE) not in sys.path:
 
 from paths import AgentPaths
 from session import Session, SessionMeta
-from work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
+from record_flow.work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
 from work_records import WorkRecordStore
 from work_record_cards import (
     build_independent_work_record_card,

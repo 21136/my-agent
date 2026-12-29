@@ -195,7 +195,7 @@ export function buildEvolutionControlPrepHint(sandboxRoot) {
   const desktop = path.join(sandboxRoot, "desktop");
   return [
     "H1 freeze requires artifacts/evolution-control-build/control-release.js under the evolution sandbox.",
-    `Use the sandbox worktree (.worktrees/sandbox) after init-sandbox.bat, or set MY_AGENT_EVOLUTION_SANDBOX_ROOT.`,
+    `Use the sandbox worktree (.worktrees/sandbox) after scripts/init-sandbox.bat, or set MY_AGENT_EVOLUTION_SANDBOX_ROOT.`,
     `Prebuild: cd ${desktop} && set EVOLUTION_TEST_ROOT=${prepRoot} && node scripts/build-evolution-control.mjs`,
     "The runner can auto-build when the prep run marker exists; tray reopen remains manual.",
   ].join(" ");

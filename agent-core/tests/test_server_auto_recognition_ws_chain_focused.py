@@ -90,7 +90,7 @@ def test_synthetic_ws_authorized_message_classifies_and_confirms(tmp_path, monke
 
 
 def harness(tmp_path, monkeypatch, provider):
-    from work_record_recognition_queue import RecognitionQueue
+    from record_flow.work_record_recognition_queue import RecognitionQueue
     paths, session, repl, _, _ = make_fixture(tmp_path, False)
     held = {}
     monkeypatch.setattr(server, 'resume_desktop_or_create', lambda _: session)

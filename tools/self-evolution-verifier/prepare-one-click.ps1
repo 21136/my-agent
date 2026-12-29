@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [string] $StableRoot
+    [string] $StableRoot,
+    [switch] $SourceDraftOnly
 )
 
 Set-StrictMode -Version 2.0
@@ -275,11 +276,23 @@ function Invoke-OneClickProvisioning([string] $StableRoot) {
     try { $top = Invoke-NativeChecked $git @('rev-parse','--show-toplevel') $paths.StableRoot }
     catch { throw '稳定目录不是 Git 仓库，无法准备独立 sandbox。' }
     if ((ConvertTo-NormalPath $top) -ine $paths.StableRoot) { throw '稳定目录不是 Git 仓库的根目录。' }
-    $docker = Get-RequiredCommand 'docker'
-    Initialize-OneClickSandbox $paths $git
+    if (!$SourceDraftOnly) {
+        $docker = Get-RequiredCommand 'docker'
+        Initialize-OneClickSandbox $paths $git
+    }
     Assert-RequiredRepositoryFiles $paths
     Assert-NoReparsePath $paths.PolicyPath
     Assert-SandboxBranchAndPython $paths $git
+    if ($SourceDraftOnly) {
+        # Never create a policy, build an image, or authorize verification in draft mode.
+        if (!(Test-Path -LiteralPath $paths.PolicyPath -PathType Leaf)) { throw '源码副本模式需要先完成一次完整环境初始化。' }
+        Assert-IndependentTarget $git $paths.TargetRoot $paths.StableRoot
+        $content = [IO.File]::ReadAllText($paths.PolicyPath, [Text.Encoding]::UTF8)
+        $pin = (ConvertFrom-Json -InputObject $content -ErrorAction Stop).test_image
+        $null = Test-OneClickPolicyContent -Content $content -ExpectedTarget $paths.TargetRoot -ExpectedImage $pin
+        Write-Output '仅源码副本：未验证 Docker 镜像，禁止运行、发布与合入。'
+        return
+    }
     Assert-DockerLinuxContext $docker $paths.StableRoot
 
     $policyExists = Test-Path -LiteralPath $paths.PolicyPath

@@ -32,7 +32,7 @@ export function resolvePreviewLanePaths() {
       previewCwd: desktopDir,
       previewViteBin: stableViteBin,
       previewConfig: stablePreviewConfig,
-      label: "stable (no sandbox — run init-sandbox.bat for isolated experiments)",
+      label: "stable (no sandbox — run scripts/init-sandbox.bat for isolated experiments)",
     };
   }
 

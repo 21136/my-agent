@@ -152,7 +152,7 @@ def _valid_receipt(
     if receipt["write_receipts"] and not receipt["write_receipts_available"]:
         return False
     if read_attempt_keys.issubset(receipt):
-        from project_worker_read_evidence import validate_project_worker_read_attempts
+        from project_workers.project_worker_read_evidence import validate_project_worker_read_attempts
         if not validate_project_worker_read_attempts(
             receipt["read_attempts_available"], receipt["read_attempts"],
         ):

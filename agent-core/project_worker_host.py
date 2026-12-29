@@ -19,14 +19,14 @@ import json
 
 from llm_client import LLMClient
 from paths import AgentPaths
-from project_worker_limits import project_worker_max_concurrent
+from project_workers.project_worker_limits import project_worker_max_concurrent
 from project_mode import is_project_dir, list_projects, normalize_project_id, project_dir
 from llm_models import get_registry
 from project_worker_execution import (
     ProjectWorkerCoordinator, ProjectWorkerSpec, _log_project_worker_batch_event,
     _project_worker_batch_time,
 )
-from project_worker_model_loop import (
+from project_workers.project_worker_model_loop import (
     MAX_REQUESTS,
     MAX_UNDECLARED_READ_CORRECTIONS,
     MAX_UNDECLARED_WRITE_CORRECTIONS,
@@ -34,7 +34,7 @@ from project_worker_model_loop import (
     ProjectWorkerModelOutcome, TOOL_DEFINITIONS, build_worker_system_prompt,
     run_project_worker_model_loop,
 )
-from project_worker_scope_diagnostics import (
+from project_workers.project_worker_scope_diagnostics import (
     batch_outbound_undeclared_read_correction_matches,
     batch_outbound_undeclared_write_correction_matches,
     is_safe_worker_relative_path,

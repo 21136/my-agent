@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server
 from paths import AgentPaths
 from session import Session, SessionMeta
-from work_record_recognition_queue import QueueStatus
+from record_flow.work_record_recognition_queue import QueueStatus
 
 
 class FakeSocket:

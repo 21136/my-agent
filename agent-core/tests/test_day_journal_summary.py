@@ -6,8 +6,8 @@ CORE = Path(__file__).resolve().parents[1]
 if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
 
-import day_journal_summary as summary_module
-from day_journal_summary import DayJournalSummaryService, SummaryError
+import day_journal.day_journal_summary as summary_module
+from day_journal.day_journal_summary import DayJournalSummaryService, SummaryError
 
 
 class Entry:

@@ -1,0 +1,420 @@
+/* Evolution space — two clear lanes, one shared working horizon. */
+.shell-dev-evolution-space {
+  --evo-stable:#3ba99c;
+  --evo-sandbox:#9275e8;
+  --evo-ink:var(--ma-text,#26344d);
+  --evo-muted:var(--ma-text-muted,#64738c);
+  --evo-line:color-mix(in srgb,var(--ma-border,#9caec8) 72%,transparent);
+  --evo-surface:color-mix(in srgb,var(--ma-surface,#fff) 91%,transparent);
+  --evo-soft:color-mix(in srgb,var(--ma-bg,#f5f8fc) 78%,var(--ma-surface,#fff));
+  box-sizing:border-box;
+  width:min(100%,76rem);
+  margin-inline:auto;
+  padding:clamp(.85rem,2vw,1.65rem);
+  gap:clamp(.85rem,1.8vw,1.45rem);
+  color:var(--evo-ink);
+  background:
+    radial-gradient(ellipse 48% 18rem at 50% 0,color-mix(in srgb,var(--evo-sandbox) 10%,transparent),transparent 75%),
+    linear-gradient(180deg,color-mix(in srgb,var(--ma-surface,#fff) 35%,transparent),transparent 42%);
+}
+.shell-dev-evolution-space :is(button,summary,a):focus-visible {
+  outline:2px solid color-mix(in srgb,var(--evo-sandbox) 78%,#fff);
+  outline-offset:3px;
+}
+.shell-dev-space-nav {
+  min-height:2.6rem;
+  padding:0 .15rem .7rem;
+  border-bottom:1px solid var(--evo-line);
+}
+.shell-dev-space-kicker {
+  display:flex;
+  align-items:center;
+  gap:.55rem;
+  color:var(--evo-muted);
+  font-size:.76rem;
+  font-weight:650;
+  letter-spacing:.035em;
+}
+.shell-dev-space-kicker::before {
+  content:"";
+  width:.5rem;
+  height:.5rem;
+  border-radius:50%;
+  background:linear-gradient(135deg,var(--evo-stable),var(--evo-sandbox));
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--evo-sandbox) 11%,transparent);
+}
+.shell-dev-space-nav-actions { gap:.55rem; }
+.shell-dev-space-nav-actions .unified-btn { min-height:2.25rem; border-radius:999px; padding-inline:.9rem; }
+
+/* A compact status horizon, not a competing hero card. */
+.shell-dev-space-core {
+  min-height:clamp(9.5rem,19vh,13.5rem);
+  grid-template-columns:minmax(0,1fr);
+  gap:.55rem;
+  padding:1.1rem 1rem 1rem;
+  border:1px solid color-mix(in srgb,var(--evo-sandbox) 25%,var(--evo-line));
+  border-radius:1.35rem .6rem 1.35rem .6rem;
+  background:
+    radial-gradient(ellipse at 50% 48%,color-mix(in srgb,var(--evo-sandbox) 12%,var(--ma-surface,#fff)) 0%,color-mix(in srgb,var(--ma-surface,#fff) 82%,transparent) 47%,transparent 78%),
+    var(--evo-soft);
+  box-shadow:inset 0 1px #ffffffa6,0 10px 30px color-mix(in srgb,var(--evo-sandbox) 8%,transparent);
+}
+.shell-dev-space-orbit { border-color:color-mix(in srgb,var(--evo-sandbox) 24%,transparent); }
+.shell-dev-space-orbit--inner { border-color:color-mix(in srgb,var(--evo-stable) 34%,transparent); }
+.shell-dev-space-star { color:color-mix(in srgb,var(--evo-sandbox) 65%,#e3c681); }
+.shell-dev-space-phase-wrap { gap:.25rem; }
+.shell-dev-space-phase-wrap > span { color:var(--evo-muted); letter-spacing:.04em; text-transform:none; }
+.shell-dev-space-phase-wrap > strong { max-width:min(28rem,90vw); color:var(--evo-ink); font-size:clamp(1rem,1.5vw,1.24rem); }
+.shell-dev-space-phase-wrap img { width:3rem; height:3rem; object-fit:cover; }
+.shell-dev-space-milestones {
+  position:relative;
+  inset:auto;
+  justify-content:center;
+  max-width:min(70%,48rem);
+  margin:.2rem auto 0;
+  color:var(--evo-muted);
+  line-height:1.45;
+}
+.shell-dev-space-chat-review {
+  right:.8rem;
+  bottom:.7rem;
+  border-color:color-mix(in srgb,var(--evo-sandbox) 23%,var(--evo-line));
+  color:var(--evo-ink);
+  background:var(--evo-surface);
+}
+
+/* Stable and experiment are peers; the connector marks the controlled crossing. */
+.shell-dev-orbit-map {
+  grid-template-columns:minmax(0,1fr) minmax(3rem,5.5rem) minmax(0,1fr);
+  gap:clamp(.55rem,1.2vw,1rem);
+  align-items:stretch;
+}
+.shell-dev-orbit-node {
+  align-content:start;
+  gap:.65rem;
+  min-width:0;
+  padding:clamp(.8rem,1.35vw,1.2rem);
+  border:1px solid var(--evo-line);
+  border-radius:1.1rem .55rem 1.1rem .55rem;
+  background:var(--evo-surface);
+  box-shadow:0 9px 25px color-mix(in srgb,var(--evo-ink) 6%,transparent),inset 0 1px #ffffff8c;
+  transition:border-color .18s ease,box-shadow .18s ease,translate .18s ease;
+}
+.shell-dev-orbit-node:hover {
+  border-color:color-mix(in srgb,var(--evo-sandbox) 34%,var(--evo-line));
+  box-shadow:0 12px 28px color-mix(in srgb,var(--evo-ink) 9%,transparent),inset 0 1px #ffffffa6;
+}
+.shell-dev-orbit-node[data-lane="stable"] {
+  border-top:2px solid color-mix(in srgb,var(--evo-stable) 72%,var(--evo-line));
+}
+.shell-dev-orbit-node[data-lane="sandbox"] {
+  border-top:2px solid color-mix(in srgb,var(--evo-sandbox) 76%,var(--evo-line));
+}
+.shell-dev-orbit-node-head { min-height:3rem; gap:.75rem; }
+.shell-dev-orbit-node-head h2 { margin:0; color:var(--evo-ink); font-size:1rem; letter-spacing:.01em; }
+.shell-dev-orbit-node-head p { margin:.18rem 0 0; color:var(--evo-muted); line-height:1.4; overflow-wrap:anywhere; }
+.shell-dev-orbit-node[data-lane="stable"] .shell-dev-orbit-node-symbol {
+  color:var(--evo-stable);
+  border-color:color-mix(in srgb,var(--evo-stable) 38%,var(--evo-line));
+  background:color-mix(in srgb,var(--evo-stable) 10%,var(--evo-surface));
+  box-shadow:0 0 18px color-mix(in srgb,var(--evo-stable) 10%,transparent);
+}
+.shell-dev-orbit-node[data-lane="sandbox"] .shell-dev-orbit-node-symbol {
+  color:var(--evo-sandbox);
+  border-color:color-mix(in srgb,var(--evo-sandbox) 38%,var(--evo-line));
+  background:color-mix(in srgb,var(--evo-sandbox) 10%,var(--evo-surface));
+  box-shadow:0 0 18px color-mix(in srgb,var(--evo-sandbox) 11%,transparent);
+}
+.shell-dev-orbit-node .dual-lane-peer-cta {
+  min-height:2.45rem;
+  border:1px solid var(--evo-line);
+  border-radius:.7rem .35rem .7rem .35rem;
+  color:var(--evo-ink);
+  background:color-mix(in srgb,var(--evo-soft) 84%,transparent);
+  font-weight:600;
+}
+.shell-dev-orbit-node .dual-lane-peer-cta:hover:not(:disabled) {
+  border-color:color-mix(in srgb,var(--evo-sandbox) 48%,var(--evo-line));
+  background:color-mix(in srgb,var(--evo-sandbox) 8%,var(--evo-surface));
+}
+.shell-dev-orbit-node .dual-lane-peer-cta.unified-btn-accent {
+  border-color:color-mix(in srgb,var(--evo-sandbox) 45%,var(--evo-line));
+  color:color-mix(in srgb,var(--evo-sandbox) 70%,var(--evo-ink));
+}
+.shell-dev-orbit-connector { color:var(--evo-muted); }
+.shell-dev-orbit-connector::before,
+.shell-dev-orbit-connector::after {
+  background:linear-gradient(90deg,color-mix(in srgb,var(--evo-stable) 68%,transparent),color-mix(in srgb,var(--evo-sandbox) 68%,transparent));
+}
+.shell-dev-orbit-connector span {
+  padding:.25rem .55rem;
+  border-color:var(--evo-line);
+  color:var(--evo-ink);
+  background:var(--evo-surface);
+  font-weight:650;
+}
+.shell-dev-tech-details {
+  padding:.6rem .15rem 0;
+  border-top:1px solid color-mix(in srgb,var(--evo-line) 78%,transparent);
+}
+.shell-dev-tech-details > summary,
+.shell-dev-diagnostics > summary,
+.shell-dev-help > summary {
+  color:var(--evo-muted);
+  font-size:.78rem;
+  font-weight:650;
+}
+.dual-lane-card-grid > div {
+  min-width:0;
+  padding:.5rem .6rem;
+  border:1px solid var(--evo-line);
+  border-radius:.65rem .35rem .65rem .35rem;
+  background:color-mix(in srgb,var(--evo-soft) 74%,transparent);
+}
+.dual-lane-card-grid dt { color:var(--evo-muted); }
+.dual-lane-card-grid dd { color:var(--evo-ink); }
+.shell-dev-file-list { scrollbar-width:thin; border-color:var(--evo-line); border-radius:.65rem; }
+.shell-dev-feedback,
+.shell-dev-dual-blockers,
+.shell-dev-sync-hint {
+  box-sizing:border-box;
+  width:100%;
+  margin:.15rem 0;
+  padding:.55rem .75rem;
+  border-inline-start:3px solid color-mix(in srgb,var(--evo-sandbox) 65%,transparent);
+  border-radius:0 .6rem .6rem 0;
+  color:var(--evo-ink);
+  background:color-mix(in srgb,var(--evo-sandbox) 6%,var(--evo-surface));
+  line-height:1.45;
+  overflow-wrap:anywhere;
+}
+.shell-dev-feedback:empty { display:none; }
+.shell-dev-dual-blockers { border-inline-start-color:#c88937; }
+.shell-dev-sync-hint { border-inline-start-color:var(--evo-stable); }
+.shell-dev-preview-space {
+  min-width:0;
+  overflow:hidden;
+  border:1px solid var(--evo-line);
+  border-radius:1.1rem .55rem 1.1rem .55rem;
+  background:var(--evo-surface);
+  box-shadow:0 8px 25px color-mix(in srgb,var(--evo-ink) 6%,transparent);
+}
+.dual-lane-preview-heading {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:.75rem;
+  padding:.7rem .9rem;
+  border-bottom:1px solid var(--evo-line);
+}
+.dual-lane-preview-heading > strong { color:var(--evo-ink); font-size:.9rem; }
+.shell-dev-preview-more > summary {
+  min-height:2.2rem;
+  padding:.45rem .75rem;
+  border:1px solid var(--evo-line);
+  border-radius:999px;
+  color:var(--evo-muted);
+  background:var(--evo-soft);
+  cursor:pointer;
+}
+.shell-dev-preview-more-menu {
+  z-index:20;
+  padding:.4rem;
+  border:1px solid var(--evo-line);
+  border-radius:.8rem;
+  background:var(--ma-surface,#fff);
+  box-shadow:0 12px 32px color-mix(in srgb,var(--evo-ink) 18%,transparent);
+}
+.shell-dev-web-slot { min-width:0; background:var(--ma-bg,#f5f7fb); }
+.shell-dev-web-slot :is(iframe,webview) { display:block; width:100%; min-width:0; border:0; }
+.shell-dev-diagnostics,
+.shell-dev-help { padding:.65rem .8rem; border:1px solid var(--evo-line); border-radius:.8rem; background:color-mix(in srgb,var(--evo-surface) 86%,transparent); }
+.shell-dev-diagnostics[open],
+.shell-dev-help[open] { box-shadow:0 7px 18px color-mix(in srgb,var(--evo-ink) 5%,transparent); }
+.shell-dev-evolution-heading { gap:.6rem; }
+.shell-dev-evolution-heading [data-evolution-status] { color:var(--evo-muted); }
+.shell-dev-evolution-actions { display:flex; flex-wrap:wrap; gap:.5rem; }
+.shell-dev-evolution-checks { color:var(--evo-ink); overflow-wrap:anywhere; }
+.shell-dev-notes p { max-width:72ch; color:var(--evo-muted); line-height:1.55; }
+
+html[data-theme="dark"] .shell-dev-evolution-space {
+  --evo-ink:#edf3ff;
+  --evo-muted:#aebbd4;
+  --evo-line:#a7bbdf30;
+  --evo-surface:#17243ae8;
+  --evo-soft:#111d32;
+  --evo-stable:#58d3c4;
+  --evo-sandbox:#b39aff;
+  background:
+    radial-gradient(ellipse 50% 19rem at 50% 0,#9274e81c,transparent 76%),
+    linear-gradient(180deg,#18253a9c,transparent 48%);
+}
+html[data-theme="light"] .shell-dev-evolution-space {
+  --evo-ink:#253753;
+  --evo-muted:#60718b;
+  --evo-line:#54749b2b;
+  --evo-surface:#fffffff0;
+  --evo-soft:#edf3f8;
+  --evo-stable:#268f85;
+  --evo-sandbox:#755bd1;
+  background:
+    radial-gradient(ellipse 50% 19rem at 50% 0,#9274e80d,transparent 76%),
+    linear-gradient(180deg,#ffffff96,transparent 48%);
+}
+@media (max-width:760px) {
+  .shell-dev-evolution-space { padding:.75rem; gap:.8rem; }
+  .shell-dev-space-nav { align-items:flex-start; flex-wrap:wrap; }
+  .shell-dev-space-nav-actions { justify-content:flex-end; flex-wrap:wrap; }
+  .shell-dev-space-core { min-height:12rem; padding:1rem .7rem; }
+  .shell-dev-space-phase-wrap { padding:.6rem 3rem; }
+  .shell-dev-space-milestones { width:100%; max-width:100%; justify-content:flex-start; padding-inline-start:1.25rem; }
+  .shell-dev-space-chat-review { position:relative; inset:auto; justify-self:center; }
+  .shell-dev-orbit-map { grid-template-columns:minmax(0,1fr); gap:.45rem; }
+  .shell-dev-orbit-node { padding:.85rem; }
+  .shell-dev-orbit-connector { min-height:2rem; grid-template-columns:1fr auto 1fr; gap:.5rem; }
+  .shell-dev-orbit-connector::before,.shell-dev-orbit-connector::after { width:100%; height:1px; }
+  .shell-dev-orbit-connector span { margin:0; }
+  .shell-dev-orbit-node .dual-lane-peer-cta { flex:1 1 10rem; }
+  .dual-lane-preview-heading { align-items:flex-start; flex-wrap:wrap; }
+  .shell-dev-preview-space { border-radius:.85rem .4rem .85rem .4rem; }
+}
+@media (max-width:440px) {
+  .shell-dev-space-nav-actions { width:100%; justify-content:stretch; }
+  .shell-dev-space-nav-actions .unified-btn { flex:1 1 auto; }
+  .shell-dev-orbit-node .dual-lane-peer-cta { flex-basis:100%; }
+  .dual-lane-preview-heading { padding:.6rem; }
+  .shell-dev-preview-more-menu { position:fixed; inset:auto .75rem 1rem; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .shell-dev-evolution-space *, .shell-dev-evolution-space *::before, .shell-dev-evolution-space *::after {
+    animation:none !important; scroll-behavior:auto !important; transition:none !important;
+  }
+}
+/* User-first entry: auto-evolution is the first action, with honest readiness feedback. */
+.shell-dev-evolution-space .shell-dev-flow-key {
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:.55rem;
+  margin:0;
+  padding:0;
+  list-style:none;
+}
+.shell-dev-evolution-space .shell-dev-flow-key li {
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr);
+  align-items:baseline;
+  gap:.25rem .55rem;
+  min-width:0;
+  padding:.65rem .8rem;
+  border:1px solid var(--evo-line);
+  border-radius:.75rem .4rem .75rem .4rem;
+  background:color-mix(in srgb,var(--evo-surface) 80%,transparent);
+}
+.shell-dev-evolution-space .shell-dev-flow-key li::before {
+  grid-row:span 2;
+  align-self:center;
+  color:var(--evo-sandbox);
+  font-size:.7rem;
+  font-weight:750;
+  content:counter(list-item,decimal-leading-zero);
+}
+.shell-dev-evolution-space .shell-dev-flow-key strong { color:var(--evo-ink); font-size:.78rem; }
+.shell-dev-evolution-space .shell-dev-flow-key span { min-width:0; color:var(--evo-muted); font-size:.7rem; line-height:1.4; }
+.shell-dev-evolution-space .shell-dev-auto-entry {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(10rem,.42fr);
+  align-items:center;
+  gap:.35rem .8rem;
+  padding:clamp(.85rem,1.5vw,1.15rem);
+  border:1px solid color-mix(in srgb,var(--evo-sandbox) 46%,var(--evo-line));
+  border-radius:1rem .5rem 1rem .5rem;
+  background:
+    radial-gradient(ellipse at 0 0,color-mix(in srgb,var(--evo-sandbox) 13%,transparent),transparent 60%),
+    color-mix(in srgb,var(--evo-surface) 94%,transparent);
+  box-shadow:0 8px 22px color-mix(in srgb,var(--evo-sandbox) 10%,transparent),inset 0 1px #ffffffa8;
+}
+.shell-dev-evolution-space .shell-dev-auto-entry-copy { display:grid; gap:.22rem; min-width:0; }
+.shell-dev-evolution-space .shell-dev-auto-entry-copy strong { color:var(--evo-ink); font-size:1rem; }
+.shell-dev-evolution-space .shell-dev-auto-entry-copy > span:last-child { max-width:68ch; color:var(--evo-muted); font-size:.76rem; line-height:1.5; }
+.shell-dev-evolution-space .shell-dev-auto-entry-kicker {
+  color:var(--evo-sandbox);
+  font-size:.68rem;
+  font-weight:750;
+  letter-spacing:.045em;
+}
+.shell-dev-evolution-space .shell-dev-orbit-node .shell-dev-auto-launch {
+  grid-column:2;
+  grid-row:1 / span 2;
+  min-height:2.9rem;
+  border-color:color-mix(in srgb,var(--evo-sandbox) 58%,var(--evo-line));
+  color:#fff;
+  background:linear-gradient(125deg,color-mix(in srgb,var(--evo-sandbox) 90%,#536fae),var(--evo-sandbox));
+  box-shadow:0 6px 16px color-mix(in srgb,var(--evo-sandbox) 24%,transparent),inset 0 1px #ffffff56;
+  font-weight:720;
+}
+.shell-dev-evolution-space .shell-dev-orbit-node .shell-dev-auto-launch:hover:not(:disabled) {
+  transform:translateY(-1px);
+  box-shadow:0 9px 20px color-mix(in srgb,var(--evo-sandbox) 31%,transparent),inset 0 1px #ffffff70;
+}
+.shell-dev-evolution-space .shell-dev-orbit-node .shell-dev-auto-launch:disabled {
+  color:var(--evo-muted);
+  border-color:var(--evo-line);
+  background:color-mix(in srgb,var(--evo-soft) 94%,transparent);
+  box-shadow:none;
+  opacity:.88;
+  cursor:not-allowed;
+}
+.shell-dev-evolution-space .shell-dev-auto-availability {
+  grid-column:1 / -1;
+  margin:0;
+  padding:.4rem .55rem;
+  border-inline-start:2px solid color-mix(in srgb,var(--evo-sandbox) 60%,transparent);
+  border-radius:0 .35rem .35rem 0;
+  color:var(--evo-muted);
+  background:color-mix(in srgb,var(--evo-sandbox) 5%,transparent);
+  font-size:.72rem;
+  line-height:1.5;
+  overflow-wrap:anywhere;
+}
+.shell-dev-evolution-space .shell-dev-auto-availability[data-tone="unavailable"],
+.shell-dev-evolution-space .shell-dev-auto-availability.is-error {
+  border-inline-start-color:#bf7a38;
+  color:color-mix(in srgb,var(--evo-ink) 82%,#854d18);
+  background:color-mix(in srgb,#dc9b4a 12%,var(--evo-surface));
+}
+.shell-dev-evolution-space .shell-dev-auto-availability[data-tone="ready"],
+.shell-dev-evolution-space .shell-dev-auto-availability.is-ok {
+  border-inline-start-color:var(--evo-stable);
+  color:var(--evo-ink);
+}
+.shell-dev-evolution-space .shell-dev-orbit-node[data-lane="sandbox"] > [data-shell-dev-sandbox-session] {
+  border-color:color-mix(in srgb,var(--evo-sandbox) 40%,var(--evo-line));
+  background:color-mix(in srgb,var(--evo-sandbox) 9%,var(--evo-surface));
+}
+html[data-theme="dark"] .shell-dev-evolution-space .shell-dev-auto-entry {
+  border-color:color-mix(in srgb,var(--evo-sandbox) 43%,var(--evo-line));
+  background:radial-gradient(ellipse at 0 0,color-mix(in srgb,var(--evo-sandbox) 16%,transparent),transparent 62%),color-mix(in srgb,var(--evo-surface) 96%,transparent);
+  box-shadow:0 10px 28px rgb(0 0 0 / 20%),inset 0 1px rgb(225 236 255 / 7%);
+}
+html[data-theme="dark"] .shell-dev-evolution-space .shell-dev-orbit-node .shell-dev-auto-launch:not(:disabled) {
+  color:#17182b;
+  background:linear-gradient(125deg,#d0c3ff,#9f9aec 58%,#82c3dc);
+  box-shadow:0 7px 19px rgb(0 0 0 / 30%),inset 0 1px #ffffffa0;
+}
+html[data-theme="dark"] .shell-dev-evolution-space .shell-dev-auto-availability[data-tone="unavailable"] {
+  border-inline-start-color:#e2ad68;
+  color:#f1dfc4;
+  background:rgb(111 76 40 / 20%);
+}
+@media (max-width:760px) {
+  .shell-dev-evolution-space .shell-dev-flow-key { grid-template-columns:1fr; gap:.35rem; }
+  .shell-dev-evolution-space .shell-dev-flow-key li { grid-template-columns:5.4rem minmax(0,1fr); align-items:center; }
+  .shell-dev-evolution-space .shell-dev-flow-key li::before { grid-row:auto; }
+  .shell-dev-evolution-space .shell-dev-auto-entry { grid-template-columns:minmax(0,1fr); }
+  .shell-dev-evolution-space .shell-dev-orbit-node .shell-dev-auto-launch { grid-column:1; grid-row:auto; width:100%; }
+  .shell-dev-evolution-space .shell-dev-auto-availability { grid-column:1; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .shell-dev-evolution-space .shell-dev-orbit-node .shell-dev-auto-launch { transition:none; }
+  .shell-dev-evolution-space .shell-dev-orbit-node .shell-dev-auto-launch:hover:not(:disabled) { transform:none; }
+}

@@ -13,8 +13,8 @@ if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
 
 from day_journal import DayJournal, JournalConflict
-from day_journal_summary_accept import SummaryAcceptanceError, accept_summary_candidate
-from day_journal_summary import _candidate_binding_signature
+from day_journal.day_journal_summary_accept import SummaryAcceptanceError, accept_summary_candidate
+from day_journal.day_journal_summary import _candidate_binding_signature
 
 
 def source_fingerprint(sources):

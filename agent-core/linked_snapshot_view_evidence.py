@@ -9,8 +9,8 @@ from typing import Any
 from work_records import WorkRecordStore, WorkRecordCorrupt
 from work_card_ledger import WorkCardLedger, _validate_timestamp
 from work_card_presentations import WorkCardPresentations, _valid_uuid, _valid_card
-import work_record_visibility_clock as clock
-from work_record_visibility_projection import _advance_evidence
+from record_flow import work_record_visibility_clock as clock
+from record_flow.work_record_visibility_projection import _advance_evidence
 
 
 @dataclass(frozen=True)

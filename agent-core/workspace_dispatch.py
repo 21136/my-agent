@@ -9,7 +9,7 @@ from typing import Any
 
 from external_project import list_external_bindings
 from project_mode import list_projects, normalize_project_id, ProjectModeError
-from project_worker_limits import _MAX_WORKER_BATCH_SIZE
+from project_workers.project_worker_limits import _MAX_WORKER_BATCH_SIZE
 from session import is_terminal_harness
 
 

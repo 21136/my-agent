@@ -21,7 +21,7 @@ import project_worker_execution as worker_execution
 from llm_client import LLMClient, LLMConfig
 from project_mode import create_project
 from project_worker_execution import PROJECT_WORKER_COORDINATOR, ProjectWorkerSpec
-from project_worker_model_loop import run_project_worker_model_loop
+from project_workers.project_worker_model_loop import run_project_worker_model_loop
 from tests.isolation_helpers import temporary_agent_paths
 from tools.executor import ExecutorSession, ToolExecutor
 from tools.registry import ToolRegistry
@@ -668,7 +668,7 @@ def test_executor_exception_after_write_attempt_is_unknown_and_never_retried(mon
 
 
 def test_read_project_file_retries_without_model_retry_and_returns_attempt_evidence(monkeypatch):
-    from project_worker_read import ProjectReadTransientError
+    from project_workers.project_worker_read import ProjectReadTransientError
     import project_worker_execution as execution
     with temporary_agent_paths(copy_tool_dirs=("common/write_text",)) as paths:
         responses = [

@@ -167,6 +167,7 @@ export interface ProjectPanelState {
   // Phase 27 M1 — turn evidence strip
   turnEvidence: TurnEvidenceItem[];
   turnEvidenceRunId: string;
+  turnEvidenceRequestId: string;
   turnEvidenceTotalCount: number;
   turnEvidenceOmittedCount: number;
   turnEvidenceExpanded: boolean;
@@ -310,6 +311,7 @@ export function resetProjectScopedState(state: ProjectPanelState): void {
   state.terminalOutputTruncated = false;
   state.turnEvidence = [];
   state.turnEvidenceRunId = "";
+  state.turnEvidenceRequestId = "";
   state.turnEvidenceTotalCount = 0;
   state.turnEvidenceOmittedCount = 0;
   state.turnEvidenceExpanded = false;
@@ -766,6 +768,7 @@ function renderNowRailSidebar(state: ProjectPanelState, _callbacks: ProjectPanel
   if (!state.projectId) return "";
   return renderTurnEvidenceSummary({
     runId: state.turnEvidenceRunId,
+    turnId: state.turnEvidenceRequestId,
     items: state.turnEvidence,
     totalCount: state.turnEvidenceTotalCount,
     omittedCount: state.turnEvidenceOmittedCount,

@@ -134,7 +134,7 @@ def _save(paths, rows):
 
 
 def collect(paths, session_id, observation, text, prior_assistant):
-    from self_evolution_incident_proposals import record_failure
+    from self_evolution_support.self_evolution_incident_proposals import record_failure
 
     proposals = set(observation.proposals)
     for tool, code in sorted(observation.finish(text, prior_assistant)):
@@ -190,7 +190,7 @@ def collect(paths, session_id, observation, text, prior_assistant):
 
 
 def _claim(paths, session_id):
-    from self_evolution_incident_proposals import experiment_request
+    from self_evolution_support.self_evolution_incident_proposals import experiment_request
 
     with _journal_lock(paths):
         rows = _read(paths)

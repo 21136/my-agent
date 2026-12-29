@@ -20,8 +20,8 @@ import {
 } from "./unified/output-display";
 
 function diffStats(diff: string): string {
-  const adds = (diff.match(/^\+/gm) || []).length;
-  const dels = (diff.match(/^-/gm) || []).length;
+  const adds = (diff.match(/^\+(?!\+)/gm) || []).length;
+  const dels = (diff.match(/^-(?!--)/gm) || []).length;
   if (!adds && !dels) return "";
   return `+${adds} −${dels}`;
 }
@@ -127,6 +127,7 @@ function renderToolEntry(tool: ToolEntry, now: number): string {
     ? progressHint || `运行中… ${formatToolElapsed(elapsedMs)}`
     : formatToolElapsed(elapsedMs);
   const progressBit = "";
+  const statusLabel = running ? "进行中" : tool.status === "ok" ? "已完成" : tool.status === "fail" ? "未完成" : "提示";
   const logsBit =
     !running && tool.status === "fail" && tool.logsTail
       ? `<details class="unified-tool-logs-inline"><summary>日志</summary><pre>${escapeHtml(tool.logsTail)}</pre></details>`
@@ -138,16 +139,12 @@ function renderToolEntry(tool: ToolEntry, now: number): string {
     summary: tool.summary,
     endSummary: tool.endSummary,
   });
-  const aside = companionToolAside(tool.tool, tool.summary, tool.callId);
-  const asideBit = aside
-    ? `<span class="unified-tool-companion-aside">· ${escapeHtml(aside)}</span>`
-    : "";
   const filePath = extractToolPath(tool);
   const isMd = /\.md$/i.test(filePath);
   const pathBit = filePath
     ? (isMd
-      ? `<button type="button" class="unified-tool-path-link" data-action="open-agent-doc" data-doc-path="${escapeHtml(filePath)}" title="在文档阅读器中打开">${escapeHtml(filePath.split(/[/\\]/).pop() || filePath)}</button>`
-      : `<span class="unified-tool-path-text" title="${escapeHtml(filePath)}">${escapeHtml(filePath.split(/[/\\]/).pop() || filePath)}</span>`)
+      ? `<button type="button" class="unified-tool-path-link" data-action="open-agent-doc" data-doc-path="${escapeHtml(filePath)}" title="在文档阅读器中打开">${escapeHtml(filePath)}</button>`
+      : `<span class="unified-tool-path-text" title="${escapeHtml(filePath)}">${escapeHtml(filePath)}</span>`)
     : "";
   const diffRaw = (tool.diff || "").trim();
   const stats = diffRaw ? diffStats(diffRaw) : "";
@@ -155,19 +152,19 @@ function renderToolEntry(tool: ToolEntry, now: number): string {
   const diffBit = diffRaw
     ? `<details class="unified-tool-diff-inline"><summary>查看改动${stats ? ` · ${escapeHtml(stats)}` : ""}</summary><pre class="unified-tool-diff-pre">${escapeHtml(diffRaw)}</pre></details>`
     : "";
-  return `<div class="unified-activity-entry is-tool unified-process-line unified-tool-line is-${tool.status}" data-tool-call="${escapeHtml(tool.callId)}" data-started-at="${tool.startedAt}" data-status="${tool.status}" title="${escapeHtml(displayName)}">
-    <span class="unified-tool-mark">${mark}</span>
+  return `<article class="unified-activity-entry is-tool unified-process-line unified-tool-line is-${tool.status}" data-tool-call="${escapeHtml(tool.callId)}" data-started-at="${tool.startedAt}" data-status="${tool.status}" aria-label="${escapeHtml(`${label}，${statusLabel}`)}" title="${escapeHtml(displayName)}">
+    <span class="unified-tool-mark" aria-hidden="true">${mark}</span>
     <span class="unified-tool-step">
       <span class="unified-tool-step-head">
         <span class="unified-tool-step-label">${escapeHtml(label)}</span>
-        ${pathBit}${statsBit}${asideBit}
+        ${pathBit}${statsBit}<span class="unified-tool-status-label">${statusLabel}</span>
         <button type="button" class="unified-tool-rename-btn" data-tool-rename="${escapeHtml(canonical)}" aria-label="改显示名称" title="自定义「${escapeHtml(displayName)}」的显示名称">改名</button>
       </span>
       ${sub ? `<span class="unified-tool-step-sub is-${tool.status}">${escapeHtml(sub)}</span>` : ""}
       ${diffBit}
     </span>
     <span class="unified-tool-elapsed">${escapeHtml(elapsedLabel)}</span>${progressBit}${logsBit}
-  </div>`;
+  </article>`;
 }
 
 function renderToolFold(

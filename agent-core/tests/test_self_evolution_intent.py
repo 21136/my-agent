@@ -8,7 +8,7 @@ import pytest
 
 CORE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CORE))
-import self_evolution_intent as subject
+from self_evolution_support import self_evolution_intent as subject
 
 
 def fake(payload, calls=None):

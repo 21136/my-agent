@@ -93,7 +93,11 @@ def run_write(payload: dict[str, Any]) -> dict[str, Any]:
         target.parent.mkdir(parents=True, exist_ok=True)
         from evolve_tool_io import write_utf8_text
 
-        write_utf8_text(target, content)
+        if payload.get("preserve_newlines") is True:
+            from file_guard import atomic_write_text
+            atomic_write_text(target, content, preserve_newlines=True)
+        else:
+            write_utf8_text(target, content)
     except OSError as exc:
         return {"ok": False, "error": str(exc)}
 

@@ -128,10 +128,10 @@ def test_bridge_persists_original_exception_and_surfaces_diagnostic_id(tmp_path)
     assert incident["exception"]["type"] == "ValueError"
     assert "underlying test failure" in incident["exception"]["traceback"]
     assert update["diagnostic"]["diagnostic_id"] == error["diagnostic_id"]
-    assert update["diagnostic"]["status"] == "failed"  # no event loop in this unit test
+    assert update["diagnostic"]["status"] == "captured"
 
 
-def test_error_event_automatically_schedules_and_completes_investigation(tmp_path, monkeypatch):
+def test_error_event_waits_for_manual_investigation(tmp_path, monkeypatch):
     paths, session = _session(tmp_path)
     calls: list[dict] = []
 
@@ -168,7 +168,7 @@ def test_error_event_automatically_schedules_and_completes_investigation(tmp_pat
                     "type": "function",
                     "function": {"name": "read_error_evidence", "arguments": "{}"},
                 }])
-            return SimpleNamespace(content="错误事件已自动触发调查并完成。", tool_calls=[])
+            return SimpleNamespace(content="用户发起调查并完成。", tool_calls=[])
 
     monkeypatch.setattr("llm_models.get_registry", lambda _paths: Registry())
     monkeypatch.setattr("llm_routing.resolve_model_id_for_role", lambda *_args, **_kwargs: "fixture-model")
@@ -188,6 +188,12 @@ def test_error_event_automatically_schedules_and_completes_investigation(tmp_pat
         error = next(event for event in events if event.get("type") == "error")
         diagnostic_id = error["diagnostic_id"]
         store = error_diagnostics.DiagnosticStore(session)
+        await asyncio.sleep(0)
+        assert not calls and store.read(diagnostic_id)["status"] == "captured"
+        server.WsSessionHandler(paths)._dispatch_error_diagnostic_command(
+            dict(type="error-diagnostic.retry", request_id=str(uuid.uuid4()),
+                 diagnostic_id=diagnostic_id, session_id=session.conversation_id),
+            SimpleNamespace(session=session), bridge)
         for _ in range(300):
             if store.read(diagnostic_id)["status"] == "completed":
                 break
@@ -201,13 +207,26 @@ def test_error_event_automatically_schedules_and_completes_investigation(tmp_pat
             and event.get("diagnostic", {}).get("status") == "completed"
             for event in events
         )
-        assert store.read(diagnostic_id)["report"] == "错误事件已自动触发调查并完成。"
+        assert store.read(diagnostic_id)["report"] == "用户发起调查并完成。"
         assert any(
             row.get("evidence", {}).get("tool") == "read_error_evidence"
             for row in store.read(diagnostic_id)["timeline"]
         )
 
     asyncio.run(exercise())
+
+
+def test_host_execution_unauthorized_tool_failure_does_not_trigger_auto_investigation():
+    assert not server.WsBridge._is_diagnostic_trigger({
+        "type": "tool.end", "tool": "run_command", "ok": False,
+        "code": "host_execution_unauthorized",
+        "summary": "托管执行未授权，请在设置中开启权限。",
+    })
+    # Other tool failures still capture evidence for manual investigation.
+    assert server.WsBridge._is_diagnostic_trigger({
+        "type": "tool.end", "tool": "run_command", "ok": False,
+        "code": "command_failed",
+    })
 
 
 def test_follow_up_command_is_bound_to_current_session(tmp_path):

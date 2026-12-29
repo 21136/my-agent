@@ -8,7 +8,7 @@ const index = readFileSync(new URL("../src/shells/unified/index.ts", import.meta
 
 test("topbar keeps four direct destinations, an accessible settings gear, and a more menu for daily restart", () => {
   const destinations = topbar.match(/const DESTINATIONS = \[([\s\S]*?)\] as const/)?.[1] ?? "";
-  for (const [id, label] of [["docs", "文档"], ["music", "听歌"], ["shell-dev", "进化空间"], ["settings", "设置"]]) {
+  for (const [id, label] of [["docs", "书阁"], ["music", "听歌"], ["shell-dev", "进化空间"], ["settings", "设置"]]) {
     assert.ok(destinations.includes(`["${id}", "${label}"]`));
   }
   assert.equal((destinations.match(/\["/g) ?? []).length, 4);

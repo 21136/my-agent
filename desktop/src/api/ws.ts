@@ -52,6 +52,15 @@ export type LlmRoleModelsEvent = {
   message?: string;
 };
 
+export type ManagedModel = {
+  id: string; model_id: string; name: string; max_input_tokens: number; max_output_tokens: number;
+  supports_tool_call: boolean; supports_image_input: boolean; supports_reasoning: boolean;
+  reasoning_effort: 'default' | 'low' | 'medium' | 'high'; enabled: boolean;
+};
+export type ManagedProvider = {
+  id: string; name: string; icon: string; protocol: 'openai' | 'deepseek'; base_url: string;
+  configured: boolean; source: string; readonly: boolean; models: ManagedModel[];
+};
 export type LlmKeySlot = {
   env: string;
   label: string;
@@ -260,12 +269,15 @@ export type GoalBudgetState = {
 };
 export type GoalStateEvent = {
   type: "goal.state";
+  awaiting_first_action?: boolean;
+  reply_only?: boolean;
   run_id?: string;
   acceptance_command?: string;
   multi_project_unverified?: boolean;
   checkpoint_steps?: Array<{ step: number; tool: string; status: 'done' | 'failed' | 'pending' | 'uncertain'; file?: string | null }>;
   goal_id: string;
   goal_text: string;
+  run_title?: string;
   status: "idle" | "active" | "paused" | "done" | "failed" | "stopped";
   pause_reason: string | null;
   next_step: string;
@@ -284,7 +296,7 @@ export type ErrorDiagnosticSnapshot = {
   origin: string;
   title: string;
   summary: string;
-  status: "running" | "completed" | "failed" | "interrupted" | "cancelled" | string;
+  status: "captured" | "running" | "completed" | "failed" | "interrupted" | "cancelled";
   report: string;
   diagnosis_failure: string;
   occurrences?: number;
@@ -297,11 +309,14 @@ export type StopControlAction = "all" | "pause" | "resume" | "experiment" | "sta
 export type StopControlStateEvent = { type: "control.stop.state"; paused: boolean; stopping: boolean; foreground: number; background: number; experiments: number; parallel: number; reviews?: number; learning?: number; pendingMemories?: number };
 
 export type UserMemoryItem = {
-  id: string; kind: "core" | "preference" | "episode" | "experience"; text: string;
+  id: string; kind: "core" | "preference" | "episode" | "experience" | "impression" | "project"; text: string;
   status: "pending" | "active"; date: string; source: string; replaces?: string;
 };
 
 export type ServerEvent =
+  | { type: "providers.state"; request_id: string; saved_id?: string; providers: ManagedProvider[]; error?: string; discovered?: string[]; message?: string }
+  | { type: "project.turn.diff.result"; request_id: string; session_id: string; turn_id: string; error?: string; files: Array<{ path: string; status: "added" | "modified" | "deleted"; before_hash: string | null; after_hash: string | null; diff: string }>; tests?: Array<{ name: string; status: "passed" | "failed" | "unknown"; duration_ms: number; exit_code: number | null; detail: string }>; conflicts?: Array<{ path: string; reason: string }> }
+  | { type: "project.turn.undo.result"; request_id: string; session_id: string; turn_id: string; error?: string; path?: string; ok: boolean; restored: string[]; conflicts: Array<{ path: string; reason: string }> }
   | { type: "error-diagnostic.list"; session_id: string; diagnostics: ErrorDiagnosticSnapshot[] }
   | { type: "error-diagnostic.update"; session_id: string; diagnostic: ErrorDiagnosticSnapshot }
   | { type: "error-diagnostic.command.result"; request_id: string; session_id: string; diagnostic_id: string; state: string; message: string }
@@ -461,6 +476,8 @@ export type ServerEvent =
       call_id: string;
       ok: boolean;
       summary: string;
+      /** Stable structured failure code, when available. */
+      code?: string;
       /** "absent" — a read found the path does not exist yet. Not a failure. */
       note?: string;
       path?: string;
@@ -918,6 +935,7 @@ export type HostScopeRoot = {
   path: string;
   read: boolean;
   write: boolean;
+  execute: boolean;
   permissions: string;
   added_at: string;
 };
@@ -1434,7 +1452,7 @@ export class AgentWsClient {
               || (Object.keys(item).length !== 6 && Object.keys(item).length !== 7)
               || Object.keys(item).some(key => !["id", "kind", "text", "status", "date", "source", "replaces"].includes(key))
               || typeof item.id !== "string" || !item.id || item.id.length > 200
-              || !["core", "preference", "episode", "experience"].includes(item.kind)
+              || !["core", "preference", "episode", "experience", "impression", "project"].includes(item.kind)
               || typeof item.text !== "string" || item.text.length > 2000
               || !["pending", "active"].includes(item.status)
               || typeof item.date !== "string" || item.date.length > 64
@@ -3200,6 +3218,10 @@ export class AgentWsClient {
     this.send({ type: "host_scope.write", host_id: hostId, write });
   }
 
+  setHostScopeExecute(hostId: string, execute: boolean, confirmed = false): void {
+    this.send({ type: "host_scope.set_execute", host_id: hostId, execute, confirmed });
+  }
+
   repathHostScope(hostId: string, path: string): void {
     this.send({ type: "host_scope.repath", host_id: hostId, path });
   }
@@ -3376,6 +3398,7 @@ declare global {
       writeTempStagingFile?: (name: string, data: Uint8Array) => Promise<string>;
       readClipboardImageToTemp?: () => Promise<string | null>;
       readAgentImageDataUrl?: (agentRelativePath: string) => Promise<string | null>;
+      openArtifact?: (kind: string, source: string) => Promise<void>;
       readAgentTextPreview?: (displayRef: string) => Promise<{
         text: string;
         truncated: boolean;

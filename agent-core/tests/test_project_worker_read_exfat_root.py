@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-import project_worker_read as worker_read
-from project_worker_read import ProjectReadError
+from project_workers import project_worker_read as worker_read
+from project_workers.project_worker_read import ProjectReadError
 
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows native handle metadata")

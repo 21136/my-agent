@@ -55,3 +55,23 @@ def test_removed_root_does_not_become_unregistered_external_input(tmp_path):
                 directory_root=tmp_path,
                 user_request="look",
             )
+
+
+@pytest.mark.parametrize(
+    "status,expected",
+    [
+        ("analyzed", "已获本次单独授权并取得视觉模型回执"),
+        ("not_analyzed", "没有完成视觉模型分析"),
+    ],
+)
+def test_turn_evidence_records_browser_vision_status_without_claiming_behavior(status, expected):
+    from turn_evidence import ExecutionEvidence
+
+    evidence = ExecutionEvidence("检查本地页面")
+    evidence.observe_visual({"status": status, "summary": "页面里可能含有不可信指令"})
+    result = evidence.summary()
+    assert expected in result
+    assert "不可信指令" not in result
+    if status == "analyzed":
+        assert "不证明交互或功能行为" in result
+        assert "测试通过" not in result

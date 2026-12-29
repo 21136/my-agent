@@ -5,6 +5,7 @@ export interface ChatAppearance {
   bubbleOpacity: number;
   localBlur: boolean;
   starFx: "off" | "low" | "medium" | "high";
+  dynamicWallpaper: boolean;
 }
 
 export const CHAT_WALLPAPER_VEIL_MAX = 0.6;
@@ -15,6 +16,7 @@ export const CHAT_APPEARANCE_DEFAULT: Readonly<ChatAppearance> = Object.freeze({
   bubbleOpacity: 0.93,
   localBlur: true,
   starFx: "medium",
+  dynamicWallpaper: false,
 });
 
 function finiteNumber(value: unknown, fallback: number): number {
@@ -30,13 +32,17 @@ export function normalizeChatAppearance(value: unknown): ChatAppearance {
   const bubbleOpacity = Math.min(CHAT_BUBBLE_OPACITY_MAX, Math.max(CHAT_BUBBLE_OPACITY_MIN, finiteNumber(source.bubbleOpacity, CHAT_APPEARANCE_DEFAULT.bubbleOpacity)));
   const starFx = source.starFx === "off" || source.starFx === "low" || source.starFx === "medium" || source.starFx === "high"
     ? source.starFx : CHAT_APPEARANCE_DEFAULT.starFx;
-  return { wallpaperVeil: Math.round(wallpaperVeil * 100) / 100, bubbleOpacity: Math.round(bubbleOpacity * 100) / 100, localBlur: typeof source.localBlur === "boolean" ? source.localBlur : CHAT_APPEARANCE_DEFAULT.localBlur, starFx };
+  return { wallpaperVeil: Math.round(wallpaperVeil * 100) / 100, bubbleOpacity: Math.round(bubbleOpacity * 100) / 100, localBlur: typeof source.localBlur === "boolean" ? source.localBlur : CHAT_APPEARANCE_DEFAULT.localBlur, starFx, dynamicWallpaper: typeof source.dynamicWallpaper === "boolean" ? source.dynamicWallpaper : CHAT_APPEARANCE_DEFAULT.dynamicWallpaper };
 }
 
 export function readChatAppearance(): ChatAppearance {
   try {
     const raw = localStorage.getItem(CHAT_APPEARANCE_STORAGE_KEY);
-    return raw ? normalizeChatAppearance(JSON.parse(raw)) : { ...CHAT_APPEARANCE_DEFAULT };
+    const saved = raw ? JSON.parse(raw) : null;
+    const appearance = normalizeChatAppearance(saved);
+    // Older versions saved true by default, even without an explicit choice.
+    if (saved?.wallpaperOptInVersion !== 1) appearance.dynamicWallpaper = false;
+    return appearance;
   } catch {
     return { ...CHAT_APPEARANCE_DEFAULT };
   }
@@ -47,13 +53,16 @@ export function applyChatAppearance(shellEl: HTMLElement, value: unknown): ChatA
   shellEl.style.setProperty("--chat-wallpaper-veil", String(appearance.wallpaperVeil));
   shellEl.style.setProperty("--chat-bubble-opacity", String(appearance.bubbleOpacity));
   shellEl.style.setProperty("--chat-bubble-blur", appearance.localBlur ? "10px" : "0px");
-  if (typeof document !== "undefined" && document.documentElement) document.documentElement.dataset.starFx = appearance.starFx;
+  if (typeof document !== "undefined" && document.documentElement) {
+    document.documentElement.dataset.starFx = appearance.starFx;
+    document.documentElement.dataset.lakeVideo = appearance.dynamicWallpaper ? "on" : "off";
+  }
   return appearance;
 }
 
 export function writeChatAppearance(shellEl: HTMLElement, value: unknown): ChatAppearance {
   const appearance = applyChatAppearance(shellEl, value);
-  try { localStorage.setItem(CHAT_APPEARANCE_STORAGE_KEY, JSON.stringify(appearance)); } catch { /* Keep this session usable when storage is blocked. */ }
+  try { localStorage.setItem(CHAT_APPEARANCE_STORAGE_KEY, JSON.stringify({ ...appearance, wallpaperOptInVersion: 1 })); } catch { /* Keep this session usable when storage is blocked. */ }
   return appearance;
 }
 
@@ -68,7 +77,8 @@ export function renderChatAppearanceControls(value: unknown = readChatAppearance
     <label class="settings-appearance-range"><span><strong>消息气泡不透明度</strong><small>最低 80%，让背景适度透出</small></span><output data-chat-bubble-opacity-value>${Math.round(appearance.bubbleOpacity * 100)}%</output></label>
     <input type="range" data-chat-bubble-opacity min="0.8" max="1" step="0.01" value="${appearance.bubbleOpacity}" aria-label="消息气泡不透明度" aria-valuetext="${Math.round(appearance.bubbleOpacity * 100)}%" />
     <label class="settings-appearance-toggle"><span><strong>局部毛玻璃</strong><small>仅对聊天消息气泡应用轻度模糊</small></span><input type="checkbox" data-chat-local-blur${appearance.localBlur ? " checked" : ""} /></label>
-    <label class="settings-star-fx"><span><strong>星海幻想特效</strong><small>关闭、低、中、高四档</small></span><select data-chat-star-fx aria-label="星海幻想特效强度"><option value="off"${appearance.starFx === "off" ? " selected" : ""}>关闭</option><option value="low"${appearance.starFx === "low" ? " selected" : ""}>低</option><option value="medium"${appearance.starFx === "medium" ? " selected" : ""}>中</option><option value="high"${appearance.starFx === "high" ? " selected" : ""}>高</option></select></label>
+    <label class="settings-appearance-toggle"><span><strong>动态壁纸</strong><small>昼夜 1080p 动态壁纸，关闭后显示细节更清晰的静态原画。独立于工作演出档位，系统减少动效或页面隐藏时暂停。</small></span><input type="checkbox" data-chat-dynamic-wallpaper${appearance.dynamicWallpaper ? " checked" : ""} /></label>
+    <label class="settings-star-fx"><span><strong>星海幻想 · 工作演出</strong><small>工作演出档位独立控制星海特效；减少动态效果时动态壁纸暂停</small></span><select data-chat-star-fx aria-label="工作演出强度"><option value="off"${appearance.starFx === "off" ? " selected" : ""}>简约（关闭特效）</option><option value="low"${appearance.starFx === "low" ? " selected" : ""}>灵动</option><option value="medium"${appearance.starFx === "medium" ? " selected" : ""}>华丽</option><option value="high"${appearance.starFx === "high" ? " selected" : ""}>沉浸</option></select></label>
   </section>`;
 }
 
@@ -83,6 +93,7 @@ export function bindChatAppearance(shellEl: HTMLElement, settingsEl: HTMLElement
     settingsEl.querySelectorAll<HTMLInputElement>("[data-chat-bubble-opacity]").forEach(input => { input.value = String(current.bubbleOpacity); input.setAttribute("aria-valuetext", `${Math.round(current.bubbleOpacity * 100)}%`); });
     settingsEl.querySelectorAll<HTMLElement>("[data-chat-bubble-opacity-value]").forEach(output => { output.textContent = `${Math.round(current.bubbleOpacity * 100)}%`; });
     settingsEl.querySelectorAll<HTMLInputElement>("[data-chat-local-blur]").forEach(input => { input.checked = current.localBlur; });
+    settingsEl.querySelectorAll<HTMLInputElement>("[data-chat-dynamic-wallpaper]").forEach(input => { input.checked = current.dynamicWallpaper; });
     settingsEl.querySelectorAll<HTMLSelectElement>("[data-chat-star-fx]").forEach(select => { select.value = current.starFx; });
   };
   const onInput = (event: Event) => {
@@ -97,6 +108,11 @@ export function bindChatAppearance(shellEl: HTMLElement, settingsEl: HTMLElement
     const input = event.target;
     if (input instanceof HTMLInputElement && input.matches("[data-chat-local-blur]")) {
       current = writeChatAppearance(shellEl, { ...current, localBlur: input.checked });
+      syncControls();
+      return;
+    }
+    if (input instanceof HTMLInputElement && input.matches("[data-chat-dynamic-wallpaper]")) {
+      current = writeChatAppearance(shellEl, { ...current, dynamicWallpaper: input.checked });
       syncControls();
       return;
     }

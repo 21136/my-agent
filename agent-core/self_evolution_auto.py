@@ -93,7 +93,7 @@ class AutoPolicy:
     test_timeout_sec: int
 
     @classmethod
-    def load(cls, path: Path, *, source_root: Path) -> AutoPolicy:
+    def load(cls, path: Path, *, source_root: Path, source_draft_only: bool = False) -> AutoPolicy:
         source = _canonical(source_root)
         if source.name != "sandbox" or source.parent.name != ".worktrees" or not source.is_dir():
             raise ValueError("automatic self-evolution requires the dev sandbox source")
@@ -122,14 +122,16 @@ class AutoPolicy:
         if type(image) is not str or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
             raise ValueError("test_image must be a preinstalled Docker image ID")
         editable = _files(spec["editable_files"], 20)
-        guard_model_paths(editable, operation="configure automatic edit")
+        # Drafts never grant the legacy patch Worker any writable paths.
+        if not source_draft_only:
+            guard_model_paths(editable, operation="configure automatic edit")
         verification = _files(spec["verification_files"], 120)
         tests = _files(spec["tests"], 20)
         if (any(path.startswith("agent-core/tests/") or Path(path).name in {"conftest.py", "__init__.py"}
                 for path in editable) or not all(map(_is_test, tests))
                 or not set(editable + tests) <= set(verification)):
             raise ValueError("verification paths must contain the editable files and fixed tests; tests cannot be edited")
-        return cls(target, allowed_parent, model, image, editable, verification, tests,
+        return cls(target, allowed_parent, model, image, () if source_draft_only else editable, verification, tests,
                    _number(spec["max_attempts"], 1, 4, "max_attempts"),
                    _number(spec["test_timeout_sec"], 5, 180, "test_timeout_sec"))
 

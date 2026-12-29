@@ -31,7 +31,7 @@ def reserve(ledger, item_id, req_id, *, parent="parent-one", reservation="reserv
 
 
 def test_same_source_different_parent_exclusive_and_idempotent(tmp_path):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source, store, item_id, req_id = fixture(tmp_path)
     before = store._path.read_bytes()
     ledger = SourceWorkerLeaseLedger(source)
@@ -43,7 +43,7 @@ def test_same_source_different_parent_exclusive_and_idempotent(tmp_path):
 
 
 def test_start_and_cancel_are_fenced_and_stale_text_rejected(tmp_path):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source, store, item_id, req_id = fixture(tmp_path)
     ledger = SourceWorkerLeaseLedger(source)
     original = reserve(ledger, item_id, req_id)
@@ -62,7 +62,7 @@ def test_start_and_cancel_are_fenced_and_stale_text_rejected(tmp_path):
 
 
 def test_started_survives_reopen_until_matched_trusted_terminal(tmp_path):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source, _, item_id, req_id = fixture(tmp_path)
     ledger = SourceWorkerLeaseLedger(source)
     initial = reserve(ledger, item_id, req_id)
@@ -82,7 +82,7 @@ def test_started_survives_reopen_until_matched_trusted_terminal(tmp_path):
 
 
 def _process_race(root, item_id, req_id, parent, ready, start, output):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source = make_source(Path(root)); ready.put(parent); start.wait(10)
     try:
         reserve(SourceWorkerLeaseLedger(source, lock_timeout=8), item_id, req_id,
@@ -110,7 +110,7 @@ def test_cross_process_parent_reservations_are_exclusive(tmp_path):
 
 
 def test_source_text_change_after_reservation_rejects_start_and_retains_reservation(tmp_path):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source, store, item_id, req_id = fixture(tmp_path)
     ledger = SourceWorkerLeaseLedger(source)
     lease = reserve(ledger, item_id, req_id)
@@ -125,7 +125,7 @@ def test_source_text_change_after_reservation_rejects_start_and_retains_reservat
 
 def _start_and_crash(root, item_id, req_id):
     import os
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     ledger = SourceWorkerLeaseLedger(make_source(Path(root)))
     lease = reserve(ledger, item_id, req_id)
     ledger.start(lease, expected_text="Original task")
@@ -133,7 +133,7 @@ def _start_and_crash(root, item_id, req_id):
 
 
 def test_crashed_process_never_releases_started_lease(tmp_path):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source, _, item_id, req_id = fixture(tmp_path)
     ctx = multiprocessing.get_context("spawn")
     child = ctx.Process(target=_start_and_crash, args=(str(tmp_path), item_id, req_id))
@@ -146,8 +146,8 @@ def test_crashed_process_never_releases_started_lease(tmp_path):
 
 
 def test_lease_write_failure_and_wrong_identity_fail_closed(tmp_path, monkeypatch):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
-    import project_worker_source_leases as module
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers import project_worker_source_leases as module
     source, store, item_id, req_id = fixture(tmp_path)
     ledger = SourceWorkerLeaseLedger(source)
     original_bytes = store._path.read_bytes()
@@ -166,7 +166,7 @@ def test_lease_write_failure_and_wrong_identity_fail_closed(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("status", ["in_progress", "unknown"])
 def test_live_or_unknown_current_run_blocks_reserve_and_start(tmp_path, status):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source, store, item_id, req_id = fixture(tmp_path)
     ledger = SourceWorkerLeaseLedger(source)
     lease = reserve(ledger, item_id, req_id)
@@ -182,7 +182,7 @@ def test_live_or_unknown_current_run_blocks_reserve_and_start(tmp_path, status):
 
 
 def test_known_terminal_source_run_may_reserve_and_start_continuation(tmp_path):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source, store, item_id, req_id = fixture(tmp_path)
     store.begin_requirement_run(item_id, req_id, run_id="prior-run", expected_current_run_id=None)
     store.record_result_if_current_run(item_id, req_id, run_id="prior-run", result_id="prior-result", status="blocked",
@@ -192,7 +192,7 @@ def test_known_terminal_source_run_may_reserve_and_start_continuation(tmp_path):
 
 
 def test_terminal_callback_can_reenter_ledger_without_lock_held(tmp_path):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source, _, item_id, req_id = fixture(tmp_path)
     ledger = SourceWorkerLeaseLedger(source, lock_timeout=0.1)
     lease = reserve(ledger, item_id, req_id)
@@ -204,7 +204,7 @@ def test_terminal_callback_can_reenter_ledger_without_lock_held(tmp_path):
 
 
 def test_terminal_callback_state_change_is_rechecked_after_callback(tmp_path):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source, _, item_id, req_id = fixture(tmp_path)
     ledger = SourceWorkerLeaseLedger(source, lock_timeout=0.1)
     lease = reserve(ledger, item_id, req_id)
@@ -219,7 +219,7 @@ def test_terminal_callback_state_change_is_rechecked_after_callback(tmp_path):
 
 def test_malformed_unhashable_lease_state_is_corrupt(tmp_path):
     import json
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     from work_records import WorkRecordCorrupt
     source, _, item_id, req_id = fixture(tmp_path)
     ledger = SourceWorkerLeaseLedger(source)
@@ -232,13 +232,13 @@ def test_malformed_unhashable_lease_state_is_corrupt(tmp_path):
 
 def _reserve_then_crash(root, item_id, req_id):
     import os
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     reserve(SourceWorkerLeaseLedger(make_source(Path(root))), item_id, req_id)
     os._exit(0)
 
 
 def test_find_unresolved_after_reservation_crash_and_parent_isolation(tmp_path):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source, _, item_id, req_id = fixture(tmp_path)
     ctx = multiprocessing.get_context("spawn")
     child = ctx.Process(target=_reserve_then_crash, args=(str(tmp_path), item_id, req_id))
@@ -260,7 +260,7 @@ def test_find_unresolved_after_reservation_crash_and_parent_isolation(tmp_path):
 
 
 def test_unresolved_paging_bounded_identity_and_revision_fenced(tmp_path):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source, _, item_id, req_id = fixture(tmp_path)
     ledger = SourceWorkerLeaseLedger(source)
     base = reserve(ledger, item_id, req_id)
@@ -293,7 +293,7 @@ def test_unresolved_paging_bounded_identity_and_revision_fenced(tmp_path):
 
 
 def test_recovery_discovery_includes_started_but_not_terminal(tmp_path):
-    from project_worker_source_leases import SourceWorkerLeaseLedger
+    from project_workers.project_worker_source_leases import SourceWorkerLeaseLedger
     source, _, item_id, req_id = fixture(tmp_path)
     ledger = SourceWorkerLeaseLedger(source)
     lease = reserve(ledger, item_id, req_id)

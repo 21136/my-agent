@@ -50,7 +50,7 @@ def _tool(name: str, description: str, properties: dict[str, Any], required: lis
 _SOURCE_TOOLS = (
     _tool(
         "inspect_experiment_source",
-        "Inspect source files in the registered experiment sandbox only. Search a literal UI label or symbol within one source scope (recommended first step for a UI edit), list paths with limit/offset, inspect full-file size and SHA-256 with state, or read UTF-8 byte pages. Reads and edits are limited to 2 MiB files; each read page is at most 64 KiB, and every page response includes the SHA-256 of the complete original file. Byte offsets are zero-based positions in the original UTF-8 bytes, including any BOM; page content preserves BOM and line endings and offsets must fall on UTF-8 character boundaries.",
+        "Inspect source files in the host-bound experiment workspace only (registered sandbox or isolated source draft). Search a literal UI label or symbol within one source scope (recommended first step for a UI edit), list paths with limit/offset, inspect full-file size and SHA-256 with state, or read UTF-8 byte pages. Reads and edits are limited to 2 MiB files; each read page is at most 64 KiB, and every page response includes the SHA-256 of the complete original file. Byte offsets are zero-based positions in the original UTF-8 bytes, including any BOM; page content preserves BOM and line endings and offsets must fall on UTF-8 character boundaries.",
         {
             "action": {"type": "string", "enum": ["search", "list", "state", "read"], "description": "Use search with a scope and literal query; list for paths, state for size and digest, read for a byte page."},
             "scope": {"type": "string", "enum": list(_SEARCH_SCOPES)},
@@ -67,7 +67,7 @@ _SOURCE_TOOLS = (
     ),
     _tool(
         "edit_experiment_source",
-        "Create, replace, replace one unique exact fragment, or delete UTF-8 source files in the registered experiment sandbox only. Replace, replace_fragment, and delete require the expected SHA-256 of the complete original file. Edits are bounded to 2 MiB and atomically replace the file without changing its BOM or bytes outside a replaced fragment. No stable files, private/config/data paths, or Git metadata are writable; operations never stage or commit.",
+        "Create, replace, replace one unique exact fragment, or delete UTF-8 source files in the host-bound experiment workspace only (registered sandbox or isolated source draft). Replace, replace_fragment, and delete require the expected SHA-256 of the complete original file. Edits are bounded to 2 MiB and atomically replace the file without changing its BOM or bytes outside a replaced fragment. No stable files, private/config/data paths, or Git metadata are writable; operations never stage or commit.",
         {
             "action": {"type": "string", "enum": ["create", "replace", "replace_fragment", "delete"], "description": "replace_fragment requires one exact unique old_fragment and performs an atomic full-file SHA-256 compare-and-swap."},
             "path": {"type": "string", "maxLength": 500},
@@ -473,6 +473,9 @@ def _edit(sandbox: Path, args: dict[str, Any], cancelled: Callable[[], bool]) ->
 
     if action == "replace_fragment":
         first_match = before.find(old_fragment)
+        if first_match < 0 and b"\n" in old_fragment and b"\r" not in old_fragment:
+            if old_fragment.replace(b"\n", b"\r\n") in before:
+                raise ValueError("old_fragment uses LF but matching source uses CRLF; preserve CRLF in both old_fragment and replacement")
         if first_match < 0 or before.find(old_fragment, first_match + 1) >= 0:
             raise ValueError("old_fragment must occur exactly once in the source file")
         content = before[:first_match] + replacement + before[first_match + len(old_fragment):]
@@ -503,7 +506,7 @@ def _edit(sandbox: Path, args: dict[str, Any], cancelled: Callable[[], bool]) ->
     return {"status": "ok", "action": action, "path": rel, "sha256": hashlib.sha256(content).hexdigest()}
 
 
-def dispatch_source_tool(stable_root: Path, name: str, args: dict, *, cancelled: Callable[[], bool]) -> dict:
+def dispatch_source_tool(stable_root: Path, name: str, args: dict, *, cancelled: Callable[[], bool], draft_id: str | None = None) -> dict:
     """Dispatch one sandbox-scoped source operation; failures are returned as rejections."""
     try:
         if type(name) is not str or name not in {"inspect_experiment_source", "edit_experiment_source"}:
@@ -511,7 +514,11 @@ def dispatch_source_tool(stable_root: Path, name: str, args: dict, *, cancelled:
         if not callable(cancelled):
             raise ValueError("cancelled must be callable")
         _check_cancelled(cancelled)
-        sandbox = _sandbox_for(stable_root)
+        if draft_id is not None:
+            from self_evolution_draft import open_draft
+            sandbox = open_draft(stable_root, draft_id)
+        else:
+            sandbox = _sandbox_for(stable_root)
         if name == "inspect_experiment_source":
             return _inspect(sandbox, args, cancelled)
         rel = args.get("path") if isinstance(args, dict) else None

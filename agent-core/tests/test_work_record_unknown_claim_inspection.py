@@ -34,7 +34,7 @@ from project_switch import record_project_session  # noqa: E402
 from server import WsBridge, WsSessionHandler  # noqa: E402
 from session import Session, SessionMeta  # noqa: E402
 from work_records import WorkRecordConflict, WorkRecordStore  # noqa: E402
-from work_records_schedule_preview import build_schedule_preview  # noqa: E402
+from record_flow.work_records_schedule_preview import build_schedule_preview  # noqa: E402
 
 _PROJECT_ID = "project-claim-review"
 _SIDECAR = "work-records.v1.json"

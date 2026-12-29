@@ -1,0 +1,19 @@
+/* File receipts stay in the conversation, not above the composer. */
+#unified-chat .dream-delivery {
+  box-sizing:border-box; width:min(100%,38rem); margin:.65rem 0; padding:.8rem 1rem;
+  background:var(--lake-wash),var(--lake-paper); color:var(--lake-ink); border:1px solid var(--lake-rim);
+  border-radius:6px 18px 18px; box-shadow:0 6px 22px var(--lake-depth); overflow-wrap:anywhere;
+  & header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.4rem; color:var(--lake-blue); }
+  & button { color:inherit; font:inherit; background:transparent; border:0; padding:.35em; cursor:pointer; }
+  & summary { cursor:pointer; }
+  & :is(summary,button):hover { text-decoration:underline; }
+  & > :is(div,details,footer) { border-top:1px solid var(--lake-line); margin-top:.45em; padding-top:.45em; }
+  & bdi { font: .9em var(--ma-mono); }
+  & pre { max-height:18rem; overflow:auto; padding:.75em; background:#102039; color:#e4f6ff; border-radius:10px; }
+  & footer { color:var(--lake-blue); font-size:.86em; }
+}
+#unified-chat .unified-presence-chip:focus-visible { outline:2px solid var(--lake-blue); outline-offset:3px; }
+@media (prefers-reduced-motion:no-preference) {
+  #unified-chat .unified-presence-stage { animation:dream-arrival .36s ease-out; }
+  @keyframes dream-arrival { from {opacity:.35; transform:translateY(8px)} }
+}

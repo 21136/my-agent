@@ -19,6 +19,7 @@ from host_scope import (
     remove_host_root,
     save_host_scope,
     set_host_root_path,
+    set_host_root_execute,
     set_host_root_write,
 )
 from paths import AgentPaths
@@ -32,6 +33,7 @@ def serialize_host_root(entry) -> dict[str, Any]:
         "path": entry.path.as_posix(),
         "read": entry.read,
         "write": entry.write,
+        "execute": entry.execute,
         "permissions": perms,
         "added_at": entry.added_at,
     }
@@ -98,6 +100,18 @@ def host_scope_set_write(
 ) -> dict[str, Any]:
     config = load_host_scope(paths)
     set_host_root_write(paths, config, host_id.strip(), write=write)
+    save_host_scope(paths, config)
+    return host_scope_state_payload(paths)
+
+
+def host_scope_set_execute(
+    paths: AgentPaths,
+    *,
+    host_id: str,
+    execute: bool,
+) -> dict[str, Any]:
+    config = load_host_scope(paths)
+    set_host_root_execute(paths, config, host_id.strip(), execute=execute)
     save_host_scope(paths, config)
     return host_scope_state_payload(paths)
 
@@ -198,6 +212,19 @@ def dispatch_host_scope_message(paths: AgentPaths, message: dict[str, Any]) -> d
         if not isinstance(write, bool):
             raise HostScopeConfigError("host_scope.write requires boolean write")
         payload = host_scope_set_write(paths, host_id=host_id, write=write)
+        return {**payload, "type": "host_scope.updated"}
+
+    if msg_type == "host_scope.set_execute":
+        host_id = message.get("host_id")
+        execute = message.get("execute")
+        confirmed = message.get("confirmed")
+        if not isinstance(host_id, str) or not host_id.strip():
+            raise HostScopeConfigError("host_scope.set_execute requires host_id")
+        if not isinstance(execute, bool):
+            raise HostScopeConfigError("host_scope.set_execute requires boolean execute")
+        if execute and confirmed is not True:
+            raise HostScopeConfigError("enabling host execution requires explicit risk confirmation")
+        payload = host_scope_set_execute(paths, host_id=host_id, execute=execute)
         return {**payload, "type": "host_scope.updated"}
 
     if msg_type == "host_scope.repath":

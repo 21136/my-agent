@@ -32,6 +32,21 @@ test("memory page separates pending and active entries and omits forget for pend
   assert.match(html, /忘记不删除原聊天记录/);
 });
 
+test("impression and project categories are visible; Codex source labels and project boundary are explicit", () => {
+  const html = renderUserMemoryManager(state({ items: [
+    item({ kind: "impression", status: "pending", source: "印象推断" }),
+    item({ id: "project-1", kind: "project", source: "历史整理", text: "项目正在准备发布" }),
+  ] }));
+  assert.match(html, /用户印象（推断）/);
+  assert.match(html, /项目记忆/);
+  assert.match(html, /来自 Codex · 印象推断/);
+  assert.match(html, /来自 Codex · 历史整理/);
+  assert.match(html, /项目记忆只记录主聊天项目背景，不会写入项目工作区/);
+  const pending = html.slice(html.indexOf('data-user-memory-item="memory-1"'), html.indexOf("</li>"));
+  assert.match(pending, /data-user-memory-action="accept"/);
+  assert.match(pending, /data-user-memory-action="reject"/);
+});
+
 test("edit form supports category changes and every rendered memory field is escaped", () => {
   const html = renderUserMemoryManager(state({ editingId: "memory-1", items: [item({ text: "<script>" })] }));
   assert.match(html, /<select data-user-memory-kind>/);
@@ -50,6 +65,13 @@ test("change messages carry exact action, revision and only supplied fields", ()
   assert.deepEqual(buildUserMemoryChange("add", 7, { text: "manual note", kind: "episode" }), {
     type: "user-memory.change", action: "add", revision: 7, text: "manual note", kind: "episode",
   });
+  assert.deepEqual(buildUserMemoryChange("edit", 7, { id: "m", text: "更新印象", kind: "impression" }), {
+    type: "user-memory.change", action: "edit", revision: 7, id: "m", text: "更新印象", kind: "impression",
+  });
+  assert.deepEqual(buildUserMemoryChange("add", 7, { text: "项目背景记录", kind: "project" }), {
+    type: "user-memory.change", action: "add", revision: 7, text: "项目背景记录", kind: "project",
+  });
+  assert.throws(() => buildUserMemoryChange("edit", 7, { id: "m", text: "x", kind: "unknown" }));
   assert.throws(() => buildUserMemoryChange("forget", -1, { id: "m" }));
 });
 

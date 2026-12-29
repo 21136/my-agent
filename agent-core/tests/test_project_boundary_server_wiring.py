@@ -49,7 +49,7 @@ class ProjectBoundaryServerWiringTests(unittest.TestCase):
 
         def recorder(session, *, occurred_at, event_id, journal, paths=None):
             calls.append((session, occurred_at, event_id, journal))
-            return __import__("day_journal_events").record_project_boundary(
+            return __import__("day_journal.day_journal_events", fromlist=["record_project_boundary"]).record_project_boundary(
                 session, occurred_at=occurred_at, event_id=event_id, journal=journal, paths=paths
             )
 
@@ -123,7 +123,7 @@ class ProjectBoundaryServerWiringTests(unittest.TestCase):
         def recorder(session, *, occurred_at, event_id, journal, paths=None):
             observed.append(session)
             observed_thread_ids.append(threading.get_ident())
-            return __import__("day_journal_events").record_project_boundary(
+            return __import__("day_journal.day_journal_events", fromlist=["record_project_boundary"]).record_project_boundary(
                 session, occurred_at=occurred_at, event_id=event_id, journal=journal, paths=paths
             )
 

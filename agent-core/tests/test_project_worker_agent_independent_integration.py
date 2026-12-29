@@ -103,7 +103,7 @@ def test_agent_host_dispatch_keeps_two_project_writes_and_independent_write_scop
         # Use the real independent host writer, but start it only after both
         # project requests are inside the transport.  The transport waits until
         # the independent writer actually returns, so all three lanes overlap.
-        import project_worker_independent
+        from project_workers import project_worker_independent
         real_independent_write = project_worker_independent.run_independent_write_from_host
 
         def observed_independent_write(*args, **kwargs):

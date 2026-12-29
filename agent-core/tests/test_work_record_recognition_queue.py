@@ -12,7 +12,7 @@ _CORE = Path(__file__).resolve().parents[1]
 if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
-from work_record_recognition_queue import RecognitionQueue, QueueStatus
+from record_flow.work_record_recognition_queue import RecognitionQueue, QueueStatus
 
 
 class Identity:

@@ -50,7 +50,10 @@ class GoalRuntimeTests(unittest.TestCase):
                 lifecycle=ExecutionLifecycle(run_id_factory=iter(["r1"]).__next__),
             )
             runtime.ensure_goal(goal_text="long task", tool_turns_limit=10)
-            runtime.begin_run("agent")
+            runtime.begin_run("agent", run_title="  运行脚本\n验证结果  ")
+            self.assertEqual(runtime.status_event()["run_title"], "运行脚本 验证结果")
+            self.assertEqual(runtime.state.goal_text, "long task")
+            self.assertNotIn("run_title", runtime.state.to_dict())
 
             runtime.record_segment_usage(tool_turns=3, wall_seconds=1.5)
             runtime.record_segment_usage(tool_turns=4, wall_seconds=2.0)

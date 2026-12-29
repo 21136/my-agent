@@ -25,6 +25,11 @@
 
 | 修改对象 | 当前入口 |
 |---|---|
+| 项目执行 | `agent-core/project_workers/` 负责只读执行、模型循环、资源限制和证据校验。`project_worker_host.py` 保留宿主入口。 |
+| 工作记录流程 | `agent-core/record_flow/` 负责识别队列、回合后确认、结算、可见性和调度。存储入口保留在 `work_records.py`。 |
+| 自进化辅助模块 | `agent-core/self_evolution_support/` 负责意图、引导、归因、事件提案和状态展示。启动、验证和发布模块仍在 `agent-core/`。 |
+| 按天日记与对话归档 | `agent-core/day_journal/` 负责事件、摘要与召回，`dialogue_archive.py` 负责会话归档。 |
+| 桌面端会话与书阁 | `desktop/src/shells/unified/index.ts` 装配各模块；`memory-meter.ts` 管理上下文用量；`independent-documents.ts` 管理独立授权和读写回执；`library.ts` 管理书架索引；`workbench-dialog.ts` 管理工作台弹窗。 |
 | Agent 主循环、回合意图 | `agent-core/agent.py`、`agent_turn_types.py`、`turn_intent.py`、`router.py` |
 | 工作记录与卡片查询 | `agent_work_queries.py` 识别意图，`agent_work_handlers.py` 处理查询与卡片操作，`Agent._route_work_query` 控制顺序。 |
 | 目标状态、执行生命周期、预算 | `agent-core/goal_runtime.py`、`execution_lifecycle.py`、`runtime_guards.py` |
@@ -32,10 +37,10 @@
 | 权限、路径与工具执行 | `agent-core/tools/executor.py`、`write_policy.py`、`boundaries.py`、`host_scope.py` |
 | 工具与子代理 | `agent-core/tools/`、`subagent.py`、`evolve/tools/`、`evolve/subagents/` |
 | 单聊天入口的工作区派工 | `agent-core/workspace_dispatch.py` 匹配已登记的项目 ID 和外部目录名，`agent.py` 主模型在当轮选择 `run_project_workers`。`server.py` 的 `workspace_task` 将工作期间收到的新项目任务交给主模型。 |
-| 多项目 worker 派工与隔离执行 | `agent-core/worker_dispatch_request.py` 校验批次，`agent_worker_dispatch.py` 执行派工，`agent_worker_records.py` 关联工作记录，`project_worker_host.py`、`project_worker_model_loop.py`、`project_worker_execution.py`；桌面进度 `desktop/src/shells/unified/project-worker-progress.ts`；验收边界见 [MULTI-PROJECT-ORCHESTRATION](./MULTI-PROJECT-ORCHESTRATION.md) |
+| 多项目 worker 派工与隔离执行 | `agent-core/worker_dispatch_request.py` 校验批次，`agent_worker_dispatch.py` 执行派工，`agent_worker_records.py` 关联工作记录，`project_worker_host.py`、`agent-core/project_workers/project_worker_model_loop.py`、`project_worker_execution.py`；桌面进度 `desktop/src/shells/unified/project-worker-progress.ts`；验收边界见 [MULTI-PROJECT-ORCHESTRATION](./MULTI-PROJECT-ORCHESTRATION.md) |
 | 会话事项记录、概况与控制 | `agent-core/work_records.py`、`work_records_overview_api.py`、`multi_project_work_records_overview_api.py`、`server.py`；Desktop `desktop/src/shells/unified/current-work-overview.ts`；当前会话概况 + 用户确认的已映射项目只读聚合，非全局调度器 |
 | 生图与视频一方工具 | `agent-core/tools/builtin/generate_image.py`、`generate_video.py`；Agent 指引见 `evolve/tool-catalog/INDEX.md` 和 `docs/TOOLS.md` |
-| Skill 注册与按需加载 | `agent-core/skill_runtime.py`、`skill_registry.py`、`tools/builtin/load_workflow_skill.py`、`evolve/skills/`；worker 授予见 `project_worker_host.py`、`work_records_schedule_dispatch.py`。现行规则见 [LAYERS.md](./LAYERS.md) §2.3a |
+| Skill 注册与按需加载 | `agent-core/skill_runtime.py`、`skill_registry.py`、`tools/builtin/load_workflow_skill.py`、`evolve/skills/`；worker 授予见 `project_worker_host.py`、`agent-core/record_flow/work_records_schedule_dispatch.py`。现行规则见 [LAYERS.md](./LAYERS.md) §2.3a |
 | 模型、路由和凭据读取 | `agent-core/llm_client.py`、`llm_routing.py`、`llm_models.py`、`llm_secrets.py` |
 | 后台任务与工作记录自动识别 | `agent-core/background_tasks.py` 管理进程内活动任务去重、连接级分类并发和取消。`auto_recognition_runtime.py` 负责识别、确认和提交，识别名额在等待确认前释放。授权及原子写入检查仍由原流程执行。 |
 | 错误现场持久化与 LLM 调查 | [ERROR-DIAGNOSTICS](./ERROR-DIAGNOSTICS.md)、`agent-core/error_diagnostics.py`、`diagnostic_runtime.py`、`server.py`；Desktop 卡片在 `desktop/src/shells/unified/` |

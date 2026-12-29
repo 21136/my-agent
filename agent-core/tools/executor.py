@@ -44,6 +44,7 @@ from tools.builtin import (
     generate_image,
     generate_video,
     understand_video,
+    verify_local_web,
     show_images,
     glob_file_search,
     codebase_search,
@@ -223,6 +224,7 @@ _BUILTIN_RUNNERS: dict[str, Callable[..., ToolResult]] = {
     "generate_image": generate_image.run,
     "generate_video": generate_video.run,
     "understand_video": understand_video.run,
+    "verify_local_web": verify_local_web.run,
     "run_evolved": run_evolved.run,
     "evolution": evolution.run,
     "propose_context_switch": propose_context_switch.run,
@@ -2007,7 +2009,7 @@ class ToolExecutor:
                     )
                 if context_matches is None:
                     try:
-                        from project_worker_independent import run_tool_with_shared_write_lease
+                        from project_workers.project_worker_independent import run_tool_with_shared_write_lease
                         locked_result = run_tool_with_shared_write_lease(self, name, args)
                     except Exception as exc:
                         return tool_fail(
@@ -2615,6 +2617,8 @@ class ToolExecutor:
             "summary": _tool_result_summary(result),
             "output_path": result.output_path,
         }
+        if result.error is not None:
+            end_payload["code"] = result.error.code
         end_note = _tool_end_note(result)
         if end_note:
             end_payload["note"] = end_note
@@ -4329,6 +4333,8 @@ class ToolExecutor:
                 if isinstance(raw, str) and raw.strip():
                     working = raw.strip()
                     break
+            if working.lower().startswith("host:"):
+                return True
             if _is_terminal_executor_session(self.session):
                 from terminal_scope import terminal_run_command_requires_confirm
 
@@ -4746,7 +4752,30 @@ class ToolExecutor:
         """Run once, except for bounded retries of typed transient read failures."""
         from tool_execution_safety import run_read_with_recovery, verify_write_result
 
+        if tool_name == "run_evolved":
+            from turn_undo_guard import undo_precondition
+            check = undo_precondition.get()
+            if check is not None and not check():
+                return tool_fail(tool_name, ToolErrorCode.VALIDATION_ERROR, "撤销前文件或会话已变化，未执行。")
+
         operation = lambda: self._execute_builtin(tool_name, arguments, **kwargs)
+        evolved = self._resolve_evolved_target(tool_name, arguments) if tool_name == "run_evolved" else None
+        if (evolved is not None and evolved.name in {"write_text", "patch_file", "append_text", "create_file", "append_file", "move_to_trash"}
+                and getattr(self.session, "active_shell", "") == "project"):
+            try:
+                from tools.builtin.run_evolved import coalesce_tool_arguments
+                inner = coalesce_tool_arguments(arguments)
+                raw_path = inner.get("path")
+                if (type(raw_path) is str and raw_path.strip()
+                        and not raw_path.strip().casefold().startswith("host:")
+                        and not bool(inner.get("dry_run")) and not bool(arguments.get("dry_run"))):
+                    from turn_file_history import record_authorized_write
+                    operation = lambda: record_authorized_write(
+                        self.registry.agent_paths, raw_path,
+                        lambda: self._execute_builtin(tool_name, arguments, **kwargs),
+                    )
+            except (TypeError, ValueError):
+                pass
         if tool_name in {
             "read_file", "list_dir", "grep", "glob_file_search", "codebase_search",
         }:
@@ -4755,7 +4784,11 @@ class ToolExecutor:
             )
         else:
             result = operation()
-        return verify_write_result(tool_name, arguments, result, self.registry.agent_paths)
+        result = verify_write_result(tool_name, arguments, result, self.registry.agent_paths)
+        if tool_name in {"run_evolved", "verify_local_web", "run_command"}:
+            from turn_file_history import record_test_result
+            record_test_result(tool_name, arguments, result)
+        return result
 
 
 
@@ -4851,6 +4884,23 @@ class ToolExecutor:
             )
         if tool_name == "understand_video":
             return runner(arguments, paths=self.registry.agent_paths, cancel_event=self.cancel_event)
+        if tool_name == "verify_local_web" and "path" in arguments:
+            entry = arguments.get("path")
+            if not isinstance(entry, str) or "url" in arguments:
+                return tool_fail(tool_name, ToolErrorCode.VALIDATION_ERROR, "请只填写 path 或 url 其中一个。")
+            if not entry.startswith("host:"):
+                from types import SimpleNamespace
+                from turn_file_history import bound_internal_project_root
+                try:
+                    bound_internal_project_root(self.registry.agent_paths, SimpleNamespace(meta=self.session))
+                    prefix = f"workspace/{self.session.project_id}/"
+                    if not entry.startswith(prefix) or ".." in entry.split("/") or "\\" in entry:
+                        raise ValueError("outside current project")
+                except (OSError, ValueError, RuntimeError):
+                    return tool_fail(tool_name, ToolErrorCode.PERMISSION_DENIED, "仅允许当前绑定的内置项目或已授权的托管目录。")
+        if tool_name == "verify_local_web":
+            return runner(arguments, cancel_event=self.cancel_event, paths=self.registry.agent_paths,
+                          session_dir=self.session.session_dir)
         if tool_name == "generate_video":
             conversation_id = self.session.session_dir.name if self.session.session_dir else ""
             video_arguments = dict(arguments)
@@ -5618,9 +5668,12 @@ def _summarize_confirm_inner(evolved_name: str, inner: dict[str, Any], *, agent_
         cmd = inner.get("command")
         if isinstance(cmd, str) and cmd.strip():
             lines = [f"运行命令：{_run_command_headline(cmd)}"]
-            cwd = inner.get("cwd")
-            if isinstance(cwd, str) and cwd.strip():
+            from project_npm_guard import coalesce_working_dir
+            cwd = coalesce_working_dir(inner)
+            if cwd:
                 lines.append(f"工作目录：{cwd}")
+                if cwd.lower().startswith("host:"):
+                    lines.append("工作目录不是沙箱，进程可用当前用户权限访问其他位置。")
             return lines
     preview_inner: dict[str, Any] = dict(inner)
     for key in ("content", "text", "new_text", "find", "replace", "patch", "command"):
@@ -5761,6 +5814,8 @@ def build_confirm_preview(
                         lines.append(f"Cross-session peek: session {parts[2]}")
             except Exception:
                 pass
+    if tool_name == "verify_local_web" and arguments.get("path"):
+        lines.append("静态网页预览：在隔离浏览器中加载所选 HTML 和同目录静态资源，运行页面脚本。截图外发需另行确认。")
     if tool_name == "grep":
         path_arg = arguments.get("path")
         if isinstance(path_arg, str) and path_arg.strip().replace("\\", "/").startswith("data/sessions/"):

@@ -13,7 +13,7 @@ sys.path.insert(0, str(_CORE))
 from paths import AgentPaths
 from session import Session, SessionMeta
 from work_records import WorkRecordConflict, WorkRecordStaleRun, WorkRecordStore
-from work_record_settlement import BoundExecution, ExecutionReceipt, VerificationReceipt, WorkRecordSettlementAdapter
+from record_flow.work_record_settlement import BoundExecution, ExecutionReceipt, VerificationReceipt, WorkRecordSettlementAdapter
 from server import _recover_interrupted_work_records
 
 
@@ -98,7 +98,7 @@ def test_schedule_claim_and_reservation_start_are_atomic_and_settlement_consumes
     )
     assert started["status"] == "in_progress"
     assert started["current_run_id"] == "worker-run-one"
-    from work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
+    from record_flow.work_record_settlement import BoundExecution, ExecutionReceipt, WorkRecordSettlementAdapter
     result = WorkRecordSettlementAdapter(
         store, BoundExecution("session-cas", item_id, requirement_id, "worker-run-one",
                           reservation_id="reservation-one", parent_run_id="parent-one")

@@ -110,7 +110,7 @@ def test_agent_run_line_dispatches_five_project_tasks_with_two_active_cap(monkey
         for project_id in project_ids:
             create_project(paths, project_id, project_template="light")
             (paths.workspace / project_id / "README.md").write_text(f"source for {project_id}\n", encoding="utf-8")
-        from project_worker_read import ProjectReadTransientError, ProjectTextReader
+        from project_workers.project_worker_read import ProjectReadTransientError, ProjectTextReader
         original_read_texts = ProjectTextReader.read_texts
         injected_retry = False
         retry_injection_lock = threading.Lock()
@@ -1472,7 +1472,7 @@ def test_agent_worker_batch_schema_and_runtime_follow_host_limit(monkeypatch):
 
 def test_schedule_batch_schema_and_runtime_follow_shared_limit():
     from agent import build_llm_tools
-    from project_worker_limits import schedule_dispatch_batch_max
+    from project_workers.project_worker_limits import schedule_dispatch_batch_max
 
     with temporary_agent_paths() as paths:
         session = create_new(paths, conversation_id="20261106-00000006")

@@ -133,11 +133,12 @@ export function mountHostSettings(client: AgentWsClient): HostSettingsApi {
           <div class="host-settings-path">${escapeHtml(root.path)}</div>
           ${
             !root.write
-              ? `<p class="host-settings-hint">只读：对话可列出/读取；整理文件请开启写权限。</p>`
-              : ""
+              ? `<p class="host-settings-hint">只读：对话可列出/读取；整理文件请开启写权限。关闭写会撤销执行授权。</p>`
+              : `<p class="host-settings-hint">执行授权允许命令在此目录运行；工作目录不受沙箱限制，且进程可能访问托管目录以外的位置。</p>`
           }
           <div class="host-settings-actions">
             <button type="button" class="host-settings-btn" data-action="repath" data-id="${escapeHtml(root.id)}">更换文件夹…</button>
+            ${root.write ? `<button type="button" class="host-settings-btn" data-action="execute-${root.execute ? "off" : "on"}" data-id="${escapeHtml(root.id)}">${root.execute ? "关闭执行" : "开启执行"}</button>` : ""}
             ${
               root.write
                 ? `<button type="button" class="host-settings-btn" data-action="write-off" data-id="${escapeHtml(root.id)}">关闭写</button>`
@@ -167,6 +168,27 @@ export function mountHostSettings(client: AgentWsClient): HostSettingsApi {
             `将开启 ${id} 的写权限\n路径: ${root.path}`,
             () => client.setHostScopeWrite(id, true),
           );
+        });
+      });
+
+      list.querySelectorAll<HTMLButtonElement>('[data-action="execute-on"]').forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.id;
+          const root = roots.find((r) => r.id === id);
+          if (!id || !root) return;
+          showConfirm(
+            `危险授权：允许 ${id} 的目录作为命令工作目录。工作目录非沙箱，运行的进程可能访问托管目录以外的位置。
+路径: ${root.path}
+确认仅在你信任该目录及其中代码时开启。`,
+            () => client.setHostScopeExecute(id, true, true),
+          );
+        });
+      });
+
+      list.querySelectorAll<HTMLButtonElement>('[data-action="execute-off"]').forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.id;
+          if (id) client.setHostScopeExecute(id, false);
         });
       });
 

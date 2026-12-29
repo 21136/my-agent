@@ -19,7 +19,7 @@ function Get-CanonicalDirectory([string]$Path) {
 }
 
 if (-not (Test-Path -LiteralPath $SandboxPath -PathType Container)) {
-    Write-Host "[sync] Sandbox missing. Run init-sandbox.bat first." -ForegroundColor Red
+    Write-Host "[sync] Sandbox missing. Run scripts/init-sandbox.bat first." -ForegroundColor Red
     exit 1
 }
 

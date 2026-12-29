@@ -59,7 +59,7 @@ def test_failed_write_then_command_error_gets_one_read_only_recovery_without_los
                 tool_payloads.append(kwargs.get("tools"))
                 response = responses.pop(0)
                 if response.content:
-                    stream_chunks.append(response.content)
+                    kwargs["stream"].on_content_delta(response.content)
                 return response
 
         agent.llm = ScriptedLLM()
@@ -82,11 +82,11 @@ def test_failed_write_then_command_error_gets_one_read_only_recovery_without_los
         )
 
         assert result.final_text == (
-            "I could not verify the requested change.\n\n"
             "The command result remains uncertain; human confirmation in a new turn is required."
         )
         assert len(requests) == 6
-        assert stream_chunks.count("I could not verify the requested change.") == 1
+        assert "I could not verify the requested change." not in stream_chunks
+        assert stream_chunks.count(result.final_text) == 1
         assert any(
             message.get("role") == "assistant" and message.get("content") == result.final_text
             for message in session.messages
@@ -96,7 +96,7 @@ def test_failed_write_then_command_error_gets_one_read_only_recovery_without_los
             ("run_command", {"command": "pytest"}),
             ("read_file", {"path": "x"}),
         ]
-        # The streamed intermediate answer is settled once, together with the recovery result.
+        # Only the settled answer reaches the transcript.
         assert sum(
             message.get("role") == "assistant"
             and message.get("content") == result.final_text
@@ -161,7 +161,7 @@ def test_successful_read_only_tool_does_not_erase_prior_failure_before_final_ans
         )
 
         assert result.final_text == (
-            "Still blocked; the result is not verified.\n\nFinal status: blocked."
+            "Final status: blocked."
         )
         assert len(requests) == 4
         assert any("核查" in str(m.get("content", "")) for m in requests[3])
@@ -224,7 +224,7 @@ def test_actual_unadvertised_write_call_is_fail_closed_even_after_unrelated_read
         )
 
         assert result.final_text == (
-            "The operation did not complete.\n\nI cannot safely continue without checking the outcome."
+            "I cannot safely continue without checking the outcome."
         )
         assert invoked == [("run_command", {"command": "deploy"})]
         assert {item["function"]["name"] for item in requests[2][1]} == {"read_file"}
@@ -281,14 +281,13 @@ def test_pre_execution_validation_failure_can_choose_different_authorized_strate
             "patch_file", "write_text", "read_file",
         }
         assert result.final_text == (
-            "The patch arguments were invalid.\n\n"
             "The target remains unverified after the alternate strategy."
         )
 
 
 @pytest.mark.parametrize(
     "blocked_code,blocked_message",
-    [("permission_denied", "not authorized"), ("timeout", "operation timed out")],
+    [("permission_denied", "not authorized"), ("host_execution_unauthorized", "未授权执行"), ("timeout", "operation timed out")],
 )
 def test_later_permission_refusal_or_timeout_clears_stale_recovery_failure(blocked_code, blocked_message):
     with temporary_agent_paths() as paths:
@@ -436,7 +435,7 @@ def test_successful_write_to_unrelated_target_does_not_clear_pending_failure():
         )
 
         assert result.final_text == (
-            "The requested target is still not verified.\n\nI will inspect the original target before concluding."
+            "I will inspect the original target before concluding."
         )
         assert len(requests) == 4
         assert any("尚未证明任务已完成" in str(m.get("content", "")) for m in requests[3])
@@ -570,7 +569,6 @@ def test_malformed_tool_call_json_does_not_reuse_unbound_or_previous_arguments()
             model=session.meta.llm_model, segment_start_index=0,
         )
         assert result.final_text == (
-            "The malformed call was not executed.\n\n"
             "No operation was performed; the call was malformed."
         )
 
@@ -712,7 +710,7 @@ def test_unknown_or_applied_write_result_gets_only_read_only_agent_loop_recovery
             tools=[_recovery_tool("run_evolved"), _recovery_tool("read_file"), _recovery_tool("write_text")],
             model=session.meta.llm_model, segment_start_index=0,
         )
-        assert result.final_text == "The write result needs verification.\n\nFinal: verified without retry."
+        assert result.final_text == "Final: verified without retry."
         assert [name for name, _args in calls] == ["run_evolved", "read_file"]
         assert {item["function"]["name"] for item in tool_payloads[2]} == {"read_file"}
 
@@ -774,7 +772,6 @@ def test_read_only_network_timeout_gets_one_bounded_alternate_check_without_repl
         )
 
         assert result.final_text == (
-            "The network request timed out; I will verify with an alternate read-only source.\n\n"
             "The alternate read-only check completed; the original page result remains unavailable."
         )
         assert invoked == [(failed_tool, failed_args), (alternate_tool, alternate_args)]

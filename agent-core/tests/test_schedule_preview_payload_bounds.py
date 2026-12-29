@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from work_records_schedule_preview import build_schedule_preview
+from record_flow.work_records_schedule_preview import build_schedule_preview
 
 
 def test_long_file_mention_uses_safe_default_instead_of_invalid_target():

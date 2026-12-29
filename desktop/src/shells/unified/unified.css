@@ -5178,9 +5178,41 @@ html[data-theme] .unified-shell[data-main-focus="chat"] .unified-composer-meta .
   overflow-wrap: anywhere;
 }
 
-.unified-token-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .2rem .55rem; }
-.unified-token-summary { min-width: 0; }
-.unified-memory-details { position: relative; display: inline-block; max-width: 100%; text-align: left; }
-.unified-memory-details > summary { cursor: pointer; color: inherit; font-size: .68rem; opacity: .88; }
-.unified-memory-details[open] { flex-basis: 100%; }
-.unified-memory-details > p { margin: .2rem 0; max-width: min(34rem, 82vw); overflow-wrap: anywhere; white-space: normal; font-size: .68rem; font-weight: 400; color: var(--ma-text-muted); }
+
+/* Memory gauge stays legible on both illustrations, without a full-width veil. */
+.composer-mode-tools { grid-area:mode; display:flex; align-items:center; gap:4px; }
+.composer-mode-tools .unified-token-bar.hidden { display:none; }
+.unified-token-bar {
+  --meter: #5856cb; --ink: #333757; --paper: #fafbfffa; --rim: #c6cef6;
+  position: relative; margin-inline-start: auto; font-variant-numeric: tabular-nums;
+}
+html[data-theme=dark] .unified-token-bar {
+  --meter: #9bdfff; --ink: #f0f3ff; --paper: #191e39fa; --rim: #545f8d;
+}
+.unified-token-bar.unified-token-yellow { --meter: #c77b00; }
+.unified-token-bar.unified-token-red { --meter: #e34862; }
+.unified-memory-details { position: relative; text-align: left; color: var(--ink); }
+.unified-memory-details > summary {
+  cursor: pointer; list-style: none; display: flex; align-items: center; gap: 5px; white-space: nowrap;
+  padding: 6px; border-radius: 99px; font-size: 12px; line-height: 16px; font-weight: 600;
+  color: var(--ink); background: transparent; border: 1px solid transparent;
+   transition: border-color .18s,box-shadow .18s;
+}
+.unified-memory-details > summary::-webkit-details-marker { display:none; }
+@media (max-width: 680px) {
+  .meter-percent { display:none; }
+  .composer-mode-tools { gap:0; }
+  .composer-mode-tools .unified-memory-details > .memory-panel { right:-105px; width:min(270px,72vw); }
+}
+.unified-memory-details[open] > summary,.unified-memory-details > summary:hover { border-color:var(--meter); box-shadow:0 2px 12px #4854b43b; }
+.unified-memory-details > summary:focus-visible { outline:2px solid var(--meter); outline-offset:2px; }
+.memory-ring { width:14px; height:14px; border-radius:50%; background:conic-gradient(var(--meter) var(--fill),var(--rim) 0); display:grid; place-items:center; }
+.memory-ring::before { content:''; width:9px; height:9px; border-radius:50%; background:var(--paper); }
+.unified-memory-details > .memory-panel {
+  position:absolute; z-index:10; bottom:calc(100% + 14px); right:0; box-sizing:border-box;
+  width:min(310px,82vw); max-height:min(36vh,320px); overflow:auto; overscroll-behavior:contain;
+  padding:14px 16px; border:1px solid var(--rim); border-radius:16px 16px 5px 16px;
+  color:var(--ink); background:var(--paper); box-shadow:0 10px 30px #13205530; font-size:13px; line-height:1.6;
+}
+.memory-panel > p { margin:5px 0 0; overflow-wrap:anywhere; white-space:normal; }
+.memory-panel > .memory-usage { font-weight:600; border-bottom:1px solid var(--rim); padding-bottom:8px; margin-bottom:8px; }

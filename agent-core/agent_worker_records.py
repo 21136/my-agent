@@ -350,12 +350,12 @@ def _create_current_dialogue_worker_records(
 
 def _serialize_project_worker_read_attempts(model_turn: Any) -> tuple[bool, list[dict[str, Any]]]:
     """Compatibility wrapper for the shared strict, content-free serializer."""
-    from project_worker_read_evidence import serialize_project_worker_read_attempts
+    from project_workers.project_worker_read_evidence import serialize_project_worker_read_attempts
     return serialize_project_worker_read_attempts(model_turn)
 
 
 def _serialize_project_worker_scope_error(model_turn: Any) -> tuple[bool, dict[str, Any] | None]:
-    from project_worker_scope_diagnostics import serialize_scope_error_detail
+    from project_workers.project_worker_scope_diagnostics import serialize_scope_error_detail
     return serialize_scope_error_detail(model_turn)
 
 
@@ -365,7 +365,7 @@ def _record_current_dialogue_worker_lifecycle(
 ) -> str:
     """Persist an exact host result without manufacturing a worker start."""
     from project_worker_host import project_worker_outcome_matches_reservation
-    from project_worker_model_loop import ProjectWorkerWriteReceipt
+    from project_workers.project_worker_model_loop import ProjectWorkerWriteReceipt
     from work_records import WorkRecordStaleRun
     if not project_worker_outcome_matches_reservation(reservation, outcome):
         raise ValueError("worker lifecycle does not match its host reservation")

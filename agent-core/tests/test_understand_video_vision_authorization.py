@@ -151,7 +151,14 @@ class VideoFrameVisionTests(unittest.TestCase):
             def set_cancel_event(self, event): client.set_cancel_event(event)
             def chat(self, messages, **kwargs):
                 self.calls += 1
-                if self.calls == 1:
+                names = {t['function']['name'] for t in kwargs.get('tools') or []}
+                if self.calls == 1 and 'load_tools' in names and 'understand_video' not in names:
+                    return LLMResponse(model=entry.id, content=None, tool_calls=[{'id':'load-video','type':'function',
+                        'function':{'name':'load_tools','arguments':'{"names":["understand_video"]}'}}],
+                        finish_reason='tool_calls', usage=None, raw={})
+                if not getattr(self, 'video_requested', False):
+                    assert 'understand_video' in names
+                    self.video_requested = True
                     return LLMResponse(model=entry.id, content=None, tool_calls=[{'id':'video-1','type':'function',
                         'function':{'name':'understand_video','arguments':'{"url":"https://www.douyin.com/video/123","include_frames":true}'}}],
                         finish_reason='tool_calls', usage=None, raw={})
@@ -183,7 +190,7 @@ class VideoFrameVisionTests(unittest.TestCase):
         self.assertEqual(self.confirm.call_count, 1)
         import json
         result_rows = [json.loads(row['content']) for row in session.messages if row.get('role') == 'tool']
-        self.assertEqual(result_rows[0]['data']['visual_analysis']['status'], 'analyzed')
+        self.assertEqual([row['data']['visual_analysis']['status'] for row in result_rows if row.get('tool') == 'understand_video'], ['analyzed'])
 
     def test_real_confirmed_transport_with_mock_http_is_one_shot(self):
         import httpx

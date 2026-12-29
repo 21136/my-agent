@@ -96,6 +96,28 @@ class RunCommandIT100Tests(unittest.TestCase):
             self.assertIn("not allowed", (out.get("error") or "").lower())
 
 
+class RunCommandHostAuthorizationTests(unittest.TestCase):
+    def test_host_execution_denial_returns_structured_code_and_user_message(self) -> None:
+        with temporary_agent_paths(copy_tool_dirs=("common/run_command",)) as paths:
+            main_py = paths.evolve / "tools" / "common" / "run_command" / "main.py"
+            mod = _load_run_command(main_py)
+            mod._agent_root = lambda: paths.agent_root  # type: ignore[method-assign]
+
+            def denied(_paths, uri: str):
+                assert uri == "host:managed/project"
+                raise mod._HostExecutionUnauthorized("host:managed 未授权执行。请在设置中开启读写和执行。")
+
+            mod._host_cwd = denied
+            result = mod.run_command({
+                "command": "python should_not_run.py",
+                "working_dir": "host:managed/project",
+            })
+
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["code"], "host_execution_unauthorized")
+            self.assertIn("未授权执行", result["error"])
+
+
 class RunCommandIT101Tests(unittest.TestCase):
     """IT-101: confirm required; approve_all session still confirms."""
 
@@ -124,7 +146,7 @@ class RunCommandIT101Tests(unittest.TestCase):
                 "run_evolved",
                 {
                     "tool_name": "run_command",
-                    "arguments": {"command": "echo should-not-run"},
+                    "arguments": {"command": "python should_not_run.py"},
                 },
             )
             self.assertFalse(result.ok)
@@ -210,7 +232,7 @@ class RunCommandHardConfirmEvenIfPolicyAllows(unittest.TestCase):
             )
             result = executor.run(
                 "run_evolved",
-                {"tool_name": "run_command", "arguments": {"command": "echo x"}},
+                {"tool_name": "run_command", "arguments": {"command": "python should_not_run.py"}},
             )
             self.assertFalse(result.ok)
             self.assertEqual(confirms, ["hit"])
